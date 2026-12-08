@@ -557,13 +557,11 @@ final class PartnerHubViewModel: ObservableObject {
     nonisolated(unsafe) private var contactStoreDebounceTask: Task<Void, Never>?
     nonisolated(unsafe) private var soketiObserver: NSObjectProtocol?
     nonisolated(unsafe) private var scheduledDispatcherTask: Task<Void, Never>?
-    nonisolated(unsafe) private var messengerCacheWriteTask: Task<Void, Never>?
     nonisolated(unsafe) private var typingExpiryTasks: [String: Task<Void, Never>] = [:]
 
     deinit {
         contactStoreDebounceTask?.cancel()
         scheduledDispatcherTask?.cancel()
-        messengerCacheWriteTask?.cancel()
         for task in typingExpiryTasks.values {
             task.cancel()
         }
@@ -1172,9 +1170,8 @@ final class PartnerHubViewModel: ObservableObject {
         PartnerSoketiRealtimeClient.shared.disconnect()
         scheduledDispatcherTask?.cancel()
         scheduledDispatcherTask = nil
-        messengerCacheWriteTask?.cancel()
-        messengerCacheWriteTask = nil
-        Self.clearMessengerDiskCache()
+        let signedOutUserId = self.currentUser?.id
+        Self.clearMessengerDiskCache(userId: signedOutUserId)
         for task in typingExpiryTasks.values {
             task.cancel()
         }
@@ -5518,23 +5515,46 @@ final class PartnerHubViewModel: ObservableObject {
     // MARK: - Persistence Helpers
 
     private struct MessengerDiskCachePayload: Codable, Sendable {
-        var userId: Int?
+        var userId: Int
         var conversations: [MessengerConversation]
         var messagesByConversation: [String: [MessengerMessage]]
         var updatedAt: Date
     }
 
-    nonisolated private static let messengerDiskCacheFileName = "lipslay_partner_messenger_cache_v1.json"
+    nonisolated private static let legacyMessengerDiskCacheFileName = "lipslay_partner_messenger_cache_v1.json"
+    nonisolated private static let messengerCacheQueue = DispatchQueue(
+        label: "com.lipslay.partnerhub.messenger.diskcache",
+        qos: .utility
+    )
+    nonisolated private static let messengerCacheGenerationLock = NSLock()
+    nonisolated(unsafe) private static var messengerCacheGeneration: UInt64 = 0
 
-    nonisolated private static var messengerDiskCacheURL: URL? {
-        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)
-            .first?
-            .appendingPathComponent(messengerDiskCacheFileName)
+    nonisolated private static func currentMessengerCacheGeneration() -> UInt64 {
+        messengerCacheGenerationLock.lock()
+        defer { messengerCacheGenerationLock.unlock() }
+        return messengerCacheGeneration
+    }
+
+    @discardableResult
+    nonisolated private static func bumpMessengerCacheGeneration() -> UInt64 {
+        messengerCacheGenerationLock.lock()
+        defer { messengerCacheGenerationLock.unlock() }
+        messengerCacheGeneration &+= 1
+        return messengerCacheGeneration
+    }
+
+    nonisolated private static func messengerCachesDirectoryURL() -> URL? {
+        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+    }
+
+    nonisolated private static func messengerDiskCacheURL(forUserId userId: Int) -> URL? {
+        guard userId > 0 else { return nil }
+        return messengerCachesDirectoryURL()?
+            .appendingPathComponent("lipslay_partner_messenger_cache_v1_\(userId).json")
     }
 
     private func persistMessengerDiskCache() {
-        guard isAuthenticated else { return }
-        let userIdSnapshot = currentUser?.id
+        guard isAuthenticated, let userIdSnapshot = currentUser?.id, userIdSnapshot > 0 else { return }
         let conversationsSnapshot = conversations
         var trimmedMessages: [String: [MessengerMessage]] = [:]
         trimmedMessages.reserveCapacity(messagesByConversation.count)
@@ -5547,15 +5567,16 @@ final class PartnerHubViewModel: ObservableObject {
             messagesByConversation: trimmedMessages,
             updatedAt: Date()
         )
-        messengerCacheWriteTask?.cancel()
-        messengerCacheWriteTask = Task.detached(priority: .utility) {
-            guard !Task.isCancelled else { return }
+        let generation = Self.currentMessengerCacheGeneration()
+        Self.messengerCacheQueue.async {
+            guard Self.currentMessengerCacheGeneration() == generation else { return }
             Self.writeMessengerDiskCache(payload)
         }
     }
 
     nonisolated private static func writeMessengerDiskCache(_ payload: MessengerDiskCachePayload) {
-        guard let url = messengerDiskCacheURL,
+        guard payload.userId > 0,
+              let url = messengerDiskCacheURL(forUserId: payload.userId),
               let encoded = try? JSONEncoder().encode(payload) else {
             return
         }
@@ -5563,22 +5584,28 @@ final class PartnerHubViewModel: ObservableObject {
     }
 
     nonisolated private static func readMessengerDiskCache(expectedUserId: Int?) -> MessengerDiskCachePayload? {
-        guard let url = messengerDiskCacheURL,
-              let data = try? Data(contentsOf: url),
-              let decoded = try? JSONDecoder().decode(MessengerDiskCachePayload.self, from: data) else {
-            return nil
+        guard let expectedUserId, expectedUserId > 0 else { return nil }
+        return messengerCacheQueue.sync {
+            guard let url = messengerDiskCacheURL(forUserId: expectedUserId),
+                  let data = try? Data(contentsOf: url),
+                  let decoded = try? JSONDecoder().decode(MessengerDiskCachePayload.self, from: data),
+                  decoded.userId == expectedUserId else {
+                return nil
+            }
+            return decoded
         }
-        if let expectedUserId, expectedUserId > 0,
-           let cachedUserId = decoded.userId, cachedUserId > 0,
-           cachedUserId != expectedUserId {
-            return nil
-        }
-        return decoded
     }
 
-    nonisolated private static func clearMessengerDiskCache() {
-        guard let url = messengerDiskCacheURL else { return }
-        try? FileManager.default.removeItem(at: url)
+    nonisolated private static func clearMessengerDiskCache(userId: Int?) {
+        _ = bumpMessengerCacheGeneration()
+        messengerCacheQueue.async {
+            if let userId, userId > 0, let scopedURL = messengerDiskCacheURL(forUserId: userId) {
+                try? FileManager.default.removeItem(at: scopedURL)
+            }
+            if let legacyURL = messengerCachesDirectoryURL()?.appendingPathComponent(legacyMessengerDiskCacheFileName) {
+                try? FileManager.default.removeItem(at: legacyURL)
+            }
+        }
     }
 
     private static func saveCachedSubscriptionStatus(_ status: SubscriptionStatusResponse, to defaults: UserDefaults) {

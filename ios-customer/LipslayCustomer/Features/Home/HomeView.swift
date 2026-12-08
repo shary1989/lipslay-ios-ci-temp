@@ -1131,7 +1131,7 @@ struct HomeAllZonesModalView: View {
                         Text(geo.isLoading ? "Loading Cities…" : (geo.selectedCountryIsUAE ? "UAE Emirates & Cities" : "Cities"))
                     } footer: {
                         if let err = geo.loadError, !err.isEmpty {
-                            Text("Showing cached fallback cities (\(err)).")
+                            Text(geo.cities.isEmpty ? err : "Showing fallback UAE cities (\(err)).")
                         }
                     }
 

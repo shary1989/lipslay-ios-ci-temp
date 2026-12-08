@@ -1533,7 +1533,8 @@ struct StaffScheduleHubView: View {
     @State private var isLoading = true
     @State private var statusBanner: String?
     @State private var statusBannerIsError = false
-    @State private var catalogSlotIdsByTime: [String: Int] = [:]
+    @State private var catalogSlotIdsByDayAndTime: [String: Int] = [:]
+    @State private var catalogFallbackSlotIdsByTime: [String: Int] = [:]
 
     private let days = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
     private let standardHalfHourSlots = [
@@ -1690,15 +1691,25 @@ struct StaffScheduleHubView: View {
                     HStack(spacing: 8) {
                         Button {
                             Task {
-                                daySlots[selectedDay] = standardHalfHourSlots
-                                _ = try? await StaffAPIClient.shared.post("staff/time-slots/generate", body: [
-                                    "day": selectedDay.lowercased(),
-                                    "start_time": "09:00",
-                                    "end_time": "21:00",
-                                    "interval": 30,
-                                    "seat_capacity": seatCapacity
-                                ])
-                                statusBanner = "Generated 30-min slots for \(selectedDay)"
+                                let targetDay = selectedDay
+                                do {
+                                    let res = try await StaffAPIClient.shared.post("staff/time-slots/generate", body: [
+                                        "days": [targetDay],
+                                        "start_time": "09:00",
+                                        "end_time": "21:00",
+                                        "duration_minutes": 30,
+                                        "seat": seatCapacity
+                                    ])
+                                    if res["ok"] != nil && !res.bool("ok", fallback: true) {
+                                        throw StaffApiError(message: res.string("message", fallback: "Could not generate 30-min slots."), code: 422)
+                                    }
+                                    statusBannerIsError = false
+                                    statusBanner = res.string("message", fallback: "Generated 30-min slots for \(targetDay)")
+                                    await loadScheduleEverything()
+                                } catch {
+                                    statusBannerIsError = true
+                                    statusBanner = (error as? StaffApiError)?.message ?? "Could not generate 30-min slots right now."
+                                }
                             }
                         } label: {
                             Label("Auto 30m", systemImage: "wand.and.stars")
@@ -1712,17 +1723,28 @@ struct StaffScheduleHubView: View {
 
                         Button {
                             Task {
-                                let current = daySlots[selectedDay] ?? standardHalfHourSlots
-                                for d in days where !weeklyOffDays.contains(d) {
-                                    daySlots[d] = current
+                                let sourceDay = selectedDay
+                                let targetDays = days.filter { $0 != sourceDay && !weeklyOffDays.contains($0) }
+                                guard !targetDays.isEmpty else {
+                                    statusBannerIsError = true
+                                    statusBanner = "No other working days to copy to."
+                                    return
                                 }
-                                _ = try? await StaffAPIClient.shared.post("staff/time-slots/copy", body: [
-                                    "from_day": selectedDay.lowercased(),
-                                    "slots": current,
-                                    "off_days": Array(weeklyOffDays).map { $0.lowercased() },
-                                    "seat_capacity": seatCapacity
-                                ])
-                                statusBanner = "Copied \(selectedDay)'s slots to all working days!"
+                                do {
+                                    let res = try await StaffAPIClient.shared.post("staff/time-slots/copy", body: [
+                                        "from": sourceDay,
+                                        "to": targetDays
+                                    ])
+                                    if res["ok"] != nil && !res.bool("ok", fallback: true) {
+                                        throw StaffApiError(message: res.string("message", fallback: "Could not copy slots to working days."), code: 422)
+                                    }
+                                    statusBannerIsError = false
+                                    statusBanner = res.string("message", fallback: "Copied \(sourceDay)'s slots to all working days!")
+                                    await loadScheduleEverything()
+                                } catch {
+                                    statusBannerIsError = true
+                                    statusBanner = (error as? StaffApiError)?.message ?? "Could not copy slots right now."
+                                }
                             }
                         } label: {
                             Label("Copy to Working Days", systemImage: "doc.on.doc")
@@ -1815,18 +1837,25 @@ struct StaffScheduleHubView: View {
                 Button {
                     Task {
                         do {
-                            let shiftsPayload: [[String: Any]] = days.map { dayName in
+                            var shiftsPayload: [[String: Any]] = []
+                            for dayName in days {
                                 let isOff = weeklyOffDays.contains(dayName)
                                 let slotsForDay = (daySlots[dayName] ?? []).sorted()
-                                let start = slotsForDay.first ?? "09:00"
-                                let end = slotsForDay.last ?? "21:00"
-                                return [
-                                    "day": dayName,
-                                    "is_off": isOff,
-                                    "is_working": !isOff,
-                                    "start_time": start,
-                                    "end_time": end
-                                ]
+                                if isOff {
+                                    shiftsPayload.append([
+                                        "day": dayName,
+                                        "is_off": true,
+                                        "is_working": false
+                                    ])
+                                } else if let start = slotsForDay.first, let end = slotsForDay.last {
+                                    shiftsPayload.append([
+                                        "day": dayName,
+                                        "is_off": false,
+                                        "is_working": true,
+                                        "start_time": start,
+                                        "end_time": end
+                                    ])
+                                }
                             }
                             let res = try await StaffAPIClient.shared.post("staff/working-hours", body: [
                                 "recurring_off_days": Array(weeklyOffDays),
@@ -1835,13 +1864,23 @@ struct StaffScheduleHubView: View {
                             if res["ok"] != nil && !res.bool("ok", fallback: true) {
                                 throw StaffApiError(message: res.string("message", fallback: "Could not save schedule."), code: 422)
                             }
-                            if !catalogSlotIdsByTime.isEmpty {
-                                let activeTimes = Set(days.filter { !weeklyOffDays.contains($0) }.flatMap { daySlots[$0] ?? [] })
-                                let selectedIds = activeTimes.compactMap { catalogSlotIdsByTime[$0] }
-                                if !selectedIds.isEmpty {
-                                    _ = try? await StaffAPIClient.shared.post("staff/time-slots", body: [
-                                        "time_slot_ids": selectedIds
+                            if !catalogSlotIdsByDayAndTime.isEmpty || !catalogFallbackSlotIdsByTime.isEmpty {
+                                var selectedIds: [Int] = []
+                                for dayName in days where !weeklyOffDays.contains(dayName) {
+                                    for time in (daySlots[dayName] ?? []) {
+                                        if let sid = catalogSlotIdsByDayAndTime["\(dayName)|\(time)"] ?? catalogFallbackSlotIdsByTime[time] {
+                                            selectedIds.append(sid)
+                                        }
+                                    }
+                                }
+                                let uniqueIds = Array(Set(selectedIds)).sorted()
+                                if !uniqueIds.isEmpty {
+                                    let tsRes = try await StaffAPIClient.shared.post("staff/time-slots", body: [
+                                        "time_slot_ids": uniqueIds
                                     ])
+                                    if tsRes["ok"] != nil && !tsRes.bool("ok", fallback: true) {
+                                        throw StaffApiError(message: tsRes.string("message", fallback: "Could not sync time slots."), code: 422)
+                                    }
                                 }
                             }
                             statusBannerIsError = false
@@ -2008,61 +2047,129 @@ struct StaffScheduleHubView: View {
         }
     }
 
+    private func slotsInRange(start: String, end: String) -> [String] {
+        let s = String(start.prefix(5))
+        let e = String(end.prefix(5))
+        guard !s.isEmpty, !e.isEmpty else { return [] }
+        return standardHalfHourSlots.filter { $0 >= s && $0 <= e }
+    }
+
+    private func applyServerSchedulePayload(_ res: [String: Any], mergeExistingDaySlots: Bool) {
+        let sched = res.dict("schedule") ?? res.dict("data") ?? res
+        let cap = sched.int("seat_capacity", fallback: res.int("seat_capacity", fallback: seatCapacity))
+        if cap >= 1 {
+            seatCapacity = min(4, max(1, cap))
+        }
+
+        var loadedOffs: Set<String> = mergeExistingDaySlots ? weeklyOffDays : []
+        if let offs = (res["recurring_off_days"] as? [String])
+            ?? (sched["recurring_off_days"] as? [String])
+            ?? (sched["off_days"] as? [String])
+            ?? (res["off_days"] as? [String]) {
+            if !mergeExistingDaySlots {
+                loadedOffs = Set(offs.map { $0.capitalized })
+            } else {
+                loadedOffs.formUnion(offs.map { $0.capitalized })
+            }
+        }
+
+        var slotById: [Int: [String: Any]] = [:]
+        var dayTimeMap: [String: Int] = [:]
+        var fallbackMap: [String: Int] = [:]
+        for slot in res.dictArray("time_slots") {
+            let sid = slot.int("id")
+            let slotType = slot.string("type").trimmingCharacters(in: .whitespacesAndNewlines).capitalized
+            let shortTime = String(slot.string("time_start").prefix(5))
+            if sid > 0 {
+                slotById[sid] = slot
+                if !shortTime.isEmpty {
+                    if days.contains(slotType) {
+                        dayTimeMap["\(slotType)|\(shortTime)"] = sid
+                    } else {
+                        fallbackMap[shortTime] = sid
+                    }
+                }
+            }
+        }
+        if !dayTimeMap.isEmpty { catalogSlotIdsByDayAndTime = dayTimeMap }
+        if !fallbackMap.isEmpty { catalogFallbackSlotIdsByTime = fallbackMap }
+
+        let rawSelectedIds = (res["selected_ids"] as? [Any]) ?? (sched["selected_ids"] as? [Any]) ?? []
+        let selectedIds: [Int] = rawSelectedIds.compactMap {
+            if let i = $0 as? Int { return i }
+            if let n = $0 as? NSNumber { return n.intValue }
+            return Int("\($0)")
+        }
+        var selectedByDay: [String: Set<String>] = [:]
+        var generalSelectedTimes: Set<String> = []
+        for sid in selectedIds {
+            guard let slot = slotById[sid] else { continue }
+            let slotType = slot.string("type").trimmingCharacters(in: .whitespacesAndNewlines).capitalized
+            let shortTime = String(slot.string("time_start").prefix(5))
+            guard !shortTime.isEmpty else { continue }
+            if days.contains(slotType) {
+                selectedByDay[slotType, default: []].insert(shortTime)
+            } else {
+                generalSelectedTimes.insert(shortTime)
+            }
+        }
+
+        var hydrated: [String: [String]] = mergeExistingDaySlots ? daySlots : [:]
+        for (dName, times) in selectedByDay {
+            hydrated[dName] = times.sorted()
+        }
+
+        let weeklyShifts = res.dictArray("weekly_shifts").isEmpty ? sched.dictArray("weekly_shifts") : res.dictArray("weekly_shifts")
+        for shift in weeklyShifts {
+            let dName = shift.string("day").capitalized
+            guard days.contains(dName) else { continue }
+            if shift.bool("is_off") {
+                loadedOffs.insert(dName)
+                continue
+            }
+            if shift.bool("is_working") {
+                let sTime = shift.string("start_time")
+                let eTime = shift.string("end_time")
+                let rangeSlots = slotsInRange(start: sTime, end: eTime)
+                if hydrated[dName] == nil || hydrated[dName]!.isEmpty {
+                    if !rangeSlots.isEmpty {
+                        hydrated[dName] = rangeSlots
+                    } else if !generalSelectedTimes.isEmpty {
+                        hydrated[dName] = generalSelectedTimes.sorted()
+                    }
+                }
+            }
+        }
+
+        if weeklyShifts.isEmpty && !generalSelectedTimes.isEmpty {
+            let sortedGeneral = generalSelectedTimes.sorted()
+            for d in days where !loadedOffs.contains(d) && hydrated[d] == nil {
+                hydrated[d] = sortedGeneral
+            }
+        }
+
+        for d in days {
+            if let arr = sched[d.lowercased()] as? [String], !arr.isEmpty {
+                hydrated[d] = arr
+            } else if let arr = sched[d] as? [String], !arr.isEmpty {
+                hydrated[d] = arr
+            }
+        }
+
+        weeklyOffDays = loadedOffs
+        daySlots = hydrated
+    }
+
     private func loadScheduleEverything() async {
         isLoading = true
         defer { isLoading = false }
 
         if let res = try? await StaffAPIClient.shared.get("staff/time-slots") {
-            let sched = res.dict("schedule") ?? res.dict("data") ?? res
-            let cap = sched.int("seat_capacity", fallback: res.int("seat_capacity", fallback: 1))
-            seatCapacity = min(4, max(1, cap))
-
-            var loadedOffs: Set<String> = []
-            if let offs = (res["recurring_off_days"] as? [String])
-                ?? (sched["recurring_off_days"] as? [String])
-                ?? (sched["off_days"] as? [String])
-                ?? (res["off_days"] as? [String]) {
-                loadedOffs.formUnion(offs.map { $0.capitalized })
-            }
-            let weeklyShifts = res.dictArray("weekly_shifts").isEmpty ? sched.dictArray("weekly_shifts") : res.dictArray("weekly_shifts")
-            for shift in weeklyShifts {
-                let dName = shift.string("day").capitalized
-                if !dName.isEmpty && shift.bool("is_off") {
-                    loadedOffs.insert(dName)
-                }
-            }
-            weeklyOffDays = loadedOffs
-
-            var idMap: [String: Int] = [:]
-            for slot in res.dictArray("time_slots") {
-                let sid = slot.int("id")
-                let startRaw = slot.string("time_start")
-                let shortTime = String(startRaw.prefix(5))
-                if sid > 0, !shortTime.isEmpty {
-                    idMap[shortTime] = sid
-                }
-            }
-            if !idMap.isEmpty { catalogSlotIdsByTime = idMap }
-
-            for d in days {
-                if let arr = sched[d.lowercased()] as? [String] {
-                    daySlots[d] = arr
-                } else if let arr = sched[d] as? [String] {
-                    daySlots[d] = arr
-                } else if daySlots[d] == nil {
-                    daySlots[d] = Array(standardHalfHourSlots.prefix(12))
-                }
-            }
-        } else {
-            for d in days where daySlots[d] == nil {
-                daySlots[d] = Array(standardHalfHourSlots.prefix(12))
-            }
+            applyServerSchedulePayload(res, mergeExistingDaySlots: false)
         }
 
         if let wRes = try? await StaffAPIClient.shared.get("staff/working-hours") {
-            if let offs = wRes["recurring_off_days"] as? [String] {
-                weeklyOffDays = Set(offs.map { $0.capitalized })
-            }
+            applyServerSchedulePayload(wRes, mergeExistingDaySlots: true)
         }
 
         if let hRes = try? await StaffAPIClient.shared.get("getHolidays") {
@@ -2382,6 +2489,9 @@ private struct StaffDriversManageContentView: View {
             }
             .padding(16)
         }
+        .refreshable {
+            await loadAllFleetData()
+        }
     }
 
     private var matrixSlotField: some View {
@@ -2660,9 +2770,22 @@ private struct StaffDriversManageContentView: View {
                     selectedMatrixSlotId = firstTs.int("id")
                 }
             }
-        } else if let mRes = try? await StaffAPIClient.shared.get("staff/driver-slots") {
-            matrixRows = mRes.dictArray("matrix").isEmpty ? mRes.dictArray("data") : mRes.dictArray("matrix")
-            let ts = mRes.dictArray("time_slots")
+        }
+        if availableTimeSlots.isEmpty, let dRes = try? await StaffAPIClient.shared.get("staff/driver-slots") {
+            if matrixRows.isEmpty {
+                let fallbackRows = dRes.dictArray("matrix").isEmpty ? dRes.dictArray("data") : dRes.dictArray("matrix")
+                if !fallbackRows.isEmpty { matrixRows = fallbackRows }
+            }
+            let ts = dRes.dictArray("time_slots")
+            if !ts.isEmpty {
+                availableTimeSlots = ts
+                if selectedMatrixSlotId == 0, let firstTs = ts.first {
+                    selectedMatrixSlotId = firstTs.int("id")
+                }
+            }
+        }
+        if availableTimeSlots.isEmpty, let tRes = try? await StaffAPIClient.shared.get("staff/time-slots") {
+            let ts = tRes.dictArray("time_slots")
             if !ts.isEmpty {
                 availableTimeSlots = ts
                 if selectedMatrixSlotId == 0, let firstTs = ts.first {

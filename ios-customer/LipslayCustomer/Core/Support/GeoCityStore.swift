@@ -31,7 +31,7 @@ final class GeoCityStore: ObservableObject {
     private let api = AppEnvironment.shared.api
 
     private static let mapLock = NSLock()
-    private static var slugToNameCache: [String: String] = Dictionary(
+    private nonisolated(unsafe) static var slugToNameCache: [String: String] = Dictionary(
         uniqueKeysWithValues: AppConfig.uaeCities.map { ($0.slug.lowercased(), $0.name) }
     )
 
@@ -53,8 +53,12 @@ final class GeoCityStore: ObservableObject {
         return match.iso2.uppercased() == "AE"
     }
 
+    var isDefaultOrUAEContext: Bool {
+        selectedCountryId == nil || selectedCountryIsUAE
+    }
+
     var pickerCitiesWithAll: [GeoCityOption] {
-        let base = cities.isEmpty ? Self.fallbackCities : cities
+        let base = (cities.isEmpty && isDefaultOrUAEContext) ? Self.fallbackCities : cities
         let allTitle = selectedCountryIsUAE ? "🇦🇪 All 7 UAE Emirates" : "🌍 All Cities"
         if base.contains(where: { $0.slug == "all" }) {
             return base
@@ -64,7 +68,7 @@ final class GeoCityStore: ObservableObject {
 
     var pickerCitiesWithoutAll: [GeoCityOption] {
         let filtered = cities.filter { $0.slug != "all" }
-        return filtered.isEmpty ? Self.fallbackCities : filtered
+        return (filtered.isEmpty && isDefaultOrUAEContext) ? Self.fallbackCities : filtered
     }
 
     nonisolated static func displayName(for slug: String) -> String {
@@ -147,14 +151,19 @@ final class GeoCityStore: ObservableObject {
                     }
                 }
             } else {
-                if cities.isEmpty {
+                if isDefaultOrUAEContext {
                     cities = Self.fallbackCities
+                    loadError = "No cities returned from server."
+                } else {
+                    cities = []
+                    loadError = "No cities available for this country yet."
                 }
-                loadError = "No cities returned from server."
             }
         } catch {
-            if cities.isEmpty {
+            if isDefaultOrUAEContext {
                 cities = Self.fallbackCities
+            } else {
+                cities = []
             }
             loadError = (error as? ApiError)?.message ?? error.localizedDescription
         }
