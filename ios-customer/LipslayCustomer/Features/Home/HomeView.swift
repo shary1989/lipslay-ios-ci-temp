@@ -149,6 +149,7 @@ struct HomeView: View {
                         .background(LipslayPalette.surface2)
                         .clipShape(Circle())
                 }
+                .accessibilityLabel("Back")
             }
 
             HStack(spacing: 7) {

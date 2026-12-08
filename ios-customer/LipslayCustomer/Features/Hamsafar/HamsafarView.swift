@@ -463,6 +463,7 @@ struct HamsafarView: View {
                     .background(LipslayPalette.coral.opacity(0.12))
                     .clipShape(Circle())
             }
+            .accessibilityLabel("Hamsafar Filters")
             Button {
                 Task { await loadAll() }
             } label: {
@@ -473,6 +474,7 @@ struct HamsafarView: View {
                     .background(LipslayPalette.coral.opacity(0.12))
                     .clipShape(Circle())
             }
+            .accessibilityLabel("Refresh Hamsafar")
             if !embeddedInNavigationStack {
                 Button {
                     dismiss()

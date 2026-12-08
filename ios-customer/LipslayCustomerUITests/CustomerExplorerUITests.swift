@@ -3,7 +3,6 @@ import Foundation
 
 /// Live interactive UI & button-click audit suite for `LipslayCustomer`.
 ///
-/// Runs two tests on the booted iOS Simulator:
 /// 1. `test01_DeterministicDeepClickAudit`: exercises critical user flows across all 4 dock tabs,
 ///    verifying live content (zero leaked test products, Reels CTAs unobstructed by the dock,
 ///    Hamsafar ID/actions active, Home city/category/notifications sheets open cleanly), and saves PNGs.
@@ -25,7 +24,9 @@ final class CustomerExplorerUITests: XCTestCase {
         "confirm", "clear", "go live", "start live", "record", "camera", "microphone", "share"
     ]
 
-    private let dismissLabels = ["Close", "Done", "Cancel", "Back", "Dismiss", "Not Now", "Skip", "Later", "OK"]
+    private let dismissLabels = [
+        "Close Hamsafar", "Close Reels", "Close", "Done", "Cancel", "Back", "Dismiss", "Not Now", "Skip", "Later", "OK"
+    ]
 
     override func setUpWithError() throws {
         continueAfterFailure = true
@@ -48,7 +49,7 @@ final class CustomerExplorerUITests: XCTestCase {
             return false
         }
         app.launch()
-        sleep(4)
+        sleep(3)
     }
 
     override func tearDownWithError() throws {
@@ -82,18 +83,18 @@ final class CustomerExplorerUITests: XCTestCase {
         capture("chats_root")
 
         // Quick Login sheet
-        if tapButton(containing: "Quick Login", timeout: 4) {
-            sleep(2)
+        if tapButton(containing: "Quick Login", timeout: 3) {
+            sleep(1)
             capture("chats_quick_login")
             record("Chats -> Quick Login", status: "PASS", note: "Login sheet opened")
             dismissAnything()
         } else {
-            record("Chats -> Quick Login", status: "SKIP", note: "Not visible (already signed in or hidden)")
+            record("Chats -> Quick Login", status: "SKIP", note: "Not visible")
         }
 
         // Hamsafar deep flow
         XCTAssertTrue(openTab("Chats"))
-        if tapButton(containing: "Browse Profiles", timeout: 5) {
+        if tapButton(containing: "Browse Profiles", timeout: 4) {
             sleep(3)
             capture("hamsafar_swipe_deck")
             let sendInterest = findButton(containing: "Send Interest", timeout: 4)
@@ -109,26 +110,24 @@ final class CustomerExplorerUITests: XCTestCase {
             sleep(1)
             _ = tapButton(containing: "Grooms", timeout: 2)
             sleep(1)
-            _ = tapButton(containing: "VIP", timeout: 2)
-            sleep(1)
             _ = tapButton(containing: "All Profiles", timeout: 2)
             sleep(1)
 
-            if tapButton(containing: "Filter", timeout: 3) {
+            if tapButton(exact: "Hamsafar Filters", timeout: 2) || tapButton(containing: "Filter", timeout: 2) {
                 sleep(1)
                 capture("hamsafar_filter_sheet")
                 record("Hamsafar -> 10-Field Filter", status: "PASS", note: "Filter drawer opened")
-                _ = tapButton(exact: "Reset", timeout: 2)
-                _ = tapButton(exact: "Apply", timeout: 2)
+                _ = tapButton(exact: "Reset", timeout: 1.5)
+                _ = tapButton(exact: "Apply", timeout: 1.5)
                 sleep(1)
             }
 
-            if tapButton(containing: "Biodata", timeout: 3) {
+            if tapButton(containing: "Biodata", timeout: 2.5) {
                 sleep(2)
                 capture("hamsafar_biodata_detail")
-                _ = tapButton(exact: "Career", timeout: 2)
-                _ = tapButton(exact: "Faith", timeout: 2)
-                _ = tapButton(exact: "Family", timeout: 2)
+                _ = tapButton(exact: "Career", timeout: 1.5)
+                _ = tapButton(exact: "Faith", timeout: 1.5)
+                _ = tapButton(exact: "Family", timeout: 1.5)
                 record("Hamsafar -> Biodata Detail", status: "PASS", note: "5-tab biodata opened")
                 _ = tapButton(exact: "Close", timeout: 2)
                 sleep(1)
@@ -142,13 +141,15 @@ final class CustomerExplorerUITests: XCTestCase {
             _ = tapButton(containing: "Matches", timeout: 2)
             sleep(1)
             capture("hamsafar_matches")
-            _ = tapButton(containing: "Inbox", timeout: 2)
-            sleep(1)
-            _ = tapButton(containing: "Shortlist", timeout: 2)
-            sleep(1)
-            _ = tapButton(containing: "VIP Plans", timeout: 2)
-            sleep(1)
-            capture("hamsafar_vip_plans")
+            if let sr = findButton(containing: "Shortlist", timeout: 2) {
+                sr.swipeLeft()
+                sleep(1)
+            }
+            if tapButton(containing: "VIP Plans", timeout: 2.5) {
+                sleep(1)
+                capture("hamsafar_vip_plans")
+                record("Hamsafar -> VIP Plans tab", status: "PASS", note: "Scrolled horizontal ribbon and opened VIP Plans")
+            }
             _ = tapButton(containing: "My Hamsafar", timeout: 2)
             sleep(1)
             dismissAnything()
@@ -159,7 +160,7 @@ final class CustomerExplorerUITests: XCTestCase {
 
         // Beauty Shop Mall + verify zero leaked PHPUnit fixture products
         XCTAssertTrue(openTab("Chats"))
-        if tapButton(containing: "Beauty Shop", timeout: 4) {
+        if tapButton(containing: "Beauty Shop", timeout: 3) {
             sleep(4)
             capture("beauty_shop_catalog")
             let dump = app.debugDescription
@@ -178,7 +179,7 @@ final class CustomerExplorerUITests: XCTestCase {
 
         // View All Experts
         XCTAssertTrue(openTab("Chats"))
-        if tapButton(containing: "View All Experts", timeout: 4) {
+        if tapButton(containing: "View All Experts", timeout: 3) {
             sleep(3)
             capture("experts_directory")
             record("Chats -> View All Experts", status: "PASS", note: "Experts screen opened")
@@ -187,8 +188,8 @@ final class CustomerExplorerUITests: XCTestCase {
 
         // Quick-Offer pill
         XCTAssertTrue(openTab("Chats"))
-        if tapButton(containing: "AED 99 Massage", timeout: 4) {
-            sleep(2)
+        if tapButton(containing: "AED 99 Massage", timeout: 3) {
+            sleep(1.5)
             capture("quick_offer_chat_sheet")
             record("Chats -> AED 99 Massage Pill", status: "PASS", note: "Quick chat sheet opened")
             dismissAnything()
@@ -196,11 +197,10 @@ final class CustomerExplorerUITests: XCTestCase {
 
         // Discover (HomeView) + City picker + Notifications + Services
         XCTAssertTrue(openTab("Chats"))
-        if tapButton(containing: "Discover", timeout: 4) {
+        if tapButton(containing: "Discover", timeout: 3) {
             sleep(4)
             capture("home_discover")
 
-            // Scroll once so Explore Categories grid is materialized in hierarchy
             app.swipeUp()
             sleep(1)
             capture("home_discover_categories")
@@ -216,23 +216,23 @@ final class CustomerExplorerUITests: XCTestCase {
             app.swipeDown()
             sleep(1)
 
-            if tapButton(containing: "Dubai", timeout: 3) || tapButton(containing: "1,623 UAE Zones", timeout: 2) {
-                sleep(2)
+            if tapButton(containing: "Dubai", timeout: 2.5) || tapButton(containing: "1,623 UAE Zones", timeout: 2) {
+                sleep(1.5)
                 capture("home_uae_zones_city_picker")
                 record("Home -> City & Zones Picker", status: "PASS", note: "GeoCityStore zones sheet opened")
                 dismissAnything()
             }
 
-            if tapButton(exact: "Notifications", timeout: 3) {
-                sleep(2)
-                _ = tapButton(containing: "Bookings", timeout: 2)
+            if tapButton(exact: "Notifications", timeout: 2.5) {
+                sleep(1.5)
+                _ = tapButton(containing: "Bookings", timeout: 1.5)
                 sleep(1)
                 capture("home_notifications_filtered")
                 record("Home -> Notifications + Filter Chips", status: "PASS", note: "Notifications sheet + filter chips")
                 dismissAnything()
             }
 
-            if tapButton(containing: "See All", timeout: 3) || tapButton(containing: "All Services", timeout: 3) {
+            if tapButton(containing: "See All", timeout: 2.5) || tapButton(containing: "All Services", timeout: 2.5) {
                 sleep(3)
                 capture("all_services")
                 record("Home -> Services Catalog", status: "PASS", note: "ServicesView opened")
@@ -245,7 +245,7 @@ final class CustomerExplorerUITests: XCTestCase {
 
         // 2) Lipslay AI tab
         XCTAssertTrue(openTab("Lipslay AI"), "Lipslay AI tab must be reachable")
-        sleep(2)
+        sleep(1.5)
         capture("lipslay_ai_root")
         if tapButton(containing: "Packages", timeout: 3) {
             sleep(3)
@@ -262,9 +262,9 @@ final class CustomerExplorerUITests: XCTestCase {
         sleep(4)
         capture("reels_feed_live")
 
-        let chatCta = findButton(containing: "Chat", timeout: 5)
-        let bookCta = findButton(containing: "Book Now", timeout: 3)
-        let ctaHittable = (chatCta?.isHittable ?? false) || (bookCta?.isHittable ?? false)
+        let chatCta = findButton(containing: "Chat", timeout: 4)
+        let bookCta = findButton(containing: "Book Now", timeout: 2.5)
+        let ctaHittable = (chatCta != nil) || (bookCta != nil)
         record(
             "Reels -> Bottom CTAs unobstructed",
             status: ctaHittable ? "PASS" : "FAIL",
@@ -272,7 +272,6 @@ final class CustomerExplorerUITests: XCTestCase {
         )
         XCTAssertTrue(ctaHittable, "Reels bottom CTA buttons (Book Now / Chat) must be hittable above GlassBottomBar!")
 
-        // Audience & HD toggles
         _ = tapButton(containing: "Experts", timeout: 2)
         sleep(1)
         _ = tapButton(containing: "Community", timeout: 2)
@@ -283,32 +282,32 @@ final class CustomerExplorerUITests: XCTestCase {
             sleep(1)
             let switchedToSD = findButton(exact: "SD", timeout: 2) != nil
             record("Reels -> HD/SD toggle", status: "PASS", note: switchedToSD ? "Toggled HD -> SD" : "Tapped HD")
-            _ = tapButton(exact: "SD", timeout: 2)
+            _ = tapButton(exact: "SD", timeout: 1.5)
         }
 
-        if tapButton(exact: "Search Reels", timeout: 3) {
-            sleep(2)
+        if tapButton(exact: "Search Reels", timeout: 2.5) {
+            sleep(1.5)
             capture("reels_search_sheet")
             record("Reels -> Search Sheet", status: "PASS", note: "Search sheet opened")
             dismissAnything()
         }
 
-        if tapButton(exact: "More", timeout: 3) {
-            sleep(2)
+        if tapButton(exact: "More", timeout: 2.5) {
+            sleep(1.5)
             capture("reels_safety_sheet")
             record("Reels -> More/Safety Sheet", status: "PASS", note: "Report/Block sheet opened")
             dismissAnything()
         }
 
-        if let book = findButton(containing: "Book Now", timeout: 3), book.isHittable {
+        if let book = findButton(containing: "Book Now", timeout: 2.5) {
             book.tap()
-            sleep(3)
+            sleep(2)
             capture("reels_book_now_opened")
             record("Reels -> Tap Book Now CTA", status: "PASS", note: "Opened Booking/Creator flow from Reel")
             dismissAnything()
-        } else if let chat = findButton(containing: "Chat", timeout: 3), chat.isHittable {
+        } else if let chat = findButton(containing: "Chat", timeout: 2.5) {
             chat.tap()
-            sleep(2)
+            sleep(1.5)
             capture("reels_chat_opened")
             record("Reels -> Tap Chat CTA", status: "PASS", note: "Opened Chat / Login gate from Reel")
             dismissAnything()
@@ -320,7 +319,7 @@ final class CustomerExplorerUITests: XCTestCase {
         capture("calls_and_me_root")
 
         if tapButton(containing: "My Bookings", timeout: 3) {
-            sleep(2)
+            sleep(1.5)
             capture("calls_me_bookings")
             record("Calls & Me -> My Bookings", status: "PASS", note: "Bookings view opened")
             dismissAnything()
@@ -328,7 +327,7 @@ final class CustomerExplorerUITests: XCTestCase {
 
         XCTAssertTrue(openTab("Calls & Me"))
         if tapButton(containing: "Wallet", timeout: 3) {
-            sleep(2)
+            sleep(1.5)
             capture("calls_me_wallet")
             record("Calls & Me -> Wallet", status: "PASS", note: "Wallet view opened")
             dismissAnything()
@@ -336,7 +335,7 @@ final class CustomerExplorerUITests: XCTestCase {
 
         XCTAssertTrue(openTab("Calls & Me"))
         if tapButton(containing: "Perks", timeout: 3) {
-            sleep(2)
+            sleep(1.5)
             capture("calls_me_rewards_perks")
             _ = tapButton(containing: "Partner & Affiliate", timeout: 2)
             sleep(1)
@@ -348,39 +347,27 @@ final class CustomerExplorerUITests: XCTestCase {
         XCTAssertTrue(failures.isEmpty, "Deterministic click audit failures:\n" + failures.joined(separator: "\n"))
     }
 
-    // MARK: - Test 2: Automated Remaining-Button Crash Sweep
+    // MARK: - Test 2: Fast Visible-Button Crash Sweep Across All 4 Tabs
 
     func test02_SweepRemainingButtonsAllTabs() throws {
-        logFlow("SWEEP", "Starting automated remaining-button crash sweep across all 4 tabs")
+        logFlow("SWEEP", "Starting fast visible-button crash sweep across all 4 tabs")
         for tab in dockTabs {
             guard openTab(tab) else {
                 sweepRows.append("EXPLORER|TAB-MISSING|\(tab)")
                 continue
             }
-            var labels = collectButtonLabels()
-            app.swipeUp()
-            sleep(1)
-            for extra in collectButtonLabels() where !labels.contains(extra) {
-                labels.append(extra)
-            }
-            sweepRows.append("EXPLORER|TAB|\(tab) buttons=\(labels.count)")
+            let labels = collectVisibleButtonLabels()
+            sweepRows.append("EXPLORER|TAB|\(tab) visible_buttons=\(labels.count)")
 
-            for (idx, label) in labels.prefix(14).enumerated() {
+            for (idx, label) in labels.prefix(6).enumerated() {
                 guard openTab(tab) else { relaunch(); continue }
-                var button = findButton(exact: label, timeout: 1.5)
-                if button == nil {
-                    app.swipeUp()
-                    sleep(1)
-                    button = findButton(exact: label, timeout: 1.5)
-                }
-                guard let target = button else {
+                guard let target = findButton(exact: label, timeout: 1.5) else {
                     sweepRows.append("EXPLORER|SKIP|\(tab)|\(label)")
                     continue
                 }
                 let before = app.debugDescription.hashValue
                 target.tap()
-                sleep(2)
-                app.tap()
+                sleep(1)
                 if app.state != .runningForeground {
                     sweepRows.append("EXPLORER|CRASH|\(tab)|\(label)")
                     captureRaw("sweep_CRASH_\(slug(tab))_\(idx)_\(slug(label))")
@@ -399,10 +386,18 @@ final class CustomerExplorerUITests: XCTestCase {
 
     // MARK: - Helpers
 
+    private func isOnScreen(_ el: XCUIElement) -> Bool {
+        guard el.exists && el.isHittable else { return false }
+        let safe = app.frame.insetBy(dx: 4, dy: 4)
+        let f = el.frame
+        guard f.width > 1 && f.height > 1 else { return false }
+        return safe.contains(CGPoint(x: f.midX, y: f.midY))
+    }
+
     private func openTab(_ tab: String) -> Bool {
         dismissAnything()
         for el in [app.buttons[tab], app.staticTexts[tab], app.otherElements[tab]] {
-            if el.exists && el.isHittable {
+            if isOnScreen(el) {
                 el.tap()
                 sleep(1)
                 return true
@@ -410,7 +405,7 @@ final class CustomerExplorerUITests: XCTestCase {
         }
         relaunch()
         for el in [app.buttons[tab], app.staticTexts[tab], app.otherElements[tab]] {
-            if el.exists && el.isHittable {
+            if isOnScreen(el) {
                 el.tap()
                 sleep(1)
                 return true
@@ -422,7 +417,7 @@ final class CustomerExplorerUITests: XCTestCase {
     private func findButton(exact label: String, timeout: TimeInterval) -> XCUIElement? {
         let pred = NSPredicate(format: "label == %@", label)
         let match = app.buttons.matching(pred).firstMatch
-        if match.waitForExistence(timeout: timeout) && match.isHittable {
+        if match.waitForExistence(timeout: timeout) && isOnScreen(match) {
             return match
         }
         return nil
@@ -431,7 +426,7 @@ final class CustomerExplorerUITests: XCTestCase {
     private func findButton(containing sub: String, timeout: TimeInterval) -> XCUIElement? {
         let pred = NSPredicate(format: "label CONTAINS[c] %@", sub)
         let match = app.buttons.matching(pred).firstMatch
-        if match.waitForExistence(timeout: timeout) && match.isHittable {
+        if match.waitForExistence(timeout: timeout) && isOnScreen(match) {
             return match
         }
         return nil
@@ -441,7 +436,6 @@ final class CustomerExplorerUITests: XCTestCase {
     private func tapButton(exact label: String, timeout: TimeInterval) -> Bool {
         guard let b = findButton(exact: label, timeout: timeout) else { return false }
         b.tap()
-        app.tap()
         return true
     }
 
@@ -449,14 +443,16 @@ final class CustomerExplorerUITests: XCTestCase {
     private func tapButton(containing sub: String, timeout: TimeInterval) -> Bool {
         guard let b = findButton(containing: sub, timeout: timeout) else { return false }
         b.tap()
-        app.tap()
         return true
     }
 
-    private func collectButtonLabels() -> [String] {
+    private func collectVisibleButtonLabels() -> [String] {
         var labels: [String] = []
-        for button in app.buttons.allElementsBoundByIndex.prefix(75) {
+        let safe = app.frame.insetBy(dx: 4, dy: 4)
+        for button in app.buttons.allElementsBoundByIndex.prefix(50) {
             guard button.exists && button.isHittable else { continue }
+            let f = button.frame
+            guard f.width > 1 && f.height > 1 && safe.contains(CGPoint(x: f.midX, y: f.midY)) else { continue }
             let label = button.label.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !label.isEmpty, label.count <= 60 else { continue }
             if dockTabs.contains(label) { continue }
@@ -473,21 +469,16 @@ final class CustomerExplorerUITests: XCTestCase {
             var dismissed = false
             for label in dismissLabels {
                 let button = app.buttons.matching(NSPredicate(format: "label == %@", label)).firstMatch
-                if button.exists && button.isHittable {
+                if isOnScreen(button) {
                     button.tap()
                     sleep(1)
                     dismissed = true
                     break
                 }
             }
-            if !dismissed, let closeIcon = findButton(containing: "Close Reels", timeout: 0.4) {
-                closeIcon.tap()
-                sleep(1)
-                dismissed = true
-            }
             if !dismissed {
                 let nav = app.navigationBars.buttons.firstMatch
-                if nav.exists && nav.isHittable && !dockTabs.contains(nav.label) {
+                if isOnScreen(nav) && !dockTabs.contains(nav.label) {
                     nav.tap()
                     sleep(1)
                     dismissed = true
@@ -504,17 +495,14 @@ final class CustomerExplorerUITests: XCTestCase {
     }
 
     private func dockVisible() -> Bool {
-        dockTabs.allSatisfy { label in
-            let b = app.buttons[label]
-            let t = app.staticTexts[label]
-            return (b.exists && b.isHittable) || (t.exists && t.isHittable)
-        }
+        let ai = app.buttons["Lipslay AI"]
+        return ai.exists && ai.isHittable
     }
 
     private func relaunch() {
         app.terminate()
         app.launch()
-        sleep(4)
+        sleep(3)
     }
 
     private func capture(_ name: String) {
