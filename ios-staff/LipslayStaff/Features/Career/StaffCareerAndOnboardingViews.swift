@@ -429,7 +429,7 @@ struct StaffOnboardingWizardView: View {
                 || !(kycDict?.string("owner_id_path") ?? "").isEmpty
                 || !profileRoot.string("freelancer_kyc_path").isEmpty
                 || !(profileRoot.dict("document")?.isEmpty ?? true)
-            let legalAccepted = legalRoot.bool("accepted", fallback: StaffLegalPolicyStore.hasAcceptedLocally())
+            let legalAccepted = legalRoot.bool("accepted", fallback: StaffSessionStore.shared.legalAccepted)
             let documentsComplete = (statusRoot.bool("has_kyc") || hasKycPaths) && legalAccepted
 
             steps = [
