@@ -25,7 +25,8 @@ final class CustomerExplorerUITests: XCTestCase {
     ]
 
     private let dismissLabels = [
-        "Close Hamsafar", "Close Reels", "Close", "Done", "Cancel", "Back", "Dismiss", "Not Now", "Skip", "Later", "OK"
+        "Continue Browsing as Guest", "Close Hamsafar", "Close Reels", "Close",
+        "Done", "Cancel", "Back", "Dismiss", "Not Now", "Skip", "Later", "OK"
     ]
 
     override func setUpWithError() throws {
@@ -97,7 +98,7 @@ final class CustomerExplorerUITests: XCTestCase {
         if tapButton(containing: "Browse Profiles", timeout: 4) {
             sleep(3)
             capture("hamsafar_swipe_deck")
-            let sendInterest = findButton(containing: "Send Interest", timeout: 4)
+            let sendInterest = findButton(containing: "Send Interest", timeout: 6)
             let interestEnabled = sendInterest?.isEnabled ?? false
             record(
                 "Hamsafar Swipe -> Send Interest enabled",
@@ -334,7 +335,7 @@ final class CustomerExplorerUITests: XCTestCase {
         }
 
         XCTAssertTrue(openTab("Calls & Me"))
-        if tapButton(containing: "Perks", timeout: 3) {
+        if tapButton(exact: "⚡ Perks", timeout: 3) || tapButton(containing: "Perks", timeout: 2) {
             Thread.sleep(forTimeInterval: 1.5)
             capture("calls_me_rewards_perks")
             _ = tapButton(containing: "Partner & Affiliate", timeout: 2)
@@ -418,9 +419,14 @@ final class CustomerExplorerUITests: XCTestCase {
     private func openTab(_ tab: String) -> Bool {
         dismissAnything()
         for el in [app.buttons[tab], app.staticTexts[tab], app.otherElements[tab]] {
-            if isInWindow(el) {
+            if isInWindow(el) && el.isHittable {
                 safeTap(el)
-                if tab == "Chats" || tab == "Calls & Me" {
+                if tab == "Chats" && !app.staticTexts["Messages"].exists {
+                    Thread.sleep(forTimeInterval: 0.35)
+                    if isInWindow(el) {
+                        safeTap(el)
+                    }
+                } else if tab == "Calls & Me" && !app.staticTexts["Recent HD Calls"].exists {
                     Thread.sleep(forTimeInterval: 0.35)
                     if isInWindow(el) {
                         safeTap(el)
@@ -432,7 +438,7 @@ final class CustomerExplorerUITests: XCTestCase {
         }
         relaunch()
         for el in [app.buttons[tab], app.staticTexts[tab], app.otherElements[tab]] {
-            if isInWindow(el) {
+            if isInWindow(el) && el.isHittable {
                 safeTap(el)
                 sleep(1)
                 return true
@@ -443,21 +449,37 @@ final class CustomerExplorerUITests: XCTestCase {
 
     private func findButton(exact label: String, timeout: TimeInterval) -> XCUIElement? {
         let pred = NSPredicate(format: "label == %@", label)
-        let match = app.buttons.matching(pred).firstMatch
+        let query = app.buttons.matching(pred)
         let allowWindowEdge = dismissLabels.contains(label)
-        guard match.waitForExistence(timeout: timeout) else { return nil }
-        if isInContentViewport(match) || (allowWindowEdge && isInWindow(match)) {
-            return match
+        guard query.firstMatch.waitForExistence(timeout: timeout) else { return nil }
+        for candidate in query.allElementsBoundByIndex.prefix(10) {
+            if isInContentViewport(candidate, strictFullFrame: true) && candidate.isHittable {
+                return candidate
+            }
+        }
+        for candidate in query.allElementsBoundByIndex.prefix(10) {
+            if (isInContentViewport(candidate) || (allowWindowEdge && isInWindow(candidate))) && candidate.isHittable {
+                return candidate
+            }
         }
         return nil
     }
 
     private func findButton(containing sub: String, timeout: TimeInterval) -> XCUIElement? {
         let pred = NSPredicate(format: "label CONTAINS[c] %@", sub)
-        let match = app.buttons.matching(pred).firstMatch
-        guard match.waitForExistence(timeout: timeout) else { return nil }
-        if isInContentViewport(match) || isInWindow(match) {
-            return match
+        let query = app.buttons.matching(pred)
+        guard query.firstMatch.waitForExistence(timeout: timeout) else { return nil }
+        for candidate in query.allElementsBoundByIndex.prefix(10) {
+            if dockTabs.contains(candidate.label) { continue }
+            if isInContentViewport(candidate, strictFullFrame: true) && candidate.isHittable {
+                return candidate
+            }
+        }
+        for candidate in query.allElementsBoundByIndex.prefix(10) {
+            if dockTabs.contains(candidate.label) { continue }
+            if isInWindow(candidate) && candidate.isHittable {
+                return candidate
+            }
         }
         return nil
     }
@@ -492,10 +514,18 @@ final class CustomerExplorerUITests: XCTestCase {
 
     private func dismissAnything() {
         for _ in 0..<4 {
+            if dockVisible()
+                && app.navigationBars.buttons.count == 0
+                && !app.buttons["Back"].exists
+                && !app.buttons["Close"].exists
+                && !app.buttons["Close Hamsafar"].exists
+                && !app.buttons["Continue Browsing as Guest"].exists {
+                return
+            }
             var dismissed = false
             for label in dismissLabels {
                 let button = app.buttons.matching(NSPredicate(format: "label == %@", label)).firstMatch
-                if isInWindow(button) {
+                if isInWindow(button) && button.isHittable {
                     safeTap(button)
                     sleep(1)
                     dismissed = true
@@ -504,7 +534,7 @@ final class CustomerExplorerUITests: XCTestCase {
             }
             if !dismissed {
                 let nav = app.navigationBars.buttons.firstMatch
-                if isInWindow(nav) && nav.frame.minX < 120 && !dockTabs.contains(nav.label) {
+                if isInWindow(nav) && nav.frame.minX < 120 && !dockTabs.contains(nav.label) && nav.isHittable {
                     safeTap(nav)
                     sleep(1)
                     dismissed = true
@@ -520,7 +550,8 @@ final class CustomerExplorerUITests: XCTestCase {
     }
 
     private func dockVisible() -> Bool {
-        return isInWindow(app.buttons["Lipslay AI"])
+        let ai = app.buttons["Lipslay AI"]
+        return ai.exists && ai.isHittable
     }
 
     private func relaunch() {

@@ -137,7 +137,7 @@ struct HomeView: View {
     // MARK: - Header with 7 UAE Emirates Switcher, Quick Login, Notifications & Theme Toggle
 
     private var header: some View {
-        HStack(spacing: 7) {
+        HStack(spacing: 5) {
             if isPushed {
                 Button {
                     dismiss()
@@ -152,16 +152,17 @@ struct HomeView: View {
                 .accessibilityLabel("Back")
             }
 
-            HStack(spacing: 7) {
+            HStack(spacing: 6) {
                 Circle()
                     .fill(LipslayGradients.coralCta)
                     .frame(width: 32, height: 32)
                     .overlay(Text("L").font(.system(size: 15, weight: .bold)).foregroundColor(.white))
                 VStack(alignment: .leading, spacing: 1) {
                     Text("Lipslay")
-                        .font(.titleLarge)
+                        .font(.system(size: isPushed ? 17 : 20, weight: .heavy))
                         .foregroundColor(LipslayPalette.ink)
                         .lineLimit(1)
+                        .minimumScaleFactor(0.8)
                     Button {
                         activeHomeSheet = .allZones
                     } label: {
@@ -195,7 +196,7 @@ struct HomeView: View {
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
                         .foregroundColor(.white)
-                        .padding(.horizontal, 10)
+                        .padding(.horizontal, 8)
                         .padding(.vertical, 6)
                         .background(LipslayPalette.coral)
                         .clipShape(Capsule())
