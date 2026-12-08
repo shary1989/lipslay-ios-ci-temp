@@ -291,6 +291,8 @@ final class ShopViewModel: ObservableObject {
 }
 
 struct ShopView: View {
+    var isPushed: Bool = false
+
     @StateObject private var vm = ShopViewModel()
     @Environment(\.dismiss) private var dismiss
     @State private var selectedProduct: ShopProductItem?
@@ -303,8 +305,17 @@ struct ShopView: View {
     ]
 
     var body: some View {
-        NavigationStack {
-            ZStack(alignment: .bottom) {
+        if isPushed {
+            shopMainContent
+        } else {
+            NavigationStack {
+                shopMainContent
+            }
+        }
+    }
+
+    private var shopMainContent: some View {
+        ZStack(alignment: .bottom) {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
                         HStack(spacing: 12) {
@@ -401,7 +412,7 @@ struct ShopView: View {
                                 }
                             }
                             .padding(.horizontal, 16)
-                            .padding(.bottom, vm.totalCartCount > 0 ? 96 : 28)
+                            .padding(.bottom, vm.totalCartCount > 0 ? (isPushed ? 156 : 96) : (isPushed ? 88 : 28))
                         }
                     }
                     .padding(.top, 8)
@@ -439,7 +450,7 @@ struct ShopView: View {
                         .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
                         .shadow(color: LipslayPalette.coral.opacity(0.35), radius: 12, y: 5)
                         .padding(.horizontal, 16)
-                        .padding(.bottom, 12)
+                        .padding(.bottom, isPushed ? 76 : 12)
                     }
                     .buttonStyle(.plain)
                 }
@@ -448,9 +459,11 @@ struct ShopView: View {
             .navigationTitle("Lipslay Beauty Mall")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button("Close") { dismiss() }
-                        .foregroundStyle(LipslayPalette.ink)
+                if !isPushed {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button("Close") { dismiss() }
+                            .foregroundStyle(LipslayPalette.ink)
+                    }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
@@ -499,7 +512,6 @@ struct ShopView: View {
             .task {
                 await vm.loadCatalog()
             }
-        }
     }
 
     private func productCard(_ item: ShopProductItem) -> some View {

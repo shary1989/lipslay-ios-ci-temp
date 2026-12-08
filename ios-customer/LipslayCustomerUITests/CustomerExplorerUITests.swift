@@ -300,13 +300,13 @@ final class CustomerExplorerUITests: XCTestCase {
         }
 
         if let book = findButton(containing: "Book Now", timeout: 2.5) {
-            book.tap()
+            safeTap(book)
             sleep(2)
             capture("reels_book_now_opened")
             record("Reels -> Tap Book Now CTA", status: "PASS", note: "Opened Booking/Creator flow from Reel")
             dismissAnything()
         } else if let chat = findButton(containing: "Chat", timeout: 2.5) {
-            chat.tap()
+            safeTap(chat)
             Thread.sleep(forTimeInterval: 1.5)
             capture("reels_chat_opened")
             record("Reels -> Tap Chat CTA", status: "PASS", note: "Opened Chat / Login gate from Reel")
@@ -366,7 +366,7 @@ final class CustomerExplorerUITests: XCTestCase {
                     continue
                 }
                 let before = app.debugDescription.hashValue
-                target.tap()
+                safeTap(target)
                 sleep(1)
                 if app.state != .runningForeground {
                     sweepRows.append("EXPLORER|CRASH|\(tab)|\(label)")
@@ -386,27 +386,54 @@ final class CustomerExplorerUITests: XCTestCase {
 
     // MARK: - Helpers
 
-    private func isOnScreen(_ el: XCUIElement) -> Bool {
-        guard el.exists && el.isHittable else { return false }
+    private func isInWindow(_ el: XCUIElement) -> Bool {
+        guard el.exists else { return false }
         let safe = app.frame.insetBy(dx: 4, dy: 4)
         let f = el.frame
-        guard f.width > 1 && f.height > 1 else { return false }
+        guard f.width >= 12 && f.height >= 12 else { return false }
         return safe.contains(CGPoint(x: f.midX, y: f.midY))
+    }
+
+    private func isInContentViewport(_ el: XCUIElement, strictFullFrame: Bool = false) -> Bool {
+        guard el.exists else { return false }
+        let af = app.frame
+        let vp = CGRect(
+            x: af.minX + 6,
+            y: af.minY + 48,
+            width: max(10, af.width - 12),
+            height: max(10, af.height - 154)
+        )
+        let f = el.frame
+        guard f.width >= 14 && f.height >= 14 else { return false }
+        if strictFullFrame {
+            return f.minX >= vp.minX && f.maxX <= vp.maxX && f.minY >= vp.minY && f.maxY <= vp.maxY
+        }
+        return vp.contains(CGPoint(x: f.midX, y: f.midY))
+    }
+
+    private func safeTap(_ el: XCUIElement) {
+        el.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
     }
 
     private func openTab(_ tab: String) -> Bool {
         dismissAnything()
         for el in [app.buttons[tab], app.staticTexts[tab], app.otherElements[tab]] {
-            if isOnScreen(el) {
-                el.tap()
+            if isInWindow(el) {
+                safeTap(el)
+                if tab == "Chats" || tab == "Calls & Me" {
+                    Thread.sleep(forTimeInterval: 0.35)
+                    if isInWindow(el) {
+                        safeTap(el)
+                    }
+                }
                 sleep(1)
                 return true
             }
         }
         relaunch()
         for el in [app.buttons[tab], app.staticTexts[tab], app.otherElements[tab]] {
-            if isOnScreen(el) {
-                el.tap()
+            if isInWindow(el) {
+                safeTap(el)
                 sleep(1)
                 return true
             }
@@ -417,7 +444,9 @@ final class CustomerExplorerUITests: XCTestCase {
     private func findButton(exact label: String, timeout: TimeInterval) -> XCUIElement? {
         let pred = NSPredicate(format: "label == %@", label)
         let match = app.buttons.matching(pred).firstMatch
-        if match.waitForExistence(timeout: timeout) && isOnScreen(match) {
+        let allowWindowEdge = dismissLabels.contains(label)
+        guard match.waitForExistence(timeout: timeout) else { return nil }
+        if isInContentViewport(match) || (allowWindowEdge && isInWindow(match)) {
             return match
         }
         return nil
@@ -426,7 +455,8 @@ final class CustomerExplorerUITests: XCTestCase {
     private func findButton(containing sub: String, timeout: TimeInterval) -> XCUIElement? {
         let pred = NSPredicate(format: "label CONTAINS[c] %@", sub)
         let match = app.buttons.matching(pred).firstMatch
-        if match.waitForExistence(timeout: timeout) && isOnScreen(match) {
+        guard match.waitForExistence(timeout: timeout) else { return nil }
+        if isInContentViewport(match) || isInWindow(match) {
             return match
         }
         return nil
@@ -435,24 +465,21 @@ final class CustomerExplorerUITests: XCTestCase {
     @discardableResult
     private func tapButton(exact label: String, timeout: TimeInterval) -> Bool {
         guard let b = findButton(exact: label, timeout: timeout) else { return false }
-        b.tap()
+        safeTap(b)
         return true
     }
 
     @discardableResult
     private func tapButton(containing sub: String, timeout: TimeInterval) -> Bool {
         guard let b = findButton(containing: sub, timeout: timeout) else { return false }
-        b.tap()
+        safeTap(b)
         return true
     }
 
     private func collectVisibleButtonLabels() -> [String] {
         var labels: [String] = []
-        let safe = app.frame.insetBy(dx: 4, dy: 4)
         for button in app.buttons.allElementsBoundByIndex.prefix(50) {
-            guard button.exists && button.isHittable else { continue }
-            let f = button.frame
-            guard f.width > 1 && f.height > 1 && safe.contains(CGPoint(x: f.midX, y: f.midY)) else { continue }
+            guard isInContentViewport(button, strictFullFrame: true) else { continue }
             let label = button.label.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !label.isEmpty, label.count <= 60 else { continue }
             if dockTabs.contains(label) { continue }
@@ -465,12 +492,11 @@ final class CustomerExplorerUITests: XCTestCase {
 
     private func dismissAnything() {
         for _ in 0..<4 {
-            if dockVisible() { return }
             var dismissed = false
             for label in dismissLabels {
                 let button = app.buttons.matching(NSPredicate(format: "label == %@", label)).firstMatch
-                if isOnScreen(button) {
-                    button.tap()
+                if isInWindow(button) {
+                    safeTap(button)
                     sleep(1)
                     dismissed = true
                     break
@@ -478,8 +504,8 @@ final class CustomerExplorerUITests: XCTestCase {
             }
             if !dismissed {
                 let nav = app.navigationBars.buttons.firstMatch
-                if isOnScreen(nav) && !dockTabs.contains(nav.label) {
-                    nav.tap()
+                if isInWindow(nav) && nav.frame.minX < 120 && !dockTabs.contains(nav.label) {
+                    safeTap(nav)
                     sleep(1)
                     dismissed = true
                 }
@@ -489,14 +515,12 @@ final class CustomerExplorerUITests: XCTestCase {
                 sleep(1)
                 dismissed = true
             }
-            if dockVisible() { return }
             if !dismissed { break }
         }
     }
 
     private func dockVisible() -> Bool {
-        let ai = app.buttons["Lipslay AI"]
-        return ai.exists && ai.isHittable
+        return isInWindow(app.buttons["Lipslay AI"])
     }
 
     private func relaunch() {

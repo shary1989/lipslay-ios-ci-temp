@@ -563,6 +563,8 @@ struct RootView: View {
 struct MainTabView: View {
     @ObservedObject private var realtime = RealtimeChatClient.shared
     @State private var selection: Int = CustomerRootTab.chats.rawValue
+    @State private var chatsNavResetId: Int = 0
+    @State private var callsNavResetId: Int = 0
 
     init() {
         UITabBar.appearance().isHidden = true
@@ -572,6 +574,7 @@ struct MainTabView: View {
         let isReels = selection == CustomerRootTab.reels.rawValue
         TabView(selection: $selection) {
             ChatInboxView()
+                .id(chatsNavResetId)
                 .toolbar(.hidden, for: .tabBar)
                 .tag(CustomerRootTab.chats.rawValue)
 
@@ -585,6 +588,7 @@ struct MainTabView: View {
                 .preferredColorScheme(.dark)
 
             MessengerCallsAndHubView()
+                .id(callsNavResetId)
                 .toolbar(.hidden, for: .tabBar)
                 .tag(CustomerRootTab.callsAndMe.rawValue)
         }
@@ -593,7 +597,14 @@ struct MainTabView: View {
             GlassBottomBar(
                 selection: $selection,
                 unreadChats: realtime.unreadInboxCount,
-                isReelsMode: isReels
+                isReelsMode: isReels,
+                onReselectActiveTab: { tabId in
+                    if tabId == CustomerRootTab.chats.rawValue {
+                        chatsNavResetId &+= 1
+                    } else if tabId == CustomerRootTab.callsAndMe.rawValue {
+                        callsNavResetId &+= 1
+                    }
+                }
             )
             .padding(.horizontal, 14)
             .padding(.top, 6)
@@ -618,6 +629,7 @@ private struct GlassBottomBar: View {
     @Binding var selection: Int
     let unreadChats: Int
     let isReelsMode: Bool
+    var onReselectActiveTab: ((Int) -> Void)? = nil
 
     private struct TabSpec: Identifiable {
         let id: Int
@@ -643,6 +655,9 @@ private struct GlassBottomBar: View {
                         withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
                             selection = tab.id
                         }
+                    } else {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        onReselectActiveTab?(tab.id)
                     }
                 } label: {
                     VStack(spacing: 3) {

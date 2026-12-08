@@ -2387,7 +2387,7 @@ struct HamsafarProfileDetailView: View {
             }
             .scrollDismissesKeyboard(.interactively)
             .background(LipslayPalette.pageBg.ignoresSafeArea())
-            .navigationTitle("Hamsafar Biodata")
+            .navigationTitle("Biodata")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {

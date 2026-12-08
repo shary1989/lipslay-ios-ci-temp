@@ -328,7 +328,7 @@ struct MessengerCallsAndHubView: View {
                 HStack(spacing: 6) {
                     NavigationLink {
                         CallsHubPushedScreen(title: "👩‍🎨 Verified Experts") {
-                            ExpertsView()
+                            ExpertsView(embeddedInNavigationStack: true)
                         }
                     } label: {
                         Text("Experts")

@@ -936,7 +936,7 @@ struct ChatInboxView: View {
                 // Quick Navigation Hub to Services, UAE Zones, Mall & Custom Tasks
                 HStack(spacing: 8) {
                     NavigationLink {
-                        HomeView()
+                        HomeView(isPushed: true)
                     } label: {
                         Label("Explore All Services & UAE Zones", systemImage: "sparkles")
                             .font(.system(size: 12, weight: .bold))
@@ -949,7 +949,7 @@ struct ChatInboxView: View {
                     .buttonStyle(.plain)
 
                     NavigationLink {
-                        ShopView()
+                        ShopView(isPushed: true)
                     } label: {
                         Label("Beauty Shop", systemImage: "bag.fill")
                             .font(.system(size: 12, weight: .bold))

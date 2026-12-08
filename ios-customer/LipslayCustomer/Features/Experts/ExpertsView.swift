@@ -6,6 +6,9 @@ import SwiftUI
 ///  - Normalized curly apostrophes (`Men’s` == `Men's`)
 ///  - Seamless shortcuts to `Discover` (`HomeView`), `Services` (`ServicesView`), and `Partner Join` (`ExpertJoinView`)
 struct ExpertsView: View {
+    var embeddedInNavigationStack: Bool = false
+
+    @Environment(\.dismiss) private var dismiss
     @ObservedObject private var session = SessionStore.shared
     @ObservedObject private var draft = BookingDraftStore.shared
     @ObservedObject private var geo = GeoCityStore.shared
@@ -27,7 +30,17 @@ struct ExpertsView: View {
     private let api = AppEnvironment.shared.api
 
     var body: some View {
-        NavigationStack {
+        if embeddedInNavigationStack {
+            expertsMainContent
+        } else {
+            NavigationStack {
+                expertsMainContent
+                    .navigationBarHidden(true)
+            }
+        }
+    }
+
+    private var expertsMainContent: some View {
             ZStack(alignment: .bottom) {
                 ScrollView {
                     VStack(spacing: 14) {
@@ -69,6 +82,21 @@ struct ExpertsView: View {
                             .padding(3)
                             .background(LipslayPalette.surface2)
                             .clipShape(Capsule())
+
+                            if !embeddedInNavigationStack {
+                                Button {
+                                    dismiss()
+                                } label: {
+                                    Image(systemName: "xmark")
+                                        .font(.caption.weight(.bold))
+                                        .foregroundStyle(LipslayPalette.ink)
+                                        .frame(width: 34, height: 34)
+                                        .background(LipslayPalette.surface2)
+                                        .clipShape(Circle())
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("Close")
+                            }
                         }
                         .padding(.horizontal, 20)
                         .padding(.top, 8)
@@ -297,8 +325,6 @@ struct ExpertsView: View {
                 await geo.loadIfNeeded()
                 await load()
             }
-            .navigationBarHidden(true)
-        }
     }
 
     private func applyDeepLink(_ link: ExpertsDeepLink) {
