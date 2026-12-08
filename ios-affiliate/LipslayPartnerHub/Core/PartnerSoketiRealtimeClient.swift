@@ -1,4 +1,5 @@
 import Foundation
+import Network
 
 extension Notification.Name {
     static let partnerSoketiEventReceived = Notification.Name("LipslayPartnerHubSoketiEventReceived")
@@ -11,17 +12,20 @@ final class PartnerSoketiRealtimeClient: @unchecked Sendable {
 
     private let endpointURLString = "wss://lipslay.ae/app/lipslay-key?protocol=7&client=ios-partnerhub&version=1.0"
     private let stateLock = NSLock()
+    private let pathMonitorQueue = DispatchQueue(label: "com.lipslay.partnerhub.soketi.network", qos: .utility)
 
     private var webSocketTask: URLSessionWebSocketTask?
     private var receiveTask: Task<Void, Never>?
     private var pingTask: Task<Void, Never>?
     private var reconnectTask: Task<Void, Never>?
+    private var pathMonitor: NWPathMonitor?
 
     private var currentUserId: Int?
     private var activeConversationChannels: Set<String> = []
     private var subscribedChannels: Set<String> = []
     private var socketId: String?
     private var isShouldStayConnected: Bool = false
+    private var isNetworkAvailable: Bool = true
     private var reconnectAttempt: Int = 0
 
     private let urlSession: URLSession = {
@@ -50,18 +54,21 @@ final class PartnerSoketiRealtimeClient: @unchecked Sendable {
         stateLock.unlock()
 
         if alreadyConnected {
+            startPathMonitorIfNeeded()
             if userChanged {
                 subscribeBaselineChannels()
             }
             return
         }
 
+        startPathMonitorIfNeeded()
         openSocketConnection()
     }
 
     func disconnect() {
         stateLock.lock()
         isShouldStayConnected = false
+        isNetworkAvailable = true
         reconnectAttempt = 0
         socketId = nil
         subscribedChannels.removeAll()
@@ -73,8 +80,11 @@ final class PartnerSoketiRealtimeClient: @unchecked Sendable {
         pingTask = nil
         let recTask = reconnectTask
         reconnectTask = nil
+        let monitorToCancel = pathMonitor
+        pathMonitor = nil
         stateLock.unlock()
 
+        monitorToCancel?.cancel()
         rTask?.cancel()
         pTask?.cancel()
         recTask?.cancel()
@@ -88,6 +98,8 @@ final class PartnerSoketiRealtimeClient: @unchecked Sendable {
             if cleanId.hasPrefix("chat.conversation.") {
                 channels.insert(cleanId)
                 channels.insert("private-\(cleanId)")
+            } else if cleanId.hasPrefix("messenger.conversation.") {
+                channels.insert("private-\(cleanId)")
             } else {
                 channels.insert("chat.conversation.\(cleanId)")
                 channels.insert("private-chat.conversation.\(cleanId)")
@@ -97,9 +109,12 @@ final class PartnerSoketiRealtimeClient: @unchecked Sendable {
             if uuid.hasPrefix("chat.conversation.") {
                 channels.insert(uuid)
                 channels.insert("private-\(uuid)")
+            } else if uuid.hasPrefix("messenger.conversation.") {
+                channels.insert("private-\(uuid)")
             } else {
                 channels.insert("chat.conversation.\(uuid)")
                 channels.insert("private-chat.conversation.\(uuid)")
+                channels.insert("private-messenger.conversation.\(uuid)")
             }
         }
         guard !channels.isEmpty else { return }
@@ -132,13 +147,57 @@ final class PartnerSoketiRealtimeClient: @unchecked Sendable {
         }
     }
 
-    // MARK: - Connection Lifecycle
+    // MARK: - Network Reachability & Connection Lifecycle
+
+    private func startPathMonitorIfNeeded() {
+        stateLock.lock()
+        if pathMonitor != nil {
+            stateLock.unlock()
+            return
+        }
+        let monitor = NWPathMonitor()
+        pathMonitor = monitor
+        stateLock.unlock()
+
+        monitor.pathUpdateHandler = { [weak self] path in
+            let satisfied = (path.status == .satisfied)
+            Task { @MainActor [weak self] in
+                self?.handleNetworkPathChanged(isSatisfied: satisfied)
+            }
+        }
+        monitor.start(queue: pathMonitorQueue)
+    }
+
+    @MainActor
+    private func handleNetworkPathChanged(isSatisfied: Bool) {
+        stateLock.lock()
+        let wasAvailable = isNetworkAvailable
+        isNetworkAvailable = isSatisfied
+        let stayConnected = isShouldStayConnected
+        let hasActiveSocket = (webSocketTask != nil && webSocketTask?.state == .running)
+        let recToCancel: Task<Void, Never>? = isSatisfied ? nil : reconnectTask
+        if !isSatisfied {
+            reconnectTask = nil
+        }
+        let shouldReconnect = isSatisfied && !wasAvailable && stayConnected && !hasActiveSocket && reconnectTask == nil
+        let attempt = reconnectAttempt
+        if shouldReconnect {
+            reconnectAttempt = min(attempt + 1, 5)
+        }
+        stateLock.unlock()
+
+        recToCancel?.cancel()
+
+        if shouldReconnect {
+            scheduleReconnect(attempt: attempt)
+        }
+    }
 
     private func openSocketConnection() {
         guard let url = URL(string: endpointURLString) else { return }
 
         stateLock.lock()
-        guard isShouldStayConnected else {
+        guard isShouldStayConnected, isNetworkAvailable else {
             stateLock.unlock()
             return
         }
@@ -213,11 +272,18 @@ final class PartnerSoketiRealtimeClient: @unchecked Sendable {
         socketId = nil
         subscribedChannels.removeAll()
         let stayConnected = isShouldStayConnected
+        let networkAvailable = isNetworkAvailable
         let attempt = reconnectAttempt
-        reconnectAttempt = min(attempt + 1, 5)
+        if stayConnected && networkAvailable {
+            reconnectAttempt = min(attempt + 1, 5)
+        }
         stateLock.unlock()
 
-        guard stayConnected else { return }
+        guard stayConnected, networkAvailable else { return }
+        scheduleReconnect(attempt: attempt)
+    }
+
+    private func scheduleReconnect(attempt: Int) {
         let delaySeconds = min(30.0, pow(2.0, Double(attempt)) * 1.5)
         let rec = Task { [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(delaySeconds * 1_000_000_000))
@@ -225,7 +291,12 @@ final class PartnerSoketiRealtimeClient: @unchecked Sendable {
             self?.openSocketConnection()
         }
         stateLock.lock()
-        reconnectTask = rec
+        if isShouldStayConnected && isNetworkAvailable {
+            reconnectTask?.cancel()
+            reconnectTask = rec
+        } else {
+            rec.cancel()
+        }
         stateLock.unlock()
     }
 

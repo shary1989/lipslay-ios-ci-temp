@@ -88,9 +88,10 @@ struct UniversalMessengerInboxView: View {
                                 Label("PIN-Locked Chat Vault (\(viewModel.vaultedConversations.count))", systemImage: "lock.shield")
                             }
                         } label: {
-                            Label("New Chat", systemImage: "square.and.pencil")
+                            Image(systemName: "square.and.pencil")
                                 .font(.subheadline.weight(.semibold))
                         }
+                        .accessibilityLabel("New Chat")
                     }
                 }
             }
@@ -202,9 +203,7 @@ struct UniversalMessengerInboxView: View {
             _ = await (convs, stories)
         }
         .task {
-            if viewModel.conversations.isEmpty {
-                await viewModel.loadConversations()
-            }
+            await viewModel.loadConversations()
             if viewModel.messengerStatusUsers.isEmpty {
                 await viewModel.loadMessengerStatusFeed()
             }
@@ -365,8 +364,11 @@ struct UniversalMessengerInboxView: View {
                     Text("New Direct Chat")
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(.white)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.78)
                 }
                 .frame(maxWidth: .infinity)
+                .padding(.horizontal, 8)
                 .padding(.vertical, 11)
                 .background(PartnerHubTheme.royalBlue)
                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
@@ -382,8 +384,11 @@ struct UniversalMessengerInboxView: View {
                     Text("Partner Support")
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(.white)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.78)
                 }
                 .frame(maxWidth: .infinity)
+                .padding(.horizontal, 8)
                 .padding(.vertical, 11)
                 .background(PartnerHubTheme.navy)
                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))

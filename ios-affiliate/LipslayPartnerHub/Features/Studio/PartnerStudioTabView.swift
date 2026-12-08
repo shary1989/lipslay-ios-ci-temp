@@ -48,11 +48,13 @@ struct PartnerStudioTabView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 // Compact Header Row so Studio Tools Stay Above the Fold
-                HStack(alignment: .center) {
+                HStack(alignment: .center, spacing: 8) {
                     Text("Creator Studio")
                         .font(PartnerHubTheme.editorialFont(size: 23, weight: .semibold))
                         .foregroundStyle(PartnerHubTheme.textPrimary)
-                    Spacer()
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
+                    Spacer(minLength: 6)
                     Button {
                         viewModel.openContextualHelp(context: "studio_hub")
                     } label: {
@@ -61,7 +63,9 @@ struct PartnerStudioTabView: View {
                                 .font(.system(size: 13, weight: .bold))
                             Text("Help")
                                 .font(.system(size: 12, weight: .bold))
+                                .lineLimit(1)
                         }
+                        .fixedSize(horizontal: true, vertical: false)
                         .foregroundStyle(PartnerHubTheme.roseCoral)
                         .padding(.horizontal, 11)
                         .padding(.vertical, 7)
@@ -227,6 +231,7 @@ struct PartnerStudioTabView: View {
                                 .font(.system(size: 11.5, weight: .semibold))
                                 .foregroundStyle(PartnerHubTheme.textSecondary)
                                 .lineLimit(1)
+                                .minimumScaleFactor(0.75)
 
                             Image(systemName: isQuotaDetailsExpanded ? "chevron.up" : "chevron.down")
                                 .font(.system(size: 10, weight: .bold))
@@ -240,13 +245,19 @@ struct PartnerStudioTabView: View {
                     Button {
                         viewModel.openCloudPlansSheet()
                     } label: {
-                        Text("View Plans & Quotas")
-                            .font(.system(size: 11, weight: .heavy))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 11)
-                            .padding(.vertical, 7)
-                            .background(PartnerHubTheme.createPillGradient)
-                            .clipShape(Capsule())
+                        ViewThatFits(in: .horizontal) {
+                            Text("View Plans & Quotas")
+                                .lineLimit(1)
+                            Text("Plans")
+                                .lineLimit(1)
+                        }
+                        .font(.system(size: 11, weight: .heavy))
+                        .fixedSize(horizontal: true, vertical: false)
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 7)
+                        .background(PartnerHubTheme.createPillGradient)
+                        .clipShape(Capsule())
                     }
                     .buttonStyle(.plain)
                 }
@@ -278,6 +289,7 @@ struct PartnerStudioTabView: View {
                             .font(.system(size: 13, weight: .bold))
                             .foregroundStyle(PartnerHubTheme.textPrimary)
                             .lineLimit(1)
+                            .minimumScaleFactor(0.8)
                     }
 
                     Spacer(minLength: 4)
@@ -297,7 +309,9 @@ struct PartnerStudioTabView: View {
                             Text("Named Code: \(viewModel.resolvedPrimaryPromoCode)")
                                 .font(.system(size: 11, weight: .heavy))
                                 .lineLimit(1)
+                                .minimumScaleFactor(0.8)
                         }
+                        .fixedSize(horizontal: true, vertical: false)
                         .foregroundStyle(.white)
                         .padding(.horizontal, 11)
                         .padding(.vertical, 7)

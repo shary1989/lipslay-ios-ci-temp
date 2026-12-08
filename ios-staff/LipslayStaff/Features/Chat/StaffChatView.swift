@@ -548,6 +548,8 @@ struct StaffChatMessageItem: Identifiable, Hashable {
     var isRead: Bool = false
     var isEdited: Bool = false
     var isDeleted: Bool = false
+    var isFailed: Bool = false
+    var pendingReplyToId: Int? = nil
     var createdAtEpoch: TimeInterval = 0
     var pollQuestion: String = ""
     var pollOptions: [String] = []
@@ -3727,8 +3729,13 @@ struct StaffChatThreadView: View {
                         .foregroundStyle(m.isDeleted ? StaffTheme.textMuted : (m.isMe ? .white : StaffTheme.ink))
                         .padding(.horizontal, 14)
                         .padding(.vertical, 10)
-                        .background(m.isDeleted ? StaffTheme.surfaceElevated.opacity(0.55) : (m.isMe ? StaffTheme.rose : StaffTheme.surfaceElevated))
+                        .background(m.isDeleted ? StaffTheme.surfaceElevated.opacity(0.55) : (m.isMe ? (m.isFailed ? StaffTheme.rose.opacity(0.75) : StaffTheme.rose) : StaffTheme.surfaceElevated))
                         .clipShape(RoundedRectangle(cornerRadius: 16))
+                        .onTapGesture {
+                            if m.isFailed {
+                                Task { await retryFailedMessage(m) }
+                            }
+                        }
                 }
 
                 HStack(spacing: 5) {
@@ -3757,8 +3764,21 @@ struct StaffChatThreadView: View {
                         .font(.system(size: 10))
                         .foregroundStyle(StaffTheme.textMuted)
                     if m.isMe && !m.isDeleted {
-                        // 3-Stage Read Receipts: ✓ Sent | grey ✓✓ Delivered | #0284C7 ✓✓ Read
-                        if m.isRead {
+                        if m.isFailed {
+                            Button {
+                                Task { await retryFailedMessage(m) }
+                            } label: {
+                                HStack(spacing: 3) {
+                                    Image(systemName: "exclamationmark.circle.fill")
+                                        .font(.system(size: 12, weight: .bold))
+                                    Text("Tap to retry")
+                                        .font(.system(size: 10, weight: .bold))
+                                }
+                                .foregroundStyle(.red)
+                            }
+                            .buttonStyle(.plain)
+                        } else if m.isRead {
+                            // 3-Stage Read Receipts: ✓ Sent | grey ✓✓ Delivered | #0284C7 ✓✓ Read
                             Text("✓✓")
                                 .font(.system(size: 10, weight: .bold))
                                 .foregroundStyle(Color(hex: 0x0284C7))
@@ -4092,22 +4112,12 @@ struct StaffChatThreadView: View {
         )
         messages.append(optimistic)
 
-        var sent = false
-        if isBroadcastThread && !resolvedUuid.isEmpty {
-            if (try? await StaffAPIClient.shared.post("messenger/broadcasts/\(resolvedUuid)/send", body: payload)) != nil {
-                sent = true
-            }
+        let sent = await postTextOrPollPayload(payload)
+        if sent {
+            await loadMessages(showSpinner: false, deltaOnly: false)
+        } else if let idx = messages.firstIndex(where: { $0.id == optimistic.id }) {
+            messages[idx].isFailed = true
         }
-        let idToTry = resolvedConvId > 0 ? "\(resolvedConvId)" : (Int(resolvedUuid) != nil ? resolvedUuid : "")
-        if !sent && !idToTry.isEmpty {
-            if (try? await StaffAPIClient.shared.post("v1/chat/conversations/\(idToTry)/messages", body: payload)) != nil {
-                sent = true
-            }
-        }
-        if !sent && !resolvedUuid.isEmpty {
-            _ = try? await StaffAPIClient.shared.post("messenger/conversations/\(resolvedUuid)/messages", body: payload)
-        }
-        await loadMessages(showSpinner: false, deltaOnly: false)
     }
 
     private func voteOnPoll(_ m: StaffChatMessageItem, optionIndex: Int, optionText: String) async {
@@ -4198,14 +4208,18 @@ struct StaffChatThreadView: View {
                     messages[idx] = item
                 } else {
                     // Remove matching optimistic placeholder if same text
-                    if item.isMe, let optIdx = messages.firstIndex(where: { $0.id >= 900000 && $0.body == item.body }) {
+                    if item.isMe, let optIdx = messages.firstIndex(where: { $0.id >= 900000 && !$0.isFailed && $0.body == item.body }) {
                         messages.remove(at: optIdx)
                     }
                     messages.append(item)
                 }
             }
         } else {
+            let failedLocal = messages.filter { $0.isFailed }
             messages = parsed
+            for failed in failedLocal where !messages.contains(where: { $0.id == failed.id }) {
+                messages.append(failed)
+            }
         }
 
         for m in messages where m.id < 900000 && m.id > lastSyncedMessageId {
@@ -4252,6 +4266,72 @@ struct StaffChatThreadView: View {
         await sendMessage()
     }
 
+    private func postTextOrPollPayload(_ payload: [String: Any]) async -> Bool {
+        if isBroadcastThread && !resolvedUuid.isEmpty {
+            if let res = try? await StaffAPIClient.shared.post("messenger/broadcasts/\(resolvedUuid)/send", body: payload),
+               res["ok"] == nil || res.bool("ok", fallback: true) {
+                return true
+            }
+        }
+        let idToTry = resolvedConvId > 0 ? "\(resolvedConvId)" : (Int(resolvedUuid) != nil ? resolvedUuid : "")
+        if !idToTry.isEmpty {
+            if let res = try? await StaffAPIClient.shared.post("v1/chat/conversations/\(idToTry)/messages", body: payload),
+               res["ok"] == nil || res.bool("ok", fallback: true) {
+                return true
+            }
+        }
+        if !resolvedUuid.isEmpty {
+            if let res = try? await StaffAPIClient.shared.post("messenger/conversations/\(resolvedUuid)/messages", body: payload),
+               res["ok"] == nil || res.bool("ok", fallback: true) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private func retryFailedMessage(_ m: StaffChatMessageItem) async {
+        guard let idx = messages.firstIndex(where: { $0.id == m.id }) else { return }
+        messages[idx].isFailed = false
+
+        var payload: [String: Any]
+        if m.isPollMessage {
+            let pollMeta: [String: Any] = [
+                "type": "poll",
+                "question": m.pollQuestion,
+                "options": m.pollOptions,
+                "allow_multiple": m.pollAllowMultiple
+            ]
+            payload = [
+                "message": m.body,
+                "body": m.body,
+                "type": "poll",
+                "question": m.pollQuestion,
+                "options": m.pollOptions,
+                "allow_multiple": m.pollAllowMultiple,
+                "meta": pollMeta,
+                "poll": pollMeta
+            ]
+        } else {
+            payload = [
+                "message": m.body,
+                "body": m.body,
+                "type": "text"
+            ]
+            if let replyId = m.pendingReplyToId, replyId > 0 {
+                payload["reply_to_id"] = replyId
+                payload["parent_id"] = replyId
+            }
+        }
+
+        let sent = await postTextOrPollPayload(payload)
+        if sent {
+            messages.removeAll { $0.id == m.id }
+            await loadMessages(showSpinner: false, deltaOnly: false)
+        } else if let failIdx = messages.firstIndex(where: { $0.id == m.id }) {
+            messages[failIdx].isFailed = true
+        }
+    }
+
     private func sendMessage() async {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
@@ -4265,9 +4345,13 @@ struct StaffChatThreadView: View {
             "body": text,
             "type": "text"
         ]
+        var pendingReplyId: Int? = nil
+        var replySnippet = ""
         if let reply = replyToMessage {
             payload["reply_to_id"] = reply.id
             payload["parent_id"] = reply.id
+            pendingReplyId = reply.id
+            replySnippet = reply.body
             replyToMessage = nil
         }
 
@@ -4284,27 +4368,18 @@ struct StaffChatThreadView: View {
             dateBucketLabel: "Today",
             isMe: true,
             reactions: [],
-            replyToSnippet: "",
-            isStarred: false
+            replyToSnippet: replySnippet,
+            isStarred: false,
+            pendingReplyToId: pendingReplyId
         )
         messages.append(optimistic)
 
-        var sent = false
-        if isBroadcastThread && !resolvedUuid.isEmpty {
-            if let _ = try? await StaffAPIClient.shared.post("messenger/broadcasts/\(resolvedUuid)/send", body: payload) {
-                sent = true
-            }
+        let sent = await postTextOrPollPayload(payload)
+        if sent {
+            await loadMessages(showSpinner: false, deltaOnly: false)
+        } else if let idx = messages.firstIndex(where: { $0.id == optimistic.id }) {
+            messages[idx].isFailed = true
         }
-        let idToTry = resolvedConvId > 0 ? "\(resolvedConvId)" : (Int(resolvedUuid) != nil ? resolvedUuid : "")
-        if !sent && !idToTry.isEmpty {
-            if let _ = try? await StaffAPIClient.shared.post("v1/chat/conversations/\(idToTry)/messages", body: payload) {
-                sent = true
-            }
-        }
-        if !sent && !resolvedUuid.isEmpty {
-            _ = try? await StaffAPIClient.shared.post("messenger/conversations/\(resolvedUuid)/messages", body: payload)
-        }
-        await loadMessages(showSpinner: false, deltaOnly: false)
     }
 
     private func handlePickedGalleryItem(_ item: PhotosPickerItem, isViewOnce: Bool) async {

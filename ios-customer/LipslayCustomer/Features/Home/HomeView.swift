@@ -986,6 +986,7 @@ struct HomeAllZonesModalView: View {
     @Binding var selectedZoneLabel: String
     @ObservedObject private var session = SessionStore.shared
     @ObservedObject private var locationService = LocationService.shared
+    @ObservedObject private var geo = GeoCityStore.shared
     @Environment(\.dismiss) private var dismiss
 
     @State private var zones: [UAEZoneEntry] = []
@@ -1081,8 +1082,33 @@ struct HomeAllZonesModalView: View {
                 }
 
                 List {
-                    Section("7 UAE Emirates") {
-                        ForEach(AppConfig.uaeCities, id: \.slug) { city in
+                    if !geo.countries.isEmpty {
+                        Section("Country") {
+                            Menu {
+                                Button("🌍 All Markets (Worldwide)") {
+                                    Task { await geo.selectCountry(nil) }
+                                }
+                                ForEach(geo.countries) { country in
+                                    Button("\(country.flag) \(country.name)") {
+                                        Task { await geo.selectCountry(country) }
+                                    }
+                                }
+                            } label: {
+                                let activeCountry = geo.countries.first(where: { $0.id == geo.selectedCountryId })
+                                HStack {
+                                    Text(activeCountry.map { "\($0.flag) \($0.name)" } ?? "🌍 All Markets (Worldwide)")
+                                        .foregroundColor(LipslayPalette.ink)
+                                    Spacer()
+                                    Image(systemName: "chevron.down")
+                                        .font(.caption)
+                                        .foregroundColor(LipslayPalette.mute)
+                                }
+                            }
+                        }
+                    }
+
+                    Section {
+                        ForEach(geo.pickerCitiesWithAll) { city in
                             Button {
                                 session.selectedCity = city.slug
                                 selectedZoneLabel = city.name
@@ -1100,6 +1126,12 @@ struct HomeAllZonesModalView: View {
                                     }
                                 }
                             }
+                        }
+                    } header: {
+                        Text(geo.isLoading ? "Loading Cities…" : (geo.selectedCountryIsUAE ? "UAE Emirates & Cities" : "Cities"))
+                    } footer: {
+                        if let err = geo.loadError, !err.isEmpty {
+                            Text("Showing cached fallback cities (\(err)).")
                         }
                     }
 
@@ -1153,6 +1185,7 @@ struct HomeAllZonesModalView: View {
                 }
             }
             .task {
+                await geo.loadIfNeeded()
                 await loadZones()
             }
         }
@@ -1212,7 +1245,7 @@ struct HomeAllZonesModalView: View {
                     ? item.string("city_slug")
                     : (!item.string("emirate").isEmpty ? item.string("emirate") : item.string("city", default: "dubai"))
                 let slug = Self.normalizeEmirateSlug(cityRaw)
-                let emirateDisplay = AppConfig.uaeCities.first(where: { $0.slug == slug })?.name ?? cityRaw.capitalized
+                let emirateDisplay = GeoCityStore.displayName(for: slug)
                 let latVal = item.double("latitude", default: item.double("lat", default: 0))
                 let lngVal = item.double("longitude", default: item.double("lng", default: 0))
                 let fallbackCoord = Self.defaultEmirateCoord(slug)
@@ -1252,74 +1285,203 @@ struct HomeAllZonesModalView: View {
     }
 }
 
-// MARK: - Unified Notification Center with Single Delete, Mark Read & Clear All (LOCK-158)
+// MARK: - Unified Notification Center with Category Filter Chips, Single Delete, Mark Read & Clear All (LOCK-158)
+
+private enum NotificationFilterCategory: String, CaseIterable, Identifiable {
+    case all
+    case booking
+    case chat
+    case call
+    case offer
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .all: return "All"
+        case .booking: return "Bookings"
+        case .chat: return "Chats"
+        case .call: return "Calls"
+        case .offer: return "Offers"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .all: return "bell.fill"
+        case .booking: return "calendar"
+        case .chat: return "bubble.left.and.bubble.right.fill"
+        case .call: return "phone.fill"
+        case .offer: return "tag.fill"
+        }
+    }
+}
 
 struct CustomerNotificationsSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var notifications: [LipslayJSON] = []
     @State private var isLoading = true
+    @State private var selectedCategory: NotificationFilterCategory = .all
+    @State private var errorMessage: String?
 
     private let api = AppEnvironment.shared.api
 
+    private var filteredNotifications: [LipslayJSON] {
+        guard selectedCategory != .all else { return notifications }
+        return notifications.filter { Self.resolveCategory(for: $0) == selectedCategory }
+    }
+
+    private func count(for category: NotificationFilterCategory) -> Int {
+        guard category != .all else { return notifications.count }
+        return notifications.filter { Self.resolveCategory(for: $0) == category }.count
+    }
+
     var body: some View {
         NavigationStack {
-            Group {
-                if isLoading && notifications.isEmpty {
-                    ProgressView("Loading notifications…")
-                } else if notifications.isEmpty {
-                    LipslayEmptyState(
-                        icon: "bell.slash.fill",
-                        title: "All caught up!",
-                        subtitle: "Booking updates, specialist arrivals, and exclusive offers appear here."
-                    )
-                } else {
-                    List {
-                        ForEach(Array(notifications.enumerated()), id: \.offset) { idx, item in
-                            let nid = item.int("id")
-                            let isRead = item.bool("is_read") || !item.string("read_at").isEmpty
-                            HStack(alignment: .top, spacing: 10) {
-                                Circle()
-                                    .fill(isRead ? Color.clear : LipslayPalette.coral)
-                                    .frame(width: 8, height: 8)
-                                    .padding(.top, 6)
+            VStack(spacing: 0) {
+                if let errorMessage, !errorMessage.isEmpty {
+                    HStack(spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundColor(LipslayPalette.danger)
+                        Text(errorMessage)
+                            .font(.caption)
+                            .foregroundColor(LipslayPalette.danger)
+                        Spacer()
+                        Button {
+                            self.errorMessage = nil
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .foregroundColor(LipslayPalette.subtle)
+                        }
+                    }
+                    .padding(10)
+                    .background(LipslayPalette.danger.opacity(0.1))
+                }
 
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(item.string("title", default: "Lipslay Update"))
-                                        .font(.titleSmall)
-                                        .foregroundColor(LipslayPalette.ink)
-                                    Text(item.string("message").isEmpty ? item.string("body") : item.string("message"))
-                                        .font(.bodySmall)
-                                        .foregroundColor(LipslayPalette.mute)
-                                    Text(item.string("created_at_human", default: item.string("created_at")))
-                                        .font(.labelSmall)
-                                        .foregroundColor(LipslayPalette.subtle)
-                                }
-                                Spacer()
+                if !notifications.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(NotificationFilterCategory.allCases) { cat in
+                                let active = selectedCategory == cat
+                                let cnt = count(for: cat)
                                 Button {
-                                    Task { await deleteSingleNotification(id: nid, index: idx) }
+                                    selectedCategory = cat
                                 } label: {
-                                    Image(systemName: "trash")
-                                        .font(.caption)
-                                        .foregroundColor(LipslayPalette.danger)
+                                    HStack(spacing: 5) {
+                                        Image(systemName: cat.systemImage)
+                                            .font(.system(size: 11, weight: .semibold))
+                                        Text("\(cat.label) (\(cnt))")
+                                            .font(.caption.weight(.semibold))
+                                            .lineLimit(1)
+                                    }
+                                    .foregroundColor(active ? .white : LipslayPalette.ink)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 7)
+                                    .background(active ? LipslayPalette.coral : LipslayPalette.surface2)
+                                    .clipShape(Capsule())
                                 }
                                 .buttonStyle(.plain)
                             }
-                            .contentShape(Rectangle())
-                            .onTapGesture {
-                                Task { await markSingleNotificationRead(id: nid) }
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
+                    }
+                    .background(LipslayPalette.surface)
+
+                    Divider()
+                        .background(LipslayPalette.border)
+                }
+
+                Group {
+                    if isLoading && notifications.isEmpty {
+                        Spacer()
+                        ProgressView("Loading notifications…")
+                        Spacer()
+                    } else if notifications.isEmpty {
+                        Spacer()
+                        LipslayEmptyState(
+                            icon: "bell.slash.fill",
+                            title: "All caught up!",
+                            subtitle: "Booking updates, specialist arrivals, and exclusive offers appear here."
+                        )
+                        Spacer()
+                    } else if filteredNotifications.isEmpty {
+                        Spacer()
+                        LipslayEmptyState(
+                            icon: selectedCategory.systemImage,
+                            title: "No \(selectedCategory.label.lowercased()) notifications",
+                            subtitle: "Select All above to view your other notifications."
+                        )
+                        Spacer()
+                    } else {
+                        List {
+                            ForEach(Array(filteredNotifications.enumerated()), id: \.offset) { idx, item in
+                                let nid = item.int("id")
+                                let isRead = item.bool("is_read") || !item.string("read_at").isEmpty
+                                let cat = Self.resolveCategory(for: item)
+                                let timeText = !item.string("created_at_human").isEmpty
+                                    ? item.string("created_at_human")
+                                    : (!item.string("time_formatted").isEmpty ? item.string("time_formatted") : item.string("created_at"))
+                                HStack(alignment: .top, spacing: 10) {
+                                    Circle()
+                                        .fill(isRead ? Color.clear : LipslayPalette.coral)
+                                        .frame(width: 8, height: 8)
+                                        .padding(.top, 6)
+
+                                    Image(systemName: cat.systemImage)
+                                        .font(.caption)
+                                        .foregroundColor(LipslayPalette.navBlue)
+                                        .frame(width: 24, height: 24)
+                                        .background(LipslayPalette.navBlue.opacity(0.12))
+                                        .clipShape(Circle())
+
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text(item.string("title", default: "Lipslay Update"))
+                                            .font(.titleSmall)
+                                            .foregroundColor(LipslayPalette.ink)
+                                        Text(item.string("message").isEmpty ? item.string("body") : item.string("message"))
+                                            .font(.bodySmall)
+                                            .foregroundColor(LipslayPalette.mute)
+                                        Text(timeText)
+                                            .font(.labelSmall)
+                                            .foregroundColor(LipslayPalette.subtle)
+                                    }
+                                    Spacer()
+                                    Button {
+                                        Task { await deleteSingleNotification(id: nid, fallbackItem: item, filteredIndex: idx) }
+                                    } label: {
+                                        Image(systemName: "trash")
+                                            .font(.caption)
+                                            .foregroundColor(LipslayPalette.danger)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                                .contentShape(Rectangle())
+                                .onTapGesture {
+                                    Task { await markSingleNotificationRead(id: nid) }
+                                }
                             }
                         }
+                        .listStyle(.plain)
+                        .refreshable { await loadNotifications() }
                     }
-                    .listStyle(.plain)
                 }
             }
+            .background(LipslayPalette.pageBg.ignoresSafeArea())
             .navigationTitle("Notifications")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     if !notifications.isEmpty {
-                        Button("Clear All", role: .destructive) {
-                            Task { await clearAllNotifications() }
+                        HStack(spacing: 12) {
+                            Button("Mark Read") {
+                                Task { await markAllNotificationsRead() }
+                            }
+                            .font(.caption.weight(.semibold))
+                            Button("Clear All", role: .destructive) {
+                                Task { await clearAllNotifications() }
+                            }
+                            .font(.caption.weight(.semibold))
                         }
                     }
                 }
@@ -1330,35 +1492,135 @@ struct CustomerNotificationsSheet: View {
             .task {
                 await loadNotifications()
             }
+            .sensoryFeedback(.selection, trigger: selectedCategory)
         }
+    }
+
+    private static func resolveCategory(for item: LipslayJSON) -> NotificationFilterCategory {
+        let categoryRaw = item.string("category").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        switch categoryRaw {
+        case "booking", "order", "appointment":
+            return .booking
+        case "chat", "message":
+            return .chat
+        case "call":
+            return .call
+        case "offer", "promo", "promotion", "discount":
+            return .offer
+        default:
+            break
+        }
+
+        let rawType = item.string("type").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let explicitType = (rawType == "new" || rawType == "old" || rawType == "read") ? "" : rawType
+        let typeTokens = [
+            item.string("app_type").lowercased(),
+            item.string("event_kind").lowercased(),
+            explicitType
+        ].joined(separator: " ")
+
+        if typeTokens.contains("call") { return .call }
+        if typeTokens.contains("offer") || typeTokens.contains("promo") || typeTokens.contains("discount") || typeTokens.contains("coupon") {
+            return .offer
+        }
+        if typeTokens.contains("chat") || typeTokens.contains("message") || typeTokens.contains("lead_assigned") {
+            return .chat
+        }
+        if typeTokens.contains("booking") || typeTokens.contains("order") || typeTokens.contains("appointment") || typeTokens.contains("job") {
+            return .booking
+        }
+
+        let title = item.string("title").lowercased()
+        let body = (item.string("message").isEmpty ? item.string("body") : item.string("message")).lowercased()
+        if title.contains("call") || body.contains("calling you") {
+            return .call
+        }
+        if title.contains("offer") || title.contains("promo") || title.contains("discount") || body.contains("promo") || body.contains("% off") {
+            return .offer
+        }
+        if item.int("order_id", default: item.int("booking_id")) > 0
+            || title.contains("booking")
+            || title.contains("appointment")
+            || title.contains("order #") {
+            return .booking
+        }
+        return .chat
     }
 
     private func loadNotifications() async {
         isLoading = true
         defer { isLoading = false }
-        if let res = try? await api.get("/v1/notifications") {
-            notifications = res.jsonArray("data").isEmpty ? res.jsonArray("notifications") : res.jsonArray("data")
+        errorMessage = nil
+        do {
+            let res = try await api.get("/v1/notifications")
+            let list = res.jsonArray("notifications")
+            notifications = list.isEmpty ? res.jsonArray("data") : list
+        } catch {
+            errorMessage = (error as? ApiError)?.message ?? error.localizedDescription
         }
     }
 
     private func markSingleNotificationRead(id: Int) async {
         guard id > 0 else { return }
-        _ = try? await api.post("/v1/notifications/\(id)/read", [:])
-        await loadNotifications()
+        errorMessage = nil
+        do {
+            _ = try await api.post("/v1/notifications/\(id)/read", [:])
+            await loadNotifications()
+        } catch {
+            errorMessage = (error as? ApiError)?.message ?? error.localizedDescription
+        }
     }
 
-    private func deleteSingleNotification(id: Int, index: Int) async {
-        if index < notifications.count {
-            notifications.remove(at: index)
+    private func markAllNotificationsRead() async {
+        errorMessage = nil
+        do {
+            _ = try await api.post("/v1/notifications/mark-read", [:])
+            await loadNotifications()
+        } catch {
+            errorMessage = (error as? ApiError)?.message ?? error.localizedDescription
         }
+    }
+
+    private func deleteSingleNotification(id: Int, fallbackItem: LipslayJSON, filteredIndex: Int) async {
+        let previous = notifications
+        errorMessage = nil
+        if id > 0 {
+            notifications.removeAll { $0.int("id") == id }
+        } else if let matchingIndex = notifications.firstIndex(where: {
+            $0.string("title") == fallbackItem.string("title")
+                && $0.string("created_at") == fallbackItem.string("created_at")
+        }) {
+            notifications.remove(at: matchingIndex)
+        } else if filteredIndex < notifications.count && selectedCategory == .all {
+            notifications.remove(at: filteredIndex)
+        }
+
         guard id > 0 else { return }
-        _ = try? await api.delete("/v1/notifications/\(id)")
-        _ = try? await api.post("/v1/notifications/\(id)/delete", [:])
+        do {
+            do {
+                _ = try await api.delete("/v1/notifications/\(id)")
+            } catch {
+                _ = try await api.post("/v1/notifications/\(id)/delete", [:])
+            }
+        } catch {
+            notifications = previous
+            errorMessage = (error as? ApiError)?.message ?? error.localizedDescription
+        }
     }
 
     private func clearAllNotifications() async {
+        let previous = notifications
         notifications = []
-        _ = try? await api.delete("/v1/notifications")
-        _ = try? await api.post("/v1/notifications/clear", [:])
+        errorMessage = nil
+        do {
+            do {
+                _ = try await api.delete("/v1/notifications")
+            } catch {
+                _ = try await api.post("/v1/notifications/clear", [:])
+            }
+        } catch {
+            notifications = previous
+            errorMessage = (error as? ApiError)?.message ?? error.localizedDescription
+        }
     }
 }

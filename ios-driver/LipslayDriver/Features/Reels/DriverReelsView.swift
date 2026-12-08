@@ -76,6 +76,14 @@ private struct DriverCachedReelVideoLayer: UIViewRepresentable {
     }
 }
 
+// MARK: - Selected Music Track Model for Reel Studio
+struct DriverSelectedMusicTrack: Equatable {
+    let id: String
+    let title: String
+    let artist: String
+    let audioUrl: String
+}
+
 // MARK: - Full-Screen Vertical Paging Reels View (`LOCK-171` Phase 2)
 struct DriverReelsView: View {
     var isTabActive: Bool = true
@@ -108,6 +116,7 @@ struct DriverReelsView: View {
     @State private var showStudioSheet = false
     @State private var showMusicSearchSheet = false
     @State private var showLiveBroadcastSheet = false
+    @State private var selectedMusicTrack: DriverSelectedMusicTrack? = nil
 
     private var isAnyOverlayOpen: Bool {
         showStudioSheet || showMusicSearchSheet || showLiveBroadcastSheet || activeCommentReelId != nil || activeGiftReel != nil || activeChat != nil
@@ -176,7 +185,12 @@ struct DriverReelsView: View {
                     GeometryReader { geo in
                         ScrollView(.vertical, showsIndicators: false) {
                             LazyVStack(spacing: 0) {
-                                ForEach(Array(visibleReels.enumerated()), id: \.offset) { idx, reel in
+                                ForEach(driverStableRows(visibleReels) { reel in
+                                    let rid = reel.int("id")
+                                    return rid > 0 ? "\(rid)" : reel.string("video_url", fallback: reel.string("url"))
+                                }) { row in
+                                    let idx = row.index
+                                    let reel = row.element
                                     let rid = reel.int("id") > 0 ? reel.int("id") : (idx + 1)
                                     let authorId = reel.int("user_id") > 0 ? reel.int("user_id") : (reel.object("user")?.int("id") ?? 0)
                                     let author = reel.string("user_name", fallback: reel.object("user")?.string("name", fallback: "Lipslay Specialist") ?? "Lipslay Specialist")
@@ -401,8 +415,9 @@ struct DriverReelsView: View {
             }
             .toolbar(.hidden, for: .navigationBar)
             .sheet(isPresented: $showMusicSearchSheet) {
-                DriverReelMusicSearchSheet { trackTitle in
-                    showModerationNotice("Selected sound: \(trackTitle)")
+                DriverReelMusicSearchSheet { track in
+                    selectedMusicTrack = track
+                    showModerationNotice("Selected sound: \(track.title)")
                 }
                 .environment(\.colorScheme, .dark)
             }
@@ -411,7 +426,12 @@ struct DriverReelsView: View {
                     .environment(\.colorScheme, .dark)
             }
             .sheet(isPresented: $showStudioSheet) {
-                DriverCameraAndReelStudioSheet(initialTab: studioInitialTab, existingReels: reels) {
+                DriverCameraAndReelStudioSheet(
+                    initialTab: studioInitialTab,
+                    existingReels: reels,
+                    initialTrack: selectedMusicTrack
+                ) {
+                    selectedMusicTrack = nil
                     loadReels()
                 }
                 .environmentObject(DriverSessionStore.shared)
@@ -961,6 +981,7 @@ struct DriverCameraAndReelStudioSheet: View {
     @Environment(\.dismiss) private var dismiss
     var initialTab: Int = 0
     var existingReels: [DriverJSON] = []
+    var initialTrack: DriverSelectedMusicTrack? = nil
     var onPublished: () -> Void
 
     @State private var selectedTab: Int = 0
@@ -968,6 +989,8 @@ struct DriverCameraAndReelStudioSheet: View {
     @State private var selectedLens = "✨ Clean"
     @State private var selectedClipDuration = "30s Reel"
     @State private var selectedHookStart = "0s Intro"
+    @State private var selectedTrack: DriverSelectedMusicTrack? = nil
+    @State private var showMusicPicker = false
     @State private var showCameraStudio = false
     @State private var pickerItem: PhotosPickerItem?
     @State private var capturedMedia: DriverCapturedMedia?
@@ -1011,8 +1034,16 @@ struct DriverCameraAndReelStudioSheet: View {
                     self.capturedMedia = media
                 }
             }
+            .sheet(isPresented: $showMusicPicker) {
+                DriverReelMusicSearchSheet { track in
+                    self.selectedTrack = track
+                }
+            }
             .onAppear {
                 selectedTab = initialTab
+                if selectedTrack == nil {
+                    selectedTrack = initialTrack
+                }
                 Task { await loadMyReels() }
             }
         }
@@ -1092,6 +1123,47 @@ struct DriverCameraAndReelStudioSheet: View {
                             }
                             .buttonStyle(.plain)
                         }
+                    }
+                }
+            }
+
+            Section("Sound & Music") {
+                if let track = selectedTrack {
+                    HStack(spacing: 10) {
+                        Image(systemName: "music.note")
+                            .foregroundStyle(DriverPalette.coral)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(track.title)
+                                .font(.subheadline.weight(.semibold))
+                                .lineLimit(1)
+                            if !track.artist.isEmpty {
+                                Text(track.artist)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                        }
+                        Spacer()
+                        Button("Change") {
+                            showMusicPicker = true
+                        }
+                        .font(.caption.bold())
+                        .buttonStyle(.borderless)
+
+                        Button(role: .destructive) {
+                            selectedTrack = nil
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                } else {
+                    Button {
+                        showMusicPicker = true
+                    } label: {
+                        Label("Add Sound / Music", systemImage: "music.note.list")
+                            .font(.subheadline.weight(.semibold))
                     }
                 }
             }
@@ -1198,7 +1270,12 @@ struct DriverCameraAndReelStudioSheet: View {
                         .padding(.vertical, 8)
                     }
                     List {
-                        ForEach(Array(myReels.enumerated()), id: \.offset) { idx, r in
+                        ForEach(driverStableRows(myReels) { r in
+                            let rid = r.int("id")
+                            return rid > 0 ? "\(rid)" : r.string("video_url", fallback: r.string("caption"))
+                        }) { row in
+                            let idx = row.index
+                            let r = row.element
                             let rid = r.int("id")
                             HStack(spacing: 12) {
                                 VStack(alignment: .leading, spacing: 4) {
@@ -1288,7 +1365,9 @@ struct DriverCameraAndReelStudioSheet: View {
     }
 
     private func deleteReel(at index: Int, reelId: Int) {
-        if myReels.indices.contains(index) {
+        if reelId > 0 {
+            myReels.removeAll { $0.int("id") == reelId }
+        } else if myReels.indices.contains(index) {
             myReels.remove(at: index)
         }
         guard reelId > 0 else { return }
@@ -1308,8 +1387,9 @@ struct DriverCameraAndReelStudioSheet: View {
         let cleanCaption = caption.trimmingCharacters(in: .whitespacesAndNewlines)
         let resolvedCaption = cleanCaption.isEmpty ? "Lipslay Fleet Studio Reel" : cleanCaption
 
+        let chosenTrack = selectedTrack
         Task {
-            let fields: [String: String] = [
+            var fields: [String: String] = [
                 "caption": resolvedCaption,
                 "title": resolvedCaption,
                 "lens": selectedLens,
@@ -1318,6 +1398,22 @@ struct DriverCameraAndReelStudioSheet: View {
                 "action": action,
                 "status": action == "draft" ? "draft" : "published"
             ]
+            if let chosenTrack {
+                if !chosenTrack.id.isEmpty {
+                    fields["music_id"] = chosenTrack.id
+                    fields["sound_id"] = chosenTrack.id
+                }
+                if !chosenTrack.title.isEmpty {
+                    fields["audio_title"] = chosenTrack.title
+                    fields["sound_title"] = chosenTrack.title
+                }
+                if !chosenTrack.artist.isEmpty {
+                    fields["audio_artist"] = chosenTrack.artist
+                }
+                if !chosenTrack.audioUrl.isEmpty {
+                    fields["audio_url"] = chosenTrack.audioUrl
+                }
+            }
 
             do {
                 if let media = capturedMedia {
@@ -1429,7 +1525,11 @@ struct DriverReelCommentsSheet: View {
                     Spacer()
                 } else {
                     List {
-                        ForEach(Array(visibleComments.enumerated()), id: \.offset) { _, c in
+                        ForEach(driverStableRows(visibleComments) { c in
+                            let cid = c.int("id")
+                            return cid > 0 ? "\(cid)" : "\(c.string("created_at"))_\(c.string("body", fallback: c.string("comment")))"
+                        }) { row in
+                            let c = row.element
                             let cid = c.int("id")
                             let uid = c.int("user_id") > 0 ? c.int("user_id") : (c.object("user")?.int("id") ?? 0)
                             let uname = c.string("user_name", fallback: c.object("user")?.string("name", fallback: "Member") ?? "Member")
@@ -1713,13 +1813,13 @@ struct DriverReelGiftSheet: View {
 // MARK: - Sound / Music Search Sheet (`GET /reels/music`)
 struct DriverReelMusicSearchSheet: View {
     @Environment(\.dismiss) private var dismiss
-    let onSelectTrack: (String) -> Void
+    let onSelectTrack: (DriverSelectedMusicTrack) -> Void
 
     @State private var searchQuery: String = ""
     @State private var tracks: [DriverJSON] = []
     @State private var isLoading: Bool = true
     @State private var previewPlayer: AVPlayer?
-    @State private var playingTrackId: Int? = nil
+    @State private var playingTrackId: String? = nil
 
     private var filteredTracks: [DriverJSON] {
         let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1776,11 +1876,16 @@ struct DriverReelMusicSearchSheet: View {
                     Spacer()
                 } else {
                     List {
-                        ForEach(Array(filteredTracks.enumerated()), id: \.offset) { idx, track in
-                            let tid = track.int("id", fallback: idx + 1)
+                        ForEach(driverStableRows(filteredTracks) { track in
+                            let tid = track.string("id")
+                            return !tid.isEmpty ? tid : track.string("audio_url", fallback: track.string("title", fallback: track.string("name")))
+                        }) { row in
+                            let idx = row.index
+                            let track = row.element
+                            let tid = track.string("id", fallback: "\(idx + 1)")
                             let title = track.string("title", fallback: track.string("name", fallback: "Track \(idx + 1)"))
                             let artist = track.string("artist", fallback: track.string("author", fallback: "Lipslay Audio"))
-                            let duration = track.string("duration_formatted", fallback: track.string("duration", fallback: "0:30"))
+                            let duration = track.string("duration_formatted", fallback: track.string("duration_label", fallback: track.string("duration", fallback: "0:36")))
                             let audioUrl = track.string("audio_url", fallback: track.string("url"))
 
                             HStack(spacing: 12) {
@@ -1807,7 +1912,12 @@ struct DriverReelMusicSearchSheet: View {
 
                                 Button("Use") {
                                     stopPreview()
-                                    onSelectTrack(title)
+                                    onSelectTrack(DriverSelectedMusicTrack(
+                                        id: track.string("id"),
+                                        title: title,
+                                        artist: artist,
+                                        audioUrl: audioUrl
+                                    ))
                                     dismiss()
                                 }
                                 .font(.caption.bold())
@@ -1857,7 +1967,7 @@ struct DriverReelMusicSearchSheet: View {
         isLoading = false
     }
 
-    private func togglePreview(trackId: Int, urlStr: String) {
+    private func togglePreview(trackId: String, urlStr: String) {
         if playingTrackId == trackId {
             stopPreview()
             return

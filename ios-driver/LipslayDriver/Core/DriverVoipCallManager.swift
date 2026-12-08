@@ -191,7 +191,7 @@ final class DriverAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificati
 
     func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
         let hex = deviceToken.map { String(format: "%02x", $0) }.joined()
-        UserDefaults.standard.set(hex, forKey: "driver_apns_device_token")
+        DriverKeychain.saveApnsToken(hex)
         #if canImport(FirebaseMessaging) && canImport(FirebaseCore)
         if FirebaseApp.app() != nil {
             Messaging.messaging().apnsToken = deviceToken
@@ -309,7 +309,7 @@ final class DriverAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificati
         guard type == .voIP else { return }
         let hex = pushCredentials.token.map { String(format: "%02x", $0) }.joined()
         guard !hex.isEmpty else { return }
-        UserDefaults.standard.set(hex, forKey: "driver_pushkit_voip_token")
+        DriverKeychain.saveVoipToken(hex)
         Task { @MainActor in
             await DriverVoipCallManager.shared.uploadVoipToken(hex)
         }
@@ -317,7 +317,7 @@ final class DriverAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificati
 
     func pushRegistry(_ registry: PKPushRegistry, didInvalidatePushTokenFor type: PKPushType) {
         guard type == .voIP else { return }
-        UserDefaults.standard.removeObject(forKey: "driver_pushkit_voip_token")
+        DriverKeychain.deleteVoipToken()
     }
 
     /// CRITICAL iOS 13+ PushKit Rule:
@@ -347,7 +347,7 @@ final class DriverAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificati
 extension DriverAppDelegate: MessagingDelegate {
     func messaging(_ messaging: Messaging, didReceiveRegistrationToken fcmToken: String?) {
         guard let fcmToken, !fcmToken.isEmpty else { return }
-        UserDefaults.standard.set(fcmToken, forKey: "driver_fcm_device_token")
+        DriverKeychain.saveFcmToken(fcmToken)
         Task { @MainActor in
             await DriverVoipCallManager.shared.uploadStandardDeviceToken(fcmToken)
         }
@@ -619,11 +619,11 @@ final class DriverVoipCallManager: ObservableObject {
     // MARK: - Token Sync (VoIP Token -> `/device-token`, Standard Push -> `/driver/device/register`)
     func syncPushTokensOnLogin() async {
         guard DriverSessionStore.shared.isLoggedIn else { return }
-        if let voipHex = UserDefaults.standard.string(forKey: "driver_pushkit_voip_token"), !voipHex.isEmpty {
+        if let voipHex = DriverKeychain.readVoipToken(), !voipHex.isEmpty {
             await uploadVoipToken(voipHex)
         }
-        let fcmOrApns = UserDefaults.standard.string(forKey: "driver_fcm_device_token")
-            ?? UserDefaults.standard.string(forKey: "driver_apns_device_token")
+        let fcmOrApns = DriverKeychain.readFcmToken()
+            ?? DriverKeychain.readApnsToken()
             ?? ""
         if !fcmOrApns.isEmpty {
             await uploadStandardDeviceToken(fcmOrApns)

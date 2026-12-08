@@ -33,6 +33,7 @@ struct BookingWizardView: View {
     @ObservedObject private var session = SessionStore.shared
     @ObservedObject private var wallet = AppEnvironment.shared.wallet
     @ObservedObject private var locationService = LocationService.shared
+    @ObservedObject private var geo = GeoCityStore.shared
     @Environment(\.dismiss) private var dismiss
 
     @State private var step: Int = 1
@@ -144,6 +145,7 @@ struct BookingWizardView: View {
                 if !draft.promoCode.isEmpty && promoInput.isEmpty {
                     promoInput = draft.promoCode
                 }
+                await geo.loadIfNeeded()
                 await loadSlots()
                 await loadSavedAddresses()
                 if session.isLoggedIn {
@@ -623,7 +625,7 @@ struct BookingWizardView: View {
             Text("Doorstep Service Address (UAE)").font(.titleMedium).foregroundColor(LipslayPalette.ink)
 
             Menu {
-                ForEach(AppConfig.uaeCities.filter { $0.slug != "all" }, id: \.slug) { c in
+                ForEach(geo.pickerCitiesWithoutAll) { c in
                     Button(c.name) { city = c.name }
                 }
             } label: {

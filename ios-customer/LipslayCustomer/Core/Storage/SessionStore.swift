@@ -75,8 +75,7 @@ final class SessionStore: ObservableObject {
     var isLoggedIn: Bool { !(token?.isEmpty ?? true) }
 
     var selectedCityDisplayName: String {
-        AppConfig.uaeCities.first(where: { $0.slug == selectedCity.lowercased() })?.name
-            ?? selectedCity.capitalized
+        GeoCityStore.displayName(for: selectedCity)
     }
 
     func save(token: String,

@@ -812,7 +812,7 @@ struct StaffHomeView: View {
 
             Divider().background(StaffTheme.border)
 
-            HStack(spacing: 12) {
+            HStack(spacing: 8) {
                 statPill(title: "Today", value: "AED \(todayEarnings)", icon: "sparkles", color: StaffTheme.gold)
                 statPill(title: "Completed", value: "\(completedJobsCount)", icon: "checkmark.seal.fill", color: StaffTheme.emerald)
                 statPill(title: "Active", value: "\(pendingJobsCount)", icon: "clock.fill", color: StaffTheme.rose)
@@ -833,21 +833,25 @@ struct StaffHomeView: View {
 
     private func statPill(title: String, value: String, icon: String, color: Color) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 4) {
+            HStack(spacing: 3) {
                 Image(systemName: icon)
                     .font(.caption2)
                     .foregroundStyle(color)
                 Text(title)
                     .font(.caption2)
                     .foregroundStyle(StaffTheme.textMuted)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
             }
             Text(value)
                 .font(.caption.weight(.heavy))
                 .foregroundStyle(StaffTheme.ink)
                 .lineLimit(1)
+                .minimumScaleFactor(0.7)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(10)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 10)
         .background(StaffTheme.background.opacity(0.6))
         .clipShape(RoundedRectangle(cornerRadius: 12))
     }

@@ -155,9 +155,17 @@ struct UniversalMessengerThreadView: View {
                         Text(conversation.peerName)
                             .font(.system(size: 15, weight: .bold))
                             .lineLimit(1)
-                        Text(conversation.isSupport ? "Official Partner Support" : "Verified \(conversation.peerRole)")
-                            .font(.system(size: 10, weight: .medium))
-                            .foregroundStyle(PartnerHubTheme.emerald)
+                        if viewModel.isPeerTyping(in: conversation) {
+                            Text("typing…")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(PartnerHubTheme.royalBlue)
+                                .lineLimit(1)
+                        } else {
+                            Text(conversation.isSupport ? "Official Partner Support" : "Verified \(conversation.peerRole)")
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(PartnerHubTheme.emerald)
+                                .lineLimit(1)
+                        }
                     }
                 }
             }

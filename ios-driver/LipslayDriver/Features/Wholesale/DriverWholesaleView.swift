@@ -179,8 +179,12 @@ struct DriverWholesaleView: View {
                             }
                             .padding(.top, 64)
                         } else {
-                            ForEach(Array(filteredJobs.enumerated()), id: \.offset) { _, job in
-                                transitJobCard(job)
+                            ForEach(driverStableRows(filteredJobs) { job in
+                                let jid = job.int("id", fallback: job.int("shipment_id"))
+                                let kind = resolvedJobKind(job)
+                                return jid > 0 ? "\(kind)_\(jid)" : job.string("order_number", fallback: job.string("reference"))
+                            }) { row in
+                                transitJobCard(row.element)
                             }
                         }
                     }

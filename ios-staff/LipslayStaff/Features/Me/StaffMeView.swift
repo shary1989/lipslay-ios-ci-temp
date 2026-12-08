@@ -144,8 +144,12 @@ struct StaffMeView: View {
                         let endpoint = captured.isVideo ? "staff/gallery/video" : "staff/gallery/upload"
                         _ = try? await StaffAPIClient.shared.uploadMultipart(
                             endpoint,
-                            fields: ["title": "Salon Portfolio", "type": captured.isVideo ? "video" : "image"],
-                            fileField: captured.isVideo ? "video" : "file",
+                            fields: [
+                                "title": "Salon Portfolio",
+                                "media_type": captured.isVideo ? "video" : "photo",
+                                "is_public": "1"
+                            ],
+                            fileField: captured.isVideo ? "video" : "image",
                             fileName: captured.fileName,
                             mimeType: captured.mimeType,
                             fileData: captured.data
@@ -955,8 +959,12 @@ struct StaffMeView: View {
         defer { isUploadingPortfolio = false }
         _ = try? await StaffAPIClient.shared.uploadMultipart(
             "staff/gallery/upload",
-            fields: ["title": "Salon Portfolio"],
-            fileField: "file",
+            fields: [
+                "title": "Salon Portfolio",
+                "media_type": "photo",
+                "is_public": "1"
+            ],
+            fileField: "image",
             fileName: "portfolio_\(Int(Date().timeIntervalSince1970)).jpg",
             mimeType: "image/jpeg",
             fileData: data

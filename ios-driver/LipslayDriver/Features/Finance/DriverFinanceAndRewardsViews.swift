@@ -1568,7 +1568,11 @@ struct DriverPowerPassAndAffiliateView: View {
                     .foregroundStyle(.secondary)
                     .padding(.vertical, 8)
             } else {
-                ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+                ForEach(driverStableRows(rows) { row in
+                    let rid = row.int("id")
+                    return rid > 0 ? "\(selectedLedgerTab)_\(rid)" : "\(selectedLedgerTab)_\(row.string("created_at", fallback: row.string("date")))_\(row.string("title"))_\(row.double("amount"))"
+                }) { item in
+                    let row = item.element
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(row.string("title", fallback: row.string("type", fallback: "Reward Credit")))

@@ -2260,7 +2260,10 @@ struct DriverChatView: View {
                         }
                         .buttonStyle(.plain)
 
-                        ForEach(Array(active24hStories.enumerated()), id: \.offset) { _, st in
+                        ForEach(driverStableRows(active24hStories) { st in
+                            storyUniqueKey(st)
+                        }) { row in
+                            let st = row.element
                             let viewed = viewedStoryIds.contains(storyUniqueKey(st))
                             let ringColor = viewed
                                 ? Color(red: 0.580, green: 0.639, blue: 0.722) // #94A3B8
@@ -5653,7 +5656,11 @@ struct DriverNewChatContactSheet: View {
                     List {
                         if !allowedTeamContacts.isEmpty {
                             Section {
-                                ForEach(Array(allowedTeamContacts.enumerated()), id: \.offset) { _, person in
+                                ForEach(driverStableRows(allowedTeamContacts) { person in
+                                    let uid = person.int("id") > 0 ? person.int("id") : person.int("user_id")
+                                    return uid > 0 ? "\(uid)" : person.string("phone", fallback: person.string("name"))
+                                }) { row in
+                                    let person = row.element
                                     let uid = person.int("id") > 0 ? person.int("id") : person.int("user_id")
                                     let name = person.string("name", fallback: "Salon Expert")
                                     let role = person.string("role", fallback: person.string("designation", fallback: "Salon Specialist"))
@@ -5701,7 +5708,10 @@ struct DriverNewChatContactSheet: View {
 
                         if !unmatchedLocalContacts.isEmpty {
                             Section {
-                                ForEach(Array(unmatchedLocalContacts.enumerated()), id: \.offset) { _, localItem in
+                                ForEach(driverStableRows(unmatchedLocalContacts) { localItem in
+                                    "\(localItem["phone"] ?? "")_\(localItem["name"] ?? "")"
+                                }) { row in
+                                    let localItem = row.element
                                     let cName = localItem["name"] ?? "Contact"
                                     let cPhone = localItem["phone"] ?? ""
                                     HStack(spacing: 12) {
@@ -6466,7 +6476,11 @@ struct DriverNewGroupSheet: View {
                     }
 
                     LazyVStack(spacing: 6) {
-                        ForEach(Array(filteredTeamContacts.enumerated()), id: \.offset) { _, person in
+                        ForEach(driverStableRows(filteredTeamContacts) { person in
+                            let uid = person.int("id") > 0 ? person.int("id") : person.int("user_id")
+                            return uid > 0 ? "\(uid)" : person.string("phone", fallback: person.string("name"))
+                        }) { row in
+                            let person = row.element
                             let uid = person.int("id") > 0 ? person.int("id") : person.int("user_id")
                             let name = person.string("name", fallback: "Team Member")
                             let selected = selectedUserIds.contains(uid)
@@ -6610,7 +6624,11 @@ struct DriverCallHistorySheet: View {
                     }
                 } else {
                     List {
-                        ForEach(Array(cleanCalls.enumerated()), id: \.offset) { _, c in
+                        ForEach(driverStableRows(cleanCalls) { c in
+                            let cid = c.int("id") > 0 ? c.int("id") : c.int("call_id")
+                            return cid > 0 ? "\(cid)" : "\(c.string("uuid"))_\(c.string("created_at"))"
+                        }) { row in
+                            let c = row.element
                             let rawName = c.string("peer_name", fallback: c.string("callee_name", fallback: c.string("caller_name", fallback: c.string("title", fallback: "Dispatch Call"))))
                             let displayName = rawName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "google" ? "Dispatch Call" : rawName
                             let isVid = c.string("type").lowercased() == "video"

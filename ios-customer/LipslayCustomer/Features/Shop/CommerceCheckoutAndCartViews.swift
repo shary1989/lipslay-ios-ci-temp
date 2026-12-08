@@ -699,6 +699,7 @@ struct CommerceCheckoutView: View {
     @ObservedObject var commerce = CommerceViewModel.shared
     @ObservedObject private var session = SessionStore.shared
     @ObservedObject private var wallet = AppEnvironment.shared.wallet
+    @ObservedObject private var geo = GeoCityStore.shared
     var onCompleted: (() -> Void)? = nil
 
     @State private var customerName: String = SessionStore.shared.name
@@ -731,7 +732,7 @@ struct CommerceCheckoutView: View {
                     }
 
                     Menu {
-                        ForEach(AppConfig.uaeCities.filter { $0.slug != "all" }, id: \.slug) { c in
+                        ForEach(geo.pickerCitiesWithoutAll) { c in
                             Button(c.name) {
                                 selectedCity = c.name
                                 Task { await commerce.refreshZoneShippingQuote(city: c.name) }
@@ -863,6 +864,7 @@ struct CommerceCheckoutView: View {
         .background(LipslayPalette.pageBg.ignoresSafeArea())
         .navigationTitle("Checkout")
         .navigationBarTitleDisplayMode(.inline)
+        .task { await geo.loadIfNeeded() }
         .sheet(isPresented: $showLoginSheet) {
             LoginView(vm: AppEnvironment.shared.auth) {
                 showLoginSheet = false

@@ -250,10 +250,14 @@ struct StaffPerformanceBonusCard: View {
                                 .font(.system(size: 10, weight: .black))
                                 .tracking(1.0)
                                 .foregroundStyle(StaffTheme.gold)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.7)
                             if !activeTierName.isEmpty {
                                 Text(activeTierName.uppercased())
                                     .font(.system(size: 9, weight: .heavy))
                                     .foregroundStyle(.black)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.7)
                                     .padding(.horizontal, 6)
                                     .padding(.vertical, 2)
                                     .background(StaffTheme.emerald)
@@ -1529,6 +1533,7 @@ struct StaffScheduleHubView: View {
     @State private var isLoading = true
     @State private var statusBanner: String?
     @State private var statusBannerIsError = false
+    @State private var catalogSlotIdsByTime: [String: Int] = [:]
 
     private let days = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
     private let standardHalfHourSlots = [
@@ -1639,8 +1644,32 @@ struct StaffScheduleHubView: View {
                 Toggle(isOn: Binding(
                     get: { weeklyOffDays.contains(selectedDay) },
                     set: { isOff in
+                        let previousOffDays = weeklyOffDays
                         if isOff { weeklyOffDays.insert(selectedDay) }
                         else { weeklyOffDays.remove(selectedDay) }
+                        let daySnapshot = selectedDay
+                        let payloadOffDays = Array(weeklyOffDays)
+                        Task {
+                            do {
+                                let res = try await StaffAPIClient.shared.post("staff/working-hours", body: [
+                                    "recurring_off_days": payloadOffDays
+                                ])
+                                if res["ok"] != nil && !res.bool("ok", fallback: true) {
+                                    throw StaffApiError(message: res.string("message", fallback: "Could not save weekly off-day."), code: 422)
+                                }
+                                if let serverOffs = res["recurring_off_days"] as? [String] {
+                                    weeklyOffDays = Set(serverOffs.map { $0.capitalized })
+                                }
+                                statusBannerIsError = false
+                                statusBanner = isOff
+                                    ? "Marked every \(daySnapshot) as weekly off-day."
+                                    : "Marked \(daySnapshot) as a working day."
+                            } catch {
+                                weeklyOffDays = previousOffDays
+                                statusBannerIsError = true
+                                statusBanner = (error as? StaffApiError)?.message ?? "Could not update weekly off-day right now."
+                            }
+                        }
                     }
                 )) {
                     VStack(alignment: .leading, spacing: 2) {
@@ -1746,13 +1775,30 @@ struct StaffScheduleHubView: View {
                             .clipShape(RoundedRectangle(cornerRadius: 10))
                         Button {
                             Task {
-                                _ = try? await StaffAPIClient.shared.post("staff/time-slots/custom", body: [
-                                    "day": selectedDay.lowercased(),
-                                    "start_time": customStart,
-                                    "end_time": customEnd,
-                                    "seat_capacity": seatCapacity
-                                ])
-                                statusBanner = "Saved custom window \(customStart)–\(customEnd)"
+                                let startClean = customStart.trimmingCharacters(in: .whitespacesAndNewlines)
+                                let endClean = customEnd.trimmingCharacters(in: .whitespacesAndNewlines)
+                                guard !startClean.isEmpty, !endClean.isEmpty else {
+                                    statusBannerIsError = true
+                                    statusBanner = "Please enter both start and end times."
+                                    return
+                                }
+                                do {
+                                    let res = try await StaffAPIClient.shared.post("staff/time-slots/custom", body: [
+                                        "type": selectedDay,
+                                        "time_start": startClean,
+                                        "time_end": endClean,
+                                        "seat": seatCapacity
+                                    ])
+                                    if res["ok"] != nil && !res.bool("ok", fallback: true) {
+                                        throw StaffApiError(message: res.string("message", fallback: "Could not save custom window."), code: 422)
+                                    }
+                                    statusBannerIsError = false
+                                    statusBanner = "Saved custom window \(startClean)–\(endClean) for \(selectedDay)"
+                                    await loadScheduleEverything()
+                                } catch {
+                                    statusBannerIsError = true
+                                    statusBanner = (error as? StaffApiError)?.message ?? "Could not save custom window right now."
+                                }
                             }
                         } label: {
                             Text("Add Window")
@@ -1768,16 +1814,42 @@ struct StaffScheduleHubView: View {
 
                 Button {
                     Task {
-                        let res = try? await StaffAPIClient.shared.post("staff/time-slots", body: [
-                            "day": selectedDay.lowercased(),
-                            "slots": weeklyOffDays.contains(selectedDay) ? [] : (daySlots[selectedDay] ?? []),
-                            "schedule": daySlots,
-                            "off_days": Array(weeklyOffDays).map { $0.lowercased() },
-                            "seat_capacity": seatCapacity
-                        ])
-                        statusBanner = res != nil
-                            ? "Saved weekly schedule (\(seatCapacity) seat capacity)!"
-                            : "Could not save schedule right now."
+                        do {
+                            let shiftsPayload: [[String: Any]] = days.map { dayName in
+                                let isOff = weeklyOffDays.contains(dayName)
+                                let slotsForDay = (daySlots[dayName] ?? []).sorted()
+                                let start = slotsForDay.first ?? "09:00"
+                                let end = slotsForDay.last ?? "21:00"
+                                return [
+                                    "day": dayName,
+                                    "is_off": isOff,
+                                    "is_working": !isOff,
+                                    "start_time": start,
+                                    "end_time": end
+                                ]
+                            }
+                            let res = try await StaffAPIClient.shared.post("staff/working-hours", body: [
+                                "recurring_off_days": Array(weeklyOffDays),
+                                "shifts": shiftsPayload
+                            ])
+                            if res["ok"] != nil && !res.bool("ok", fallback: true) {
+                                throw StaffApiError(message: res.string("message", fallback: "Could not save schedule."), code: 422)
+                            }
+                            if !catalogSlotIdsByTime.isEmpty {
+                                let activeTimes = Set(days.filter { !weeklyOffDays.contains($0) }.flatMap { daySlots[$0] ?? [] })
+                                let selectedIds = activeTimes.compactMap { catalogSlotIdsByTime[$0] }
+                                if !selectedIds.isEmpty {
+                                    _ = try? await StaffAPIClient.shared.post("staff/time-slots", body: [
+                                        "time_slot_ids": selectedIds
+                                    ])
+                                }
+                            }
+                            statusBannerIsError = false
+                            statusBanner = "Saved weekly schedule (\(seatCapacity) seat capacity)!"
+                        } catch {
+                            statusBannerIsError = true
+                            statusBanner = (error as? StaffApiError)?.message ?? "Could not save schedule right now."
+                        }
                     }
                 } label: {
                     Text("Save Weekly Schedule & Capacity")
@@ -1944,9 +2016,34 @@ struct StaffScheduleHubView: View {
             let sched = res.dict("schedule") ?? res.dict("data") ?? res
             let cap = sched.int("seat_capacity", fallback: res.int("seat_capacity", fallback: 1))
             seatCapacity = min(4, max(1, cap))
-            if let offs = (sched["off_days"] as? [String]) ?? (res["off_days"] as? [String]) {
-                weeklyOffDays = Set(offs.map { $0.capitalized })
+
+            var loadedOffs: Set<String> = []
+            if let offs = (res["recurring_off_days"] as? [String])
+                ?? (sched["recurring_off_days"] as? [String])
+                ?? (sched["off_days"] as? [String])
+                ?? (res["off_days"] as? [String]) {
+                loadedOffs.formUnion(offs.map { $0.capitalized })
             }
+            let weeklyShifts = res.dictArray("weekly_shifts").isEmpty ? sched.dictArray("weekly_shifts") : res.dictArray("weekly_shifts")
+            for shift in weeklyShifts {
+                let dName = shift.string("day").capitalized
+                if !dName.isEmpty && shift.bool("is_off") {
+                    loadedOffs.insert(dName)
+                }
+            }
+            weeklyOffDays = loadedOffs
+
+            var idMap: [String: Int] = [:]
+            for slot in res.dictArray("time_slots") {
+                let sid = slot.int("id")
+                let startRaw = slot.string("time_start")
+                let shortTime = String(startRaw.prefix(5))
+                if sid > 0, !shortTime.isEmpty {
+                    idMap[shortTime] = sid
+                }
+            }
+            if !idMap.isEmpty { catalogSlotIdsByTime = idMap }
+
             for d in days {
                 if let arr = sched[d.lowercased()] as? [String] {
                     daySlots[d] = arr
@@ -1959,6 +2056,12 @@ struct StaffScheduleHubView: View {
         } else {
             for d in days where daySlots[d] == nil {
                 daySlots[d] = Array(standardHalfHourSlots.prefix(12))
+            }
+        }
+
+        if let wRes = try? await StaffAPIClient.shared.get("staff/working-hours") {
+            if let offs = wRes["recurring_off_days"] as? [String] {
+                weeklyOffDays = Set(offs.map { $0.capitalized })
             }
         }
 
@@ -2005,6 +2108,9 @@ private struct StaffDriversManageContentView: View {
     @State private var isLoading = true
     @State private var activeDriverChat: StaffChatConversationItem?
     @State private var toast: String?
+    @State private var toastIsError = false
+    @State private var availableTimeSlots: [[String: Any]] = []
+    @State private var selectedMatrixSlotId: Int = 0
 
     private let subTabs = ["Fleet Assign", "Pricing Matrix", "Agency Roster", "Team Directory"]
     private let weekdays = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
@@ -2037,7 +2143,7 @@ private struct StaffDriversManageContentView: View {
                     .foregroundStyle(.white)
                     .padding(10)
                     .frame(maxWidth: .infinity)
-                    .background(StaffTheme.emerald.opacity(0.9))
+                    .background(toastIsError ? Color.red.opacity(0.88) : StaffTheme.emerald.opacity(0.9))
             }
 
             if subTab == "Team Directory" {
@@ -2210,41 +2316,26 @@ private struct StaffDriversManageContentView: View {
                         }
                     }
 
-                    HStack(spacing: 8) {
-                        TextField("Slot (e.g. 10:00 - 14:00)", text: $matrixSlot)
-                            .font(.caption)
-                            .padding(9)
-                            .background(StaffTheme.surfaceElevated)
-                            .foregroundStyle(StaffTheme.ink)
-                            .clipShape(RoundedRectangle(cornerRadius: 8))
-                        TextField("UAE Area (e.g. Marina)", text: $matrixArea)
-                            .font(.caption)
-                            .padding(9)
-                            .background(StaffTheme.surfaceElevated)
-                            .foregroundStyle(StaffTheme.ink)
-                            .clipShape(RoundedRectangle(cornerRadius: 8))
-                        TextField("AED", text: $matrixPriceAED)
-                            .keyboardType(.decimalPad)
-                            .font(.caption.weight(.bold))
-                            .frame(width: 64)
-                            .padding(9)
-                            .background(StaffTheme.surfaceElevated)
-                            .foregroundStyle(StaffTheme.gold)
-                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 8) {
+                            matrixSlotField
+                            matrixAreaField
+                            matrixPriceField
+                                .frame(width: 64)
+                        }
+                        VStack(spacing: 8) {
+                            matrixSlotField
+                            HStack(spacing: 8) {
+                                matrixAreaField
+                                matrixPriceField
+                                    .frame(width: 84)
+                            }
+                        }
                     }
 
                     Button {
                         Task {
-                            let row: [String: Any] = [
-                                "day": matrixDay,
-                                "driver_id": matrixDriverId,
-                                "slot": matrixSlot,
-                                "area": matrixArea,
-                                "price": Double(matrixPriceAED) ?? 35
-                            ]
-                            _ = try? await StaffAPIClient.shared.post("staff/driver-slots", body: row)
-                            matrixRows.insert(row, at: 0)
-                            toast = "Added \(matrixDay) • \(matrixArea) • AED \(matrixPriceAED) rule!"
+                            await addMatrixRule()
                         }
                     } label: {
                         Text("+ Save Dispatch Matrix Rule")
@@ -2261,21 +2352,25 @@ private struct StaffDriversManageContentView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 14))
 
                 ForEach(Array(matrixRows.enumerated()), id: \.offset) { idx, r in
+                    let slotText = resolveMatrixSlotLabel(for: r)
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("\(r.string("day", fallback: "Daily")) • \(r.string("slot", fallback: "All Day"))")
+                            Text("\(r.string("day", fallback: "Daily")) • \(slotText)")
                                 .font(.caption.weight(.bold))
                                 .foregroundStyle(StaffTheme.ink)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
                             Text("Area: \(r.string("area", fallback: "Dubai"))")
                                 .font(.caption2)
                                 .foregroundStyle(StaffTheme.textMuted)
+                                .lineLimit(1)
                         }
                         Spacer()
                         Text("AED \(r.string("price", fallback: "35"))")
                             .font(.subheadline.weight(.black))
                             .foregroundStyle(StaffTheme.gold)
                         Button(role: .destructive) {
-                            if matrixRows.indices.contains(idx) { matrixRows.remove(at: idx) }
+                            Task { await deleteMatrixRow(at: idx) }
                         } label: {
                             Image(systemName: "trash").font(.caption).foregroundStyle(.red)
                         }
@@ -2289,6 +2384,186 @@ private struct StaffDriversManageContentView: View {
         }
     }
 
+    private var matrixSlotField: some View {
+        Group {
+            if !availableTimeSlots.isEmpty {
+                Picker("Slot", selection: $selectedMatrixSlotId) {
+                    ForEach(Array(availableTimeSlots.enumerated()), id: \.offset) { _, ts in
+                        let sid = ts.int("id")
+                        let lbl = ts.string("label", fallback: "\(ts.string("time_start")) - \(ts.string("time_end"))")
+                        Text(lbl).tag(sid)
+                    }
+                }
+                .tint(StaffTheme.ink)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .background(StaffTheme.surfaceElevated)
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+            } else {
+                TextField("Slot (e.g. 10:00 - 14:00)", text: $matrixSlot)
+                    .font(.caption)
+                    .padding(9)
+                    .background(StaffTheme.surfaceElevated)
+                    .foregroundStyle(StaffTheme.ink)
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+            }
+        }
+    }
+
+    private var matrixAreaField: some View {
+        TextField("UAE Area (e.g. Marina)", text: $matrixArea)
+            .font(.caption)
+            .padding(9)
+            .background(StaffTheme.surfaceElevated)
+            .foregroundStyle(StaffTheme.ink)
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+    }
+
+    private var matrixPriceField: some View {
+        TextField("AED", text: $matrixPriceAED)
+            .keyboardType(.decimalPad)
+            .font(.caption.weight(.bold))
+            .padding(9)
+            .background(StaffTheme.surfaceElevated)
+            .foregroundStyle(StaffTheme.gold)
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+    }
+
+    private func resolveMatrixSlotLabel(for row: [String: Any]) -> String {
+        let explicit = row.string("slot")
+        if !explicit.isEmpty { return explicit }
+        let sid = row.int("time_slot_id")
+        if sid > 0, let match = availableTimeSlots.first(where: { $0.int("id") == sid }) {
+            let lbl = match.string("label")
+            if !lbl.isEmpty { return lbl }
+            let start = String(match.string("time_start").prefix(5))
+            let end = String(match.string("time_end").prefix(5))
+            if !start.isEmpty && !end.isEmpty { return "\(start) - \(end)" }
+        }
+        return "All Day"
+    }
+
+    private func addMatrixRule() async {
+        let resolvedDriverId = matrixDriverId > 0
+            ? matrixDriverId
+            : (drivers.first?.int("id", fallback: drivers.first?.int("user_id") ?? 0) ?? 0)
+        let resolvedSlotId = selectedMatrixSlotId > 0
+            ? selectedMatrixSlotId
+            : (availableTimeSlots.first?.int("id") ?? 0)
+
+        guard resolvedDriverId > 0 else {
+            toastIsError = true
+            toast = "Please invite/select a driver before saving a matrix rule."
+            return
+        }
+        guard resolvedSlotId > 0 else {
+            toastIsError = true
+            toast = "No time slots loaded yet — please pull to refresh."
+            return
+        }
+
+        let priceVal = Double(matrixPriceAED.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 35
+        let newRow: [String: Any] = [
+            "day": matrixDay,
+            "driver_id": resolvedDriverId,
+            "time_slot_id": resolvedSlotId,
+            "area": matrixArea.trimmingCharacters(in: .whitespacesAndNewlines),
+            "price": priceVal,
+            "capacity": 1,
+            "status": "active"
+        ]
+        let updated = [newRow] + matrixRows
+        do {
+            let res = try await StaffAPIClient.shared.post("staff/expert-driver-slots", body: [
+                "slots": updated
+            ])
+            if res["ok"] != nil && !res.bool("ok", fallback: true) {
+                throw StaffApiError(message: res.string("message", fallback: "Could not save matrix rule."), code: 422)
+            }
+            toastIsError = false
+            toast = res.string("message", fallback: "Saved \(matrixDay) • \(matrixArea) • AED \(Int(priceVal)) rule!")
+            await loadAllFleetData()
+        } catch {
+            toastIsError = true
+            toast = (error as? StaffApiError)?.message ?? "Could not save matrix rule."
+        }
+    }
+
+    private func deleteMatrixRow(at idx: Int) async {
+        guard matrixRows.indices.contains(idx) else { return }
+        let previous = matrixRows
+        matrixRows.remove(at: idx)
+        do {
+            let res = try await StaffAPIClient.shared.post("staff/expert-driver-slots", body: [
+                "slots": matrixRows
+            ])
+            if res["ok"] != nil && !res.bool("ok", fallback: true) {
+                throw StaffApiError(message: res.string("message", fallback: "Could not delete matrix rule."), code: 422)
+            }
+            toastIsError = false
+            toast = "Removed matrix rule."
+        } catch {
+            matrixRows = previous
+            toastIsError = true
+            toast = (error as? StaffApiError)?.message ?? "Could not remove matrix rule."
+        }
+    }
+
+    private var rosterNameField: some View {
+        TextField("Specialist Full Name", text: $newStaffName)
+            .font(.caption)
+            .padding(9)
+            .background(StaffTheme.surfaceElevated)
+            .foregroundStyle(StaffTheme.ink)
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+    }
+
+    private var rosterRoleField: some View {
+        TextField("Role (e.g. Nail Tech)", text: $newStaffRole)
+            .font(.caption)
+            .padding(9)
+            .background(StaffTheme.surfaceElevated)
+            .foregroundStyle(StaffTheme.ink)
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+    }
+
+    private var rosterAddButton: some View {
+        Button {
+            let clean = newStaffName.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !clean.isEmpty else { return }
+            let cleanRole = newStaffRole.trimmingCharacters(in: .whitespacesAndNewlines)
+            let entry: [String: Any] = [
+                "name": clean,
+                "role": cleanRole.isEmpty ? "Salon Specialist" : cleanRole,
+                "active": true
+            ]
+            let updatedRoster = agencyRoster + [entry]
+            Task {
+                do {
+                    _ = try await StaffAPIClient.shared.post("staff/profile", body: [
+                        "agency_roster": updatedRoster
+                    ])
+                    newStaffName = ""
+                    agencyRoster = updatedRoster
+                    toastIsError = false
+                    toast = "Added \(clean) to salon roster!"
+                } catch {
+                    toastIsError = true
+                    toast = (error as? StaffApiError)?.message ?? "Could not save \(clean) to roster. Please check connection."
+                }
+            }
+        } label: {
+            Text("Add")
+                .font(.caption.weight(.bold))
+                .lineLimit(1)
+                .foregroundStyle(.white)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 9)
+                .background(StaffTheme.rose)
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+        }
+    }
+
     private var agencyRosterView: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
@@ -2296,49 +2571,18 @@ private struct StaffDriversManageContentView: View {
                     Text("AGENCY / SALON STAFF ROSTER")
                         .font(.system(size: 10, weight: .heavy))
                         .foregroundStyle(StaffTheme.gold)
-                    HStack(spacing: 8) {
-                        TextField("Specialist Full Name", text: $newStaffName)
-                            .font(.caption)
-                            .padding(9)
-                            .background(StaffTheme.surfaceElevated)
-                            .foregroundStyle(StaffTheme.ink)
-                            .clipShape(RoundedRectangle(cornerRadius: 8))
-                        TextField("Role (e.g. Nail Tech)", text: $newStaffRole)
-                            .font(.caption)
-                            .padding(9)
-                            .background(StaffTheme.surfaceElevated)
-                            .foregroundStyle(StaffTheme.ink)
-                            .clipShape(RoundedRectangle(cornerRadius: 8))
-                        Button {
-                            let clean = newStaffName.trimmingCharacters(in: .whitespacesAndNewlines)
-                            guard !clean.isEmpty else { return }
-                            let cleanRole = newStaffRole.trimmingCharacters(in: .whitespacesAndNewlines)
-                            let entry: [String: Any] = [
-                                "name": clean,
-                                "role": cleanRole.isEmpty ? "Salon Specialist" : cleanRole,
-                                "active": true
-                            ]
-                            let updatedRoster = agencyRoster + [entry]
-                            Task {
-                                do {
-                                    _ = try await StaffAPIClient.shared.post("staff/profile", body: [
-                                        "agency_roster": updatedRoster
-                                    ])
-                                    newStaffName = ""
-                                    agencyRoster = updatedRoster
-                                    toast = "Added \(clean) to salon roster!"
-                                } catch {
-                                    toast = (error as? StaffApiError)?.message ?? "Could not save \(clean) to roster. Please check connection."
-                                }
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 8) {
+                            rosterNameField
+                            rosterRoleField
+                            rosterAddButton
+                        }
+                        VStack(spacing: 8) {
+                            rosterNameField
+                            HStack(spacing: 8) {
+                                rosterRoleField
+                                rosterAddButton
                             }
-                        } label: {
-                            Text("Add")
-                                .font(.caption.weight(.bold))
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 9)
-                                .background(StaffTheme.rose)
-                                .clipShape(RoundedRectangle(cornerRadius: 8))
                         }
                     }
                 }
@@ -2359,14 +2603,20 @@ private struct StaffDriversManageContentView: View {
                                 Text(member.string("name", fallback: "Salon Specialist"))
                                     .font(.subheadline.weight(.bold))
                                     .foregroundStyle(StaffTheme.ink)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.8)
                                 Text(member.string("role", fallback: "Specialist"))
                                     .font(.caption2)
                                     .foregroundStyle(StaffTheme.gold)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.8)
                             }
                             Spacer()
                             Text("ACTIVE")
                                 .font(.system(size: 9, weight: .heavy))
                                 .foregroundStyle(StaffTheme.emerald)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.75)
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 4)
                                 .background(StaffTheme.emerald.opacity(0.15))
@@ -2389,6 +2639,9 @@ private struct StaffDriversManageContentView: View {
         if let res = try? await StaffAPIClient.shared.get("staff/drivers") {
             let drvList = res.dictArray("drivers").isEmpty ? res.dictArray("data") : res.dictArray("drivers")
             drivers = drvList
+            if matrixDriverId == 0, let first = drvList.first {
+                matrixDriverId = first.int("id", fallback: first.int("user_id"))
+            }
             for d in drvList {
                 var item = d
                 if item.string("role").isEmpty {
@@ -2397,8 +2650,25 @@ private struct StaffDriversManageContentView: View {
                 loadedRoster.append(item)
             }
         }
-        if let mRes = try? await StaffAPIClient.shared.get("staff/driver-slots") {
+        if let mRes = try? await StaffAPIClient.shared.get("staff/expert-driver-slots") {
+            let slotsList = mRes.dictArray("slots")
+            matrixRows = slotsList.isEmpty ? (mRes.dictArray("matrix").isEmpty ? mRes.dictArray("data") : mRes.dictArray("matrix")) : slotsList
+            let ts = mRes.dictArray("time_slots")
+            if !ts.isEmpty {
+                availableTimeSlots = ts
+                if selectedMatrixSlotId == 0, let firstTs = ts.first {
+                    selectedMatrixSlotId = firstTs.int("id")
+                }
+            }
+        } else if let mRes = try? await StaffAPIClient.shared.get("staff/driver-slots") {
             matrixRows = mRes.dictArray("matrix").isEmpty ? mRes.dictArray("data") : mRes.dictArray("matrix")
+            let ts = mRes.dictArray("time_slots")
+            if !ts.isEmpty {
+                availableTimeSlots = ts
+                if selectedMatrixSlotId == 0, let firstTs = ts.first {
+                    selectedMatrixSlotId = firstTs.int("id")
+                }
+            }
         }
         if let aRes = try? await StaffAPIClient.shared.get("agencies") {
             let root = aRes.dict("data") ?? aRes
@@ -2448,7 +2718,11 @@ struct StaffPortfolioGridView: View {
         for g in galleryItems {
             var copy = g
             let url = g.string("url", fallback: g.string("image", fallback: g.string("video_url")))
-            let isVid = g.string("type") == "video" || url.lowercased().hasSuffix(".mp4") || url.lowercased().hasSuffix(".mov")
+            let isVid = g.string("media_type").lowercased() == "video"
+                || g.string("type").lowercased() == "video"
+                || g.bool("is_video")
+                || url.lowercased().hasSuffix(".mp4")
+                || url.lowercased().hasSuffix(".mov")
             copy["_kind"] = isVid ? "Videos" : "Photos"
             copy["_display_url"] = StaffMediaURL.resolve(g.string("thumbnail_url", fallback: url))
             merged.append(copy)
@@ -2596,7 +2870,8 @@ struct StaffPortfolioGridView: View {
                             let mid = item.int("id")
                             let kind = item.string("_kind")
                             let dispUrl = item.string("_display_url")
-                            let isHidden = !item.bool("is_visible", fallback: true)
+                            let isPublicFlag = item.bool("is_public", fallback: item.string("visibility", fallback: "public").lowercased() != "private")
+                            let isHidden = !isPublicFlag
                             let isCover = item.bool("is_cover") || item.bool("pinned_cover")
 
                             ZStack(alignment: .topTrailing) {
@@ -2667,13 +2942,23 @@ struct StaffPortfolioGridView: View {
                                 if mid > 0 {
                                     Button {
                                         Task {
-                                            _ = try? await StaffAPIClient.shared.post("staff/media/visibility", body: [
-                                                "id": mid,
-                                                "type": kind.lowercased(),
-                                                "visible": isHidden ? 1 : 0,
-                                                "visibility": isHidden ? "public" : "private"
-                                            ])
-                                            await loadPortfolio()
+                                            let mediaTypeStr = kind == "Reels" ? "reel" : (kind == "Videos" ? "video" : "photo")
+                                            let makePublic = isHidden
+                                            do {
+                                                let res = try await StaffAPIClient.shared.post("staff/media/visibility", body: [
+                                                    "id": mid,
+                                                    "media_type": mediaTypeStr,
+                                                    "is_public": makePublic,
+                                                    "visibility": makePublic ? "public" : "private"
+                                                ])
+                                                if res["ok"] != nil && !res.bool("ok", fallback: true) {
+                                                    throw StaffApiError(message: res.string("message", fallback: "Could not update media visibility."), code: 422)
+                                                }
+                                                toast = makePublic ? "Media is now public on storefront." : "Media hidden from storefront."
+                                                await loadPortfolio()
+                                            } catch {
+                                                toast = (error as? StaffApiError)?.message ?? "Could not update media visibility."
+                                            }
                                         }
                                     } label: {
                                         Label(isHidden ? "Make Public on Storefront" : "Make Private (Hide)", systemImage: isHidden ? "eye" : "eye.slash")
@@ -2791,9 +3076,16 @@ struct StaffPortfolioGridView: View {
         isLoading = true
         defer { isLoading = false }
 
+        if let galRes = try? await StaffAPIClient.shared.get("staff/gallery") {
+            let photos = galRes.dictArray("gallery").isEmpty ? galRes.dictArray("data") : galRes.dictArray("gallery")
+            let videos = galRes.dictArray("videos")
+            galleryItems = photos + videos
+        }
         if let prof = try? await StaffAPIClient.shared.get("getStaffProfile") {
             let root = prof.dict("data") ?? prof.dict("staff") ?? prof
-            galleryItems = root.dictArray("gallery").isEmpty ? root.dictArray("portfolio") : root.dictArray("gallery")
+            if galleryItems.isEmpty {
+                galleryItems = root.dictArray("gallery").isEmpty ? root.dictArray("portfolio") : root.dictArray("gallery")
+            }
             let cp = root.string("cancellation_policy")
             if !cp.isEmpty { cancellationPolicy = cp }
             let hp = root.string("hygiene_policy")
@@ -2808,26 +3100,42 @@ struct StaffPortfolioGridView: View {
         isUploading = true
         defer { isUploading = false }
         let endpoint = isVideo ? "staff/gallery/video" : "staff/gallery/upload"
+        let mediaTypeStr = isVideo ? "video" : "photo"
         var fields: [String: String] = [
-            "type": isVideo ? "video" : "image",
-            "visibility": uploadVisibilityPublic ? "public" : "private",
-            "is_visible": uploadVisibilityPublic ? "1" : "0"
+            "media_type": mediaTypeStr,
+            "is_public": uploadVisibilityPublic ? "1" : "0",
+            "visibility": uploadVisibilityPublic ? "public" : "private"
         ]
         if let thumb = thumbnailData {
             fields["thumbnail_base64"] = thumb.base64EncodedString()
         }
-        let res = try? await StaffAPIClient.shared.uploadMultipart(
-            endpoint,
-            fields: fields,
-            fileField: isVideo ? "video" : "file",
-            fileName: fileName,
-            mimeType: mimeType,
-            fileData: data
-        )
-        toast = res != nil
-            ? (isVideo ? "720p MP4 portfolio video uploaded!" : "Portfolio photo uploaded!")
-            : "Upload failed — please check connection and retry."
-        await loadPortfolio()
+        do {
+            let res = try await StaffAPIClient.shared.uploadMultipart(
+                endpoint,
+                fields: fields,
+                fileField: isVideo ? "video" : "image",
+                fileName: fileName,
+                mimeType: mimeType,
+                fileData: data
+            )
+            if !uploadVisibilityPublic {
+                let uploadedId = res.dict("item")?.int("id")
+                    ?? res.dict("video")?.int("id")
+                    ?? res.int("id")
+                if uploadedId > 0 {
+                    _ = try? await StaffAPIClient.shared.post("staff/media/visibility", body: [
+                        "id": uploadedId,
+                        "media_type": mediaTypeStr,
+                        "is_public": false,
+                        "visibility": "private"
+                    ])
+                }
+            }
+            toast = isVideo ? "720p MP4 portfolio video uploaded!" : "Portfolio photo uploaded!"
+            await loadPortfolio()
+        } catch {
+            toast = (error as? StaffApiError)?.message ?? "Upload failed — please check connection and retry."
+        }
     }
 }
 

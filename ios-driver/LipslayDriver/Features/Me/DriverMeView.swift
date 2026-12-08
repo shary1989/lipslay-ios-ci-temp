@@ -1174,7 +1174,7 @@ struct DriverKycComplianceView: View {
                 }
 
                 ForEach(docs) { doc in
-                    let currentVal = kycValue(for: doc.id)
+                    let badge = kycBadge(for: doc.id)
                     let isUploading = (uploadingDocKey == doc.id)
 
                     VStack(alignment: .leading, spacing: 10) {
@@ -1190,12 +1190,12 @@ struct DriverKycComplianceView: View {
                                     .foregroundStyle(.secondary)
                             }
                             Spacer()
-                            Text(currentVal.isEmpty ? "Required" : "Uploaded ✓")
+                            Text(badge.label)
                                 .font(.caption2.bold())
-                                .foregroundStyle(currentVal.isEmpty ? DriverPalette.amber : DriverPalette.emerald)
+                                .foregroundStyle(badge.color)
                                 .padding(.horizontal, 9)
                                 .padding(.vertical, 4)
-                                .background((currentVal.isEmpty ? DriverPalette.amber : DriverPalette.emerald).opacity(0.12))
+                                .background(badge.color.opacity(0.14))
                                 .clipShape(Capsule())
                         }
 
@@ -1243,6 +1243,11 @@ struct DriverKycComplianceView: View {
         }
         .background(Color(.systemGroupedBackground))
         .navigationTitle("KYC Documents")
+        .task {
+            if let boot = try? await DriverApiClient.shared.get("/driver/bootstrap") {
+                session.applyBootstrap(boot, refreshDuty: false)
+            }
+        }
         .photosPicker(isPresented: $showLibraryPicker, selection: $selectedItem, matching: .images)
         .onChange(of: selectedItem) { _, item in
             guard let item, let key = activePickerDocKey else { return }
@@ -1300,6 +1305,41 @@ struct DriverKycComplianceView: View {
         case "police_clearance": return session.kycPoliceClearance
         default: return ""
         }
+    }
+
+    private func kycStatusValue(for key: String) -> String {
+        switch key {
+        case "emirates_id": return session.kycEmiratesIdStatus
+        case "license": return session.kycLicenseStatus
+        case "mulkiya": return session.kycMulkiyaStatus
+        case "police_clearance": return session.kycPoliceClearanceStatus
+        default: return ""
+        }
+    }
+
+    private func kycBadge(for key: String) -> (label: String, color: Color) {
+        let rawStatus = kycStatusValue(for: key).lowercased()
+        if rawStatus.contains("reject") {
+            return ("Rejected", .red)
+        }
+        if rawStatus.contains("approv") || rawStatus.contains("verif") {
+            return ("Approved", .green)
+        }
+        if rawStatus.contains("submit") || rawStatus.contains("review") || rawStatus.contains("pend") {
+            return ("Pending", .orange)
+        }
+        let hasFile = !kycValue(for: key).isEmpty
+        if hasFile {
+            let overall = session.kycStatus.lowercased()
+            if overall.contains("reject") {
+                return ("Rejected", .red)
+            }
+            if overall.contains("approv") {
+                return ("Approved", .green)
+            }
+            return ("Pending", .orange)
+        }
+        return ("Required", .secondary)
     }
 
     /// Uses exact `fileField: "emirates_id"` vs `"license"` so Driving License NEVER overwrites Emirates ID!
@@ -1367,15 +1407,35 @@ struct DriverKycComplianceView: View {
                 throw DriverApiError.message(msg, 422)
             }
             let d = res.dict("data") ?? res
+            let kycDict = res.dict("kyc") ?? d.dict("kyc") ?? [:]
             let fallbackStamp = "uploaded_\(Int(Date().timeIntervalSince1970))"
-            let uploadedUrl = d.string("url", fallback: res.string("url", fallback: fallbackStamp))
+            let urlKey = "\(docKey)_url"
+            let uploadedUrl = kycDict.string(urlKey, fallback: res.string(urlKey, fallback: d.string("url", fallback: res.string("url", fallback: fallbackStamp))))
+            let overallKyc = res.string("kyc_status", fallback: d.string("kyc_status"))
+            let eidStatus = res.string("emirates_id_status", fallback: kycDict.string("emirates_id_status"))
+            let licStatus = res.string("license_status", fallback: kycDict.string("license_status"))
+            let mulStatus = res.string("mulkiya_status", fallback: kycDict.string("mulkiya_status"))
+            let polStatus = res.string("police_clearance_status", fallback: kycDict.string("police_clearance_status", fallback: res.string("clearance_status")))
 
             await MainActor.run {
+                if !overallKyc.isEmpty { session.kycStatus = overallKyc }
+                if !eidStatus.isEmpty { session.kycEmiratesIdStatus = eidStatus }
+                if !licStatus.isEmpty { session.kycLicenseStatus = licStatus }
+                if !mulStatus.isEmpty { session.kycMulkiyaStatus = mulStatus }
+                if !polStatus.isEmpty { session.kycPoliceClearanceStatus = polStatus }
                 switch docKey {
-                case "emirates_id": session.kycEmiratesId = uploadedUrl.isEmpty ? fallbackStamp : uploadedUrl
-                case "license": session.kycLicense = uploadedUrl.isEmpty ? fallbackStamp : uploadedUrl
-                case "mulkiya": session.kycMulkiya = uploadedUrl.isEmpty ? fallbackStamp : uploadedUrl
-                case "police_clearance": session.kycPoliceClearance = uploadedUrl.isEmpty ? fallbackStamp : uploadedUrl
+                case "emirates_id":
+                    session.kycEmiratesId = uploadedUrl.isEmpty ? fallbackStamp : uploadedUrl
+                    if session.kycEmiratesIdStatus.isEmpty { session.kycEmiratesIdStatus = "Pending" }
+                case "license":
+                    session.kycLicense = uploadedUrl.isEmpty ? fallbackStamp : uploadedUrl
+                    if session.kycLicenseStatus.isEmpty { session.kycLicenseStatus = "Pending" }
+                case "mulkiya":
+                    session.kycMulkiya = uploadedUrl.isEmpty ? fallbackStamp : uploadedUrl
+                    if session.kycMulkiyaStatus.isEmpty { session.kycMulkiyaStatus = "Pending" }
+                case "police_clearance":
+                    session.kycPoliceClearance = uploadedUrl.isEmpty ? fallbackStamp : uploadedUrl
+                    if session.kycPoliceClearanceStatus.isEmpty { session.kycPoliceClearanceStatus = "Pending" }
                 default: break
                 }
                 session.persistProfileFields()
@@ -2181,7 +2241,11 @@ struct DriverSlotsView: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     } else {
-                        ForEach(Array(daySlots.enumerated()), id: \.offset) { _, s in
+                        ForEach(driverStableRows(daySlots) { slot in
+                            let sid = slot.int("id")
+                            return sid > 0 ? "\(day)_\(sid)" : "\(day)_\(slot.string("time_start"))_\(slot.string("time_end"))_\(slot.string("date"))"
+                        }) { row in
+                            let s = row.element
                             let sid = s.int("id")
                             let isMine = (session.userId > 0 && s.int("owner_user_id") == session.userId) || s.bool("is_custom")
                             let label = s.string("name", fallback: "\(s.string("time_start")) - \(s.string("time_end"))")
@@ -2485,6 +2549,7 @@ struct DriverTimeOffView: View {
     @State private var isLoading = false
     @State private var isSubmitting = false
     @State private var statusMessage: String?
+    @State private var submitErrorMessage: String?
     @State private var serverErrorBanner: String?
 
     private static let uaeDateFormatter: DateFormatter = {
@@ -2552,6 +2617,16 @@ struct DriverTimeOffView: View {
                         .foregroundStyle(DriverPalette.emerald)
                 }
 
+                if let submitErrorMessage {
+                    HStack(alignment: .top, spacing: 6) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(DriverPalette.danger)
+                        Text(submitErrorMessage)
+                            .font(.caption.bold())
+                            .foregroundStyle(DriverPalette.danger)
+                    }
+                }
+
                 DriverPrimaryButton(
                     title: leaveMode == 0 ? "Submit Single Day Off" : "Submit Multi-Day Leave",
                     icon: "calendar.badge.plus",
@@ -2579,7 +2654,11 @@ struct DriverTimeOffView: View {
                         .foregroundStyle(.secondary)
                 }
 
-                ForEach(Array(shortHolidays.enumerated()), id: \.offset) { _, s in
+                ForEach(driverStableRows(shortHolidays) { s in
+                    let hid = s.int("id")
+                    return hid > 0 ? "short_\(hid)" : "short_\(s.string("date"))_\(s.string("time_start"))"
+                }) { row in
+                    let s = row.element
                     let hid = s.int("id")
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
@@ -2601,7 +2680,11 @@ struct DriverTimeOffView: View {
                     }
                 }
 
-                ForEach(Array(longHolidays.enumerated()), id: \.offset) { _, l in
+                ForEach(driverStableRows(longHolidays) { l in
+                    let hid = l.int("id")
+                    return hid > 0 ? "long_\(hid)" : "long_\(l.string("date_start", fallback: l.string("start_date")))_\(l.string("date_end", fallback: l.string("end_date")))"
+                }) { row in
+                    let l = row.element
                     let hid = l.int("id")
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
@@ -2655,6 +2738,7 @@ struct DriverTimeOffView: View {
     private func submitShortHoliday() {
         isSubmitting = true
         statusMessage = nil
+        submitErrorMessage = nil
         serverErrorBanner = nil
         let uid = session.userId
         let dateStr = Self.uaeDateFormatter.string(from: singleDate)
@@ -2673,6 +2757,12 @@ struct DriverTimeOffView: View {
                         "reason": note
                     ]
                 )
+                let bodyError = res.string("error")
+                let statusFalse = (res.raw["ok"] as? Bool == false) || (res.raw["status"] as? Bool == false)
+                if statusFalse || !bodyError.isEmpty || res.raw["errors"] != nil {
+                    let msg = !bodyError.isEmpty ? bodyError : res.string("message", fallback: "Unable to submit single day off.")
+                    throw DriverApiError.message(msg, 422)
+                }
                 await MainActor.run {
                     self.statusMessage = res.string("success", fallback: res.string("msg", fallback: "Single day off submitted!"))
                     self.reasonNote = ""
@@ -2681,6 +2771,7 @@ struct DriverTimeOffView: View {
                 }
             } catch {
                 await MainActor.run {
+                    self.submitErrorMessage = error.localizedDescription
                     self.serverErrorBanner = error.localizedDescription
                     self.isSubmitting = false
                 }
@@ -2691,6 +2782,7 @@ struct DriverTimeOffView: View {
     private func submitLongHoliday() {
         isSubmitting = true
         statusMessage = nil
+        submitErrorMessage = nil
         serverErrorBanner = nil
         let uid = session.userId
         let note = reasonNote.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2704,12 +2796,14 @@ struct DriverTimeOffView: View {
 
         Task {
             var submittedCount = 0
-            var lastError: Error?
+            var failedDays: [String] = []
+            var lastErrorMessage: String?
+
             for offset in 0..<dayCount {
                 guard let day = cal.date(byAdding: .day, value: offset, to: startDay) else { continue }
                 let dateStr = Self.uaeDateFormatter.string(from: day)
                 do {
-                    _ = try await DriverApiClient.shared.post(
+                    let res = try await DriverApiClient.shared.post(
                         "/addShortHoliday",
                         body: [
                             "staff_id": uid,
@@ -2719,24 +2813,41 @@ struct DriverTimeOffView: View {
                             "reason": note
                         ]
                     )
-                    submittedCount += 1
+                    let bodyError = res.string("error")
+                    let statusFalse = (res.raw["ok"] as? Bool == false) || (res.raw["status"] as? Bool == false)
+                    if statusFalse || !bodyError.isEmpty || res.raw["errors"] != nil {
+                        lastErrorMessage = !bodyError.isEmpty ? bodyError : res.string("message", fallback: "Request rejected")
+                        failedDays.append(dateStr)
+                    } else {
+                        submittedCount += 1
+                    }
                 } catch {
-                    lastError = error
-                    break
+                    lastErrorMessage = error.localizedDescription
+                    failedDays.append(dateStr)
                 }
             }
 
             await MainActor.run {
                 self.isSubmitting = false
-                if submittedCount == dayCount {
+                if failedDays.isEmpty && submittedCount == dayCount {
                     self.statusMessage = "Multi-day leave submitted (\(submittedCount) \(submittedCount == 1 ? "day" : "days"))!"
                     self.reasonNote = ""
                     loadHolidays()
                 } else if submittedCount > 0 {
-                    self.serverErrorBanner = "Submitted \(submittedCount) of \(dayCount) days. \(lastError?.localizedDescription ?? "Please retry remaining dates.")"
+                    self.statusMessage = nil
+                    let failedList = failedDays.joined(separator: ", ")
+                    let detail = lastErrorMessage.map { " (\($0))" } ?? ""
+                    let msg = "Submitted \(submittedCount) of \(dayCount) days. Failed days: \(failedList)\(detail)"
+                    self.submitErrorMessage = msg
+                    self.serverErrorBanner = msg
                     loadHolidays()
                 } else {
-                    self.serverErrorBanner = lastError?.localizedDescription ?? "Unable to submit multi-day leave. Please try again."
+                    self.statusMessage = nil
+                    let failedList = failedDays.joined(separator: ", ")
+                    let detail = lastErrorMessage ?? "Unable to submit multi-day leave."
+                    let msg = failedList.isEmpty ? detail : "Multi-day leave failed for: \(failedList). \(detail)"
+                    self.submitErrorMessage = msg
+                    self.serverErrorBanner = msg
                 }
             }
         }

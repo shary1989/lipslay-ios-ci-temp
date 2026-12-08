@@ -232,12 +232,34 @@ struct DriverJSON {
     }
 }
 
+// MARK: - Stable Identifiable Row Wrapper for Dynamic SwiftUI Lists
+struct DriverIdentifiableRow<Element>: Identifiable {
+    let id: String
+    let index: Int
+    let element: Element
+}
+
+func driverStableRows<Element>(_ items: [Element], idProvider: (Element) -> String) -> [DriverIdentifiableRow<Element>] {
+    var seen: [String: Int] = [:]
+    return items.enumerated().map { idx, item in
+        let raw = idProvider(item).trimmingCharacters(in: .whitespacesAndNewlines)
+        let base = raw.isEmpty ? "row_\(idx)" : raw
+        let count = (seen[base] ?? 0) + 1
+        seen[base] = count
+        let uniqueId = count == 1 ? base : "\(base)#\(count)"
+        return DriverIdentifiableRow(id: uniqueId, index: idx, element: item)
+    }
+}
+
 // MARK: - Keychain Secure Token Store (Replaces Plaintext UserDefaults + Seamless Migration)
 enum DriverKeychain {
     private static let service = "com.lipslay.driver.auth"
     private static let tokenAccount = "driver_bearer_token"
     private static let vaultPinHashAccount = "driver_chat_vault_pin_hash"
     private static let legacyVaultPinDefaultsKey = "driver_chat_vault_pin"
+    private static let apnsTokenAccount = "driver_apns_device_token"
+    private static let fcmTokenAccount = "driver_fcm_device_token"
+    private static let voipTokenAccount = "driver_pushkit_voip_token"
 
     private static func readItem(account: String) -> String? {
         let query: [String: Any] = [
@@ -258,11 +280,12 @@ enum DriverKeychain {
         return trimmed.isEmpty ? nil : trimmed
     }
 
-    private static func saveItem(_ value: String, account: String) {
+    @discardableResult
+    private static func saveItem(_ value: String, account: String) -> Bool {
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, let data = trimmed.data(using: .utf8) else {
             deleteItem(account: account)
-            return
+            return true
         }
 
         let matchQuery: [String: Any] = [
@@ -276,12 +299,16 @@ enum DriverKeychain {
         ]
 
         let updateStatus = SecItemUpdate(matchQuery as CFDictionary, attributes as CFDictionary)
+        if updateStatus == errSecSuccess {
+            return true
+        }
         if updateStatus == errSecItemNotFound {
             var addQuery = matchQuery
             addQuery[kSecValueData as String] = data
             addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-            _ = SecItemAdd(addQuery as CFDictionary, nil)
+            return SecItemAdd(addQuery as CFDictionary, nil) == errSecSuccess
         }
+        return false
     }
 
     private static func deleteItem(account: String) {
@@ -291,6 +318,77 @@ enum DriverKeychain {
             kSecAttrAccount as String: account
         ]
         _ = SecItemDelete(query as CFDictionary)
+    }
+
+    private static func migrateLegacyPushTokenIfNeeded(defaultsKey: String, account: String) {
+        let defaults = UserDefaults.standard
+        guard defaults.object(forKey: defaultsKey) != nil else { return }
+        let legacy = (defaults.string(forKey: defaultsKey) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if legacy.isEmpty {
+            defaults.removeObject(forKey: defaultsKey)
+            return
+        }
+        if readItem(account: account) != nil {
+            defaults.removeObject(forKey: defaultsKey)
+            return
+        }
+        if saveItem(legacy, account: account) {
+            defaults.removeObject(forKey: defaultsKey)
+        }
+    }
+
+    static func readApnsToken() -> String? {
+        migrateLegacyPushTokenIfNeeded(defaultsKey: apnsTokenAccount, account: apnsTokenAccount)
+        return readItem(account: apnsTokenAccount)
+    }
+
+    static func saveApnsToken(_ token: String) {
+        if saveItem(token, account: apnsTokenAccount) {
+            UserDefaults.standard.removeObject(forKey: apnsTokenAccount)
+        }
+    }
+
+    static func deleteApnsToken() {
+        deleteItem(account: apnsTokenAccount)
+        UserDefaults.standard.removeObject(forKey: apnsTokenAccount)
+    }
+
+    static func readFcmToken() -> String? {
+        migrateLegacyPushTokenIfNeeded(defaultsKey: fcmTokenAccount, account: fcmTokenAccount)
+        return readItem(account: fcmTokenAccount)
+    }
+
+    static func saveFcmToken(_ token: String) {
+        if saveItem(token, account: fcmTokenAccount) {
+            UserDefaults.standard.removeObject(forKey: fcmTokenAccount)
+        }
+    }
+
+    static func deleteFcmToken() {
+        deleteItem(account: fcmTokenAccount)
+        UserDefaults.standard.removeObject(forKey: fcmTokenAccount)
+    }
+
+    static func readVoipToken() -> String? {
+        migrateLegacyPushTokenIfNeeded(defaultsKey: voipTokenAccount, account: voipTokenAccount)
+        return readItem(account: voipTokenAccount)
+    }
+
+    static func saveVoipToken(_ token: String) {
+        if saveItem(token, account: voipTokenAccount) {
+            UserDefaults.standard.removeObject(forKey: voipTokenAccount)
+        }
+    }
+
+    static func deleteVoipToken() {
+        deleteItem(account: voipTokenAccount)
+        UserDefaults.standard.removeObject(forKey: voipTokenAccount)
+    }
+
+    static func deleteAllPushTokens() {
+        deleteApnsToken()
+        deleteFcmToken()
+        deleteVoipToken()
     }
 
     static func readToken() -> String? {
@@ -386,6 +484,11 @@ final class DriverSessionStore: ObservableObject {
     @Published var kycLicense: String = ""
     @Published var kycMulkiya: String = ""
     @Published var kycPoliceClearance: String = ""
+    @Published var kycStatus: String = ""
+    @Published var kycEmiratesIdStatus: String = ""
+    @Published var kycLicenseStatus: String = ""
+    @Published var kycMulkiyaStatus: String = ""
+    @Published var kycPoliceClearanceStatus: String = ""
     @Published var requestedJobsSubTab: Int? = nil
     @Published var requestedPastTripsAllHistory: Bool = false
 
@@ -445,6 +548,11 @@ final class DriverSessionStore: ObservableObject {
         self.kycLicense = defaults.string(forKey: "driver_kyc_license") ?? ""
         self.kycMulkiya = defaults.string(forKey: "driver_kyc_mulkiya") ?? ""
         self.kycPoliceClearance = defaults.string(forKey: "driver_kyc_police_clearance") ?? ""
+        self.kycStatus = defaults.string(forKey: "driver_kyc_status") ?? ""
+        self.kycEmiratesIdStatus = defaults.string(forKey: "driver_kyc_emirates_id_status") ?? ""
+        self.kycLicenseStatus = defaults.string(forKey: "driver_kyc_license_status") ?? ""
+        self.kycMulkiyaStatus = defaults.string(forKey: "driver_kyc_mulkiya_status") ?? ""
+        self.kycPoliceClearanceStatus = defaults.string(forKey: "driver_kyc_police_clearance_status") ?? ""
     }
 
     func persistProfileFields() {
@@ -472,6 +580,11 @@ final class DriverSessionStore: ObservableObject {
         defaults.set(kycLicense, forKey: "driver_kyc_license")
         defaults.set(kycMulkiya, forKey: "driver_kyc_mulkiya")
         defaults.set(kycPoliceClearance, forKey: "driver_kyc_police_clearance")
+        defaults.set(kycStatus, forKey: "driver_kyc_status")
+        defaults.set(kycEmiratesIdStatus, forKey: "driver_kyc_emirates_id_status")
+        defaults.set(kycLicenseStatus, forKey: "driver_kyc_license_status")
+        defaults.set(kycMulkiyaStatus, forKey: "driver_kyc_mulkiya_status")
+        defaults.set(kycPoliceClearanceStatus, forKey: "driver_kyc_police_clearance_status")
     }
 
     func setBiometricEnabled(_ enabled: Bool) {
@@ -602,16 +715,34 @@ final class DriverSessionStore: ObservableObject {
             let dType = boot.string("driver_type", fallback: boot.string("commission_type")).lowercased()
             self.isPercentageDriver = boot.bool("is_percentage_driver", fallback: dType.contains("percent"))
         }
-        if let kycObj = boot.object("kyc") {
-            let eid = kycObj.string("emirates_id")
-            if !eid.isEmpty { self.kycEmiratesId = eid }
-            let lic = kycObj.string("license")
-            if !lic.isEmpty { self.kycLicense = lic }
-            let mul = kycObj.string("mulkiya")
-            if !mul.isEmpty { self.kycMulkiya = mul }
-            let pol = kycObj.string("police_clearance")
-            if !pol.isEmpty { self.kycPoliceClearance = pol }
-        }
+        let overallKyc = boot.string("kyc_status", fallback: boot.string("approval_status"))
+        if !overallKyc.isEmpty { self.kycStatus = overallKyc }
+        let kycObj = boot.object("kyc")
+        let eid = kycObj?.string("emirates_id_url", fallback: kycObj?.string("emirates_id") ?? "") ?? boot.string("emirates_id_url")
+        let topEid = boot.string("emirates_id_url")
+        if !eid.isEmpty { self.kycEmiratesId = eid } else if !topEid.isEmpty { self.kycEmiratesId = topEid }
+        let lic = kycObj?.string("license_url", fallback: kycObj?.string("license") ?? "") ?? boot.string("license_url")
+        let topLic = boot.string("license_url")
+        if !lic.isEmpty { self.kycLicense = lic } else if !topLic.isEmpty { self.kycLicense = topLic }
+        let mul = kycObj?.string("mulkiya_url", fallback: kycObj?.string("mulkiya") ?? "") ?? boot.string("mulkiya_url")
+        let topMul = boot.string("mulkiya_url")
+        if !mul.isEmpty { self.kycMulkiya = mul } else if !topMul.isEmpty { self.kycMulkiya = topMul }
+        let pol = kycObj?.string("police_clearance_url", fallback: kycObj?.string("police_clearance") ?? "") ?? boot.string("police_clearance_url")
+        let topPol = boot.string("police_clearance_url")
+        if !pol.isEmpty { self.kycPoliceClearance = pol } else if !topPol.isEmpty { self.kycPoliceClearance = topPol }
+
+        let eidStatus = kycObj?.string("emirates_id_status") ?? ""
+        let topEidStatus = boot.string("emirates_id_status")
+        if !eidStatus.isEmpty { self.kycEmiratesIdStatus = eidStatus } else if !topEidStatus.isEmpty { self.kycEmiratesIdStatus = topEidStatus }
+        let licStatus = kycObj?.string("license_status") ?? ""
+        let topLicStatus = boot.string("license_status")
+        if !licStatus.isEmpty { self.kycLicenseStatus = licStatus } else if !topLicStatus.isEmpty { self.kycLicenseStatus = topLicStatus }
+        let mulStatus = kycObj?.string("mulkiya_status") ?? ""
+        let topMulStatus = boot.string("mulkiya_status")
+        if !mulStatus.isEmpty { self.kycMulkiyaStatus = mulStatus } else if !topMulStatus.isEmpty { self.kycMulkiyaStatus = topMulStatus }
+        let polStatus = kycObj?.string("police_clearance_status", fallback: kycObj?.string("clearance_status") ?? "") ?? ""
+        let topPolStatus = boot.string("police_clearance_status", fallback: boot.string("clearance_status"))
+        if !polStatus.isEmpty { self.kycPoliceClearanceStatus = polStatus } else if !topPolStatus.isEmpty { self.kycPoliceClearanceStatus = topPolStatus }
         persistProfileFields()
 
         if refreshDuty || !dutySet {
@@ -661,6 +792,11 @@ final class DriverSessionStore: ObservableObject {
         kycLicense = ""
         kycMulkiya = ""
         kycPoliceClearance = ""
+        kycStatus = ""
+        kycEmiratesIdStatus = ""
+        kycLicenseStatus = ""
+        kycMulkiyaStatus = ""
+        kycPoliceClearanceStatus = ""
         requestedJobsSubTab = nil
         requestedPastTripsAllHistory = false
 
@@ -675,7 +811,10 @@ final class DriverSessionStore: ObservableObject {
             "driver_wallet_balance", "driver_is_percentage",
             "driver_duty_on", "driver_duty_set", "driver_unread_chats_count",
             "driver_kyc_emirates_id", "driver_kyc_license",
-            "driver_kyc_mulkiya", "driver_kyc_police_clearance"
+            "driver_kyc_mulkiya", "driver_kyc_police_clearance",
+            "driver_kyc_status", "driver_kyc_emirates_id_status",
+            "driver_kyc_license_status", "driver_kyc_mulkiya_status",
+            "driver_kyc_police_clearance_status"
         ]
         for k in keysToRemove {
             defaults.removeObject(forKey: k)
@@ -687,9 +826,9 @@ final class DriverSessionStore: ObservableObject {
     }
 
     func deleteAccountAndSignOut() async throws {
-        let voipToken = defaults.string(forKey: "driver_pushkit_voip_token") ?? ""
-        let fcmToken = defaults.string(forKey: "driver_fcm_device_token") ?? ""
-        let apnsToken = defaults.string(forKey: "driver_apns_device_token") ?? ""
+        let voipToken = DriverKeychain.readVoipToken() ?? ""
+        let fcmToken = DriverKeychain.readFcmToken() ?? ""
+        let apnsToken = DriverKeychain.readApnsToken() ?? ""
 
         _ = try? await DriverApiClient.shared.post("/v1/notifications/unbind-token", body: [
             "platform": "ios",
@@ -752,6 +891,7 @@ final class DriverSessionStore: ObservableObject {
         for key in residualKeys {
             defaults.removeObject(forKey: key)
         }
+        DriverKeychain.deleteAllPushTokens()
 
         clear()
     }
@@ -839,6 +979,12 @@ enum DriverBiometricAuth {
         return loadSavedCredentials() != nil
     }
 
+    static func canEvaluateDeviceAuthentication() -> Bool {
+        let context = LAContext()
+        var authError: NSError?
+        return context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &authError)
+    }
+
     static func authenticate(reason: String = "Unlock your Lipslay Driver session", completion: @escaping @MainActor (Bool) -> Void) {
         let context = LAContext()
         var authError: NSError?
@@ -853,8 +999,7 @@ enum DriverBiometricAuth {
             }
         } else {
             Task { @MainActor in
-                recordLoginOrActivity()
-                completion(true)
+                completion(false)
             }
         }
     }

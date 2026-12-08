@@ -233,7 +233,23 @@ struct CreatorStoryHeaderBar: View {
     @EnvironmentObject private var viewModel: PartnerHubViewModel
 
     var body: some View {
-        HStack(spacing: 10) {
+        ViewThatFits(in: .horizontal) {
+            headerRow(compact: false)
+            headerRow(compact: true)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 9)
+        .background(PartnerHubTheme.canvas)
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(PartnerHubTheme.cardBorder)
+                .frame(height: 0.8)
+        }
+    }
+
+    @ViewBuilder
+    private func headerRow(compact: Bool) -> some View {
+        HStack(spacing: compact ? 6 : 10) {
             Button {
                 PartnerHaptics.lightImpact()
                 if viewModel.isAuthenticated {
@@ -242,11 +258,11 @@ struct CreatorStoryHeaderBar: View {
                     viewModel.showAuthSheet = true
                 }
             } label: {
-                HStack(spacing: 10) {
+                HStack(spacing: compact ? 7 : 10) {
                     CreatorStoryRingAvatar(
                         name: viewModel.resolvedCreatorDisplayName,
                         avatarUrl: viewModel.currentUser?.avatarUrl,
-                        size: 38,
+                        size: compact ? 34 : 38,
                         ringWidth: 2.4,
                         showVerifiedBadge: viewModel.isAuthenticated && viewModel.isCertifiedCreator
                     )
@@ -254,17 +270,19 @@ struct CreatorStoryHeaderBar: View {
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 4) {
                             Text(viewModel.resolvedCreatorHandle)
-                                .font(.system(size: 14, weight: .bold))
+                                .font(.system(size: compact ? 13 : 14, weight: .bold))
                                 .foregroundStyle(PartnerHubTheme.textPrimary)
                                 .lineLimit(1)
+                                .minimumScaleFactor(0.75)
 
                             if !viewModel.isAuthenticated {
                                 Text("Sign In")
                                     .font(.system(size: 10, weight: .bold))
                                     .lineLimit(1)
+                                    .minimumScaleFactor(0.8)
                                     .fixedSize(horizontal: true, vertical: false)
                                     .foregroundStyle(PartnerHubTheme.roseCoral)
-                                    .padding(.horizontal, 6)
+                                    .padding(.horizontal, compact ? 5 : 6)
                                     .padding(.vertical, 2)
                                     .background(PartnerHubTheme.roseCoral.opacity(0.12))
                                     .clipShape(Capsule())
@@ -276,46 +294,68 @@ struct CreatorStoryHeaderBar: View {
                                 ? "\(viewModel.walletSummary.loyaltyVault.currentTier.rawValue) Partner"
                                 : "Guest Preview • Free to join"
                         )
-                            .font(.system(size: 11, weight: .medium))
+                            .font(.system(size: compact ? 10.5 : 11, weight: .medium))
                             .foregroundStyle(PartnerHubTheme.textSecondary)
                             .lineLimit(1)
+                            .minimumScaleFactor(0.75)
                     }
                 }
             }
             .buttonStyle(.plain)
 
-            Spacer(minLength: 6)
+            Spacer(minLength: compact ? 4 : 6)
 
-            HStack(spacing: 5) {
+            HStack(spacing: compact ? 4 : 5) {
                 let isWalletSelected = (viewModel.selectedTab == .wallet || viewModel.selectedTab == .loyaltyVault)
                 Button {
                     PartnerHaptics.lightImpact()
                     viewModel.selectedTab = .wallet
                 } label: {
-                    HStack(spacing: 3) {
-                        Image(systemName: "wallet.pass.fill")
-                            .font(.system(size: 10, weight: .bold))
-                        Text("Wallet")
-                            .font(.system(size: 11, weight: .bold))
-                            .lineLimit(1)
-                    }
-                    .fixedSize(horizontal: true, vertical: false)
-                    .foregroundStyle(isWalletSelected ? .white : PartnerHubTheme.textPrimary)
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 7)
-                    .background(
-                        isWalletSelected
-                            ? AnyShapeStyle(PartnerHubTheme.createPillGradient)
-                            : AnyShapeStyle(PartnerHubTheme.cardSurface)
-                    )
-                    .clipShape(Capsule())
-                    .overlay(
-                        Capsule()
-                            .strokeBorder(
-                                isWalletSelected ? Color.clear : PartnerHubTheme.cardBorder,
-                                lineWidth: 0.9
+                    Group {
+                        if compact {
+                            Image(systemName: "wallet.pass.fill")
+                                .font(.system(size: 11, weight: .bold))
+                                .frame(width: 28, height: 28)
+                                .background(
+                                    isWalletSelected
+                                        ? AnyShapeStyle(PartnerHubTheme.createPillGradient)
+                                        : AnyShapeStyle(PartnerHubTheme.cardSurface)
+                                )
+                                .clipShape(Circle())
+                                .overlay(
+                                    Circle()
+                                        .strokeBorder(
+                                            isWalletSelected ? Color.clear : PartnerHubTheme.cardBorder,
+                                            lineWidth: 0.9
+                                        )
+                                )
+                        } else {
+                            HStack(spacing: 3) {
+                                Image(systemName: "wallet.pass.fill")
+                                    .font(.system(size: 10, weight: .bold))
+                                Text("Wallet")
+                                    .font(.system(size: 11, weight: .bold))
+                                    .lineLimit(1)
+                            }
+                            .fixedSize(horizontal: true, vertical: false)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 7)
+                            .background(
+                                isWalletSelected
+                                    ? AnyShapeStyle(PartnerHubTheme.createPillGradient)
+                                    : AnyShapeStyle(PartnerHubTheme.cardSurface)
                             )
-                    )
+                            .clipShape(Capsule())
+                            .overlay(
+                                Capsule()
+                                    .strokeBorder(
+                                        isWalletSelected ? Color.clear : PartnerHubTheme.cardBorder,
+                                        lineWidth: 0.9
+                                    )
+                            )
+                        }
+                    }
+                    .foregroundStyle(isWalletSelected ? .white : PartnerHubTheme.textPrimary)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Open Partner Wallet & Tiers")
@@ -327,9 +367,10 @@ struct CreatorStoryHeaderBar: View {
                     Text(viewModel.activeCloudPlanEnum.compactPillLabel)
                         .font(.system(size: 11, weight: .heavy))
                         .lineLimit(1)
+                        .minimumScaleFactor(0.85)
                         .fixedSize(horizontal: true, vertical: false)
                         .foregroundStyle(isStarterPlan ? PartnerHubTheme.textPrimary : PartnerHubTheme.obsidianDeep)
-                        .padding(.horizontal, 8)
+                        .padding(.horizontal, compact ? 7 : 8)
                         .padding(.vertical, 7)
                         .background(
                             isStarterPlan
@@ -373,7 +414,7 @@ struct CreatorStoryHeaderBar: View {
                     }
                     .fixedSize(horizontal: true, vertical: false)
                     .foregroundStyle(PartnerHubTheme.emerald)
-                    .padding(.horizontal, 8)
+                    .padding(.horizontal, compact ? 7 : 8)
                     .padding(.vertical, 7)
                     .background(PartnerHubTheme.emerald.opacity(0.14))
                     .clipShape(Capsule())
@@ -383,14 +424,6 @@ struct CreatorStoryHeaderBar: View {
             }
             .fixedSize(horizontal: true, vertical: false)
             .layoutPriority(1)
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 9)
-        .background(PartnerHubTheme.canvas)
-        .overlay(alignment: .bottom) {
-            Rectangle()
-                .fill(PartnerHubTheme.cardBorder)
-                .frame(height: 0.8)
         }
     }
 }

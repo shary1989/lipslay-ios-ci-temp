@@ -864,9 +864,13 @@ struct StaffReelsStudioView: View {
             Label(title, systemImage: icon)
                 .font(.caption2.weight(.semibold))
                 .foregroundStyle(color)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
             Text(value)
                 .font(.headline.weight(.heavy))
                 .foregroundStyle(StaffTheme.ink)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(12)

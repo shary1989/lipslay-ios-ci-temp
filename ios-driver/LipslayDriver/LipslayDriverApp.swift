@@ -49,6 +49,7 @@ struct DriverAppGateView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var showSplash = true
     @State private var awaitingBiometric = false
+    @State private var biometricErrorMessage: String? = nil
 
     var body: some View {
         ZStack(alignment: .top) {
@@ -63,17 +64,28 @@ struct DriverAppGateView: View {
                 } else if !session.isLoggedIn {
                     DriverLoginView()
                 } else if awaitingBiometric {
-                    DriverBiometricLockView {
-                        DriverBiometricAuth.authenticate { ok in
-                            if ok {
-                                awaitingBiometric = false
-                                session.unlockedThisLaunch = true
+                    DriverBiometricLockView(
+                        errorMessage: biometricErrorMessage,
+                        onRetry: {
+                            biometricErrorMessage = nil
+                            DriverBiometricAuth.authenticate { ok in
+                                if ok {
+                                    awaitingBiometric = false
+                                    biometricErrorMessage = nil
+                                    session.unlockedThisLaunch = true
+                                } else if !DriverBiometricAuth.canEvaluateDeviceAuthentication() {
+                                    biometricErrorMessage = "Device passcode or Face ID / Touch ID is not set up on this device. Enable a passcode in Settings or sign in again."
+                                } else {
+                                    biometricErrorMessage = "Authentication failed. Please try again or sign in with a different account."
+                                }
                             }
+                        },
+                        onSwitchAccount: {
+                            awaitingBiometric = false
+                            biometricErrorMessage = nil
+                            session.clear()
                         }
-                    } onSwitchAccount: {
-                        awaitingBiometric = false
-                        session.clear()
-                    }
+                    )
                 } else {
                     DriverRootTabView()
                         .sheet(isPresented: $locationTracker.showDisclosureSheet) {
@@ -208,10 +220,14 @@ struct DriverAppGateView: View {
         }
         if !session.unlockedThisLaunch {
             awaitingBiometric = true
+            biometricErrorMessage = nil
             DriverBiometricAuth.authenticate { ok in
                 if ok {
                     awaitingBiometric = false
+                    biometricErrorMessage = nil
                     session.unlockedThisLaunch = true
+                } else if !DriverBiometricAuth.canEvaluateDeviceAuthentication() {
+                    biometricErrorMessage = "Device passcode or Face ID / Touch ID is not set up on this device. Enable a passcode in Settings or sign in again."
                 }
             }
         }
@@ -288,6 +304,7 @@ struct DriverSplashView: View {
 }
 
 struct DriverBiometricLockView: View {
+    var errorMessage: String? = nil
     let onRetry: () -> Void
     let onSwitchAccount: () -> Void
 
@@ -304,6 +321,13 @@ struct DriverBiometricLockView: View {
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
                 .padding(.horizontal, 32)
+            if let errorMessage, !errorMessage.isEmpty {
+                Text(errorMessage)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(DriverPalette.danger)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 28)
+            }
             DriverPrimaryButton(title: "Unlock with Face ID / Passcode", icon: "lock.open.fill", useNavy: true) {
                 onRetry()
             }

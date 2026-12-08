@@ -21,6 +21,8 @@ struct PartnerSafeAdMobBannerView: View {
     @State private var resolvedAdUnitId: String = PartnerSafeAdMobBannerView.canonicalBannerAdUnitId
     @State private var isAdLoaded: Bool = false
     @State private var didFailToLoad: Bool = false
+    @State private var availableWidth: CGFloat = 0
+    @State private var adaptiveBannerHeight: CGFloat = 50
 
     init(placement: String = "partner_discover_inline") {
         self.placement = placement
@@ -38,6 +40,7 @@ struct PartnerSafeAdMobBannerView: View {
         Group {
             #if canImport(GoogleMobileAds)
             if !isPaidCreatorCloudPlan && isPlacementEligible && !didFailToLoad {
+                let bannerWidth = availableWidth > 0 ? availableWidth : 320
                 VStack(spacing: 4) {
                     if isAdLoaded {
                         HStack {
@@ -53,14 +56,16 @@ struct PartnerSafeAdMobBannerView: View {
 
                     PartnerGADBannerRepresentable(
                         adUnitID: resolvedAdUnitId,
+                        adWidth: bannerWidth,
+                        adaptiveHeight: $adaptiveBannerHeight,
                         isAdLoaded: $isAdLoaded,
                         didFailToLoad: $didFailToLoad
                     )
-                    .frame(width: 320, height: 50)
+                    .frame(width: bannerWidth, height: adaptiveBannerHeight)
                     .frame(maxWidth: .infinity)
                     .padding(.bottom, isAdLoaded ? 6 : 0)
                 }
-                .frame(height: isAdLoaded ? 74 : 1)
+                .frame(height: isAdLoaded ? (adaptiveBannerHeight + 24) : 1)
                 .opacity(isAdLoaded ? 1.0 : 0.01)
                 .clipped()
                 .background(
@@ -79,6 +84,24 @@ struct PartnerSafeAdMobBannerView: View {
             }
             #endif
         }
+        .frame(maxWidth: .infinity)
+        .background(
+            GeometryReader { proxy in
+                Color.clear
+                    .onAppear {
+                        let w = floor(proxy.size.width)
+                        if w > 0 && abs(w - availableWidth) > 1 {
+                            availableWidth = w
+                        }
+                    }
+                    .onChange(of: proxy.size.width) { _, newWidth in
+                        let w = floor(newWidth)
+                        if w > 0 && abs(w - availableWidth) > 1 {
+                            availableWidth = w
+                        }
+                    }
+            }
+        )
         .task(id: decisionRefreshKey) {
             await evaluatePlacementDecision()
         }
@@ -179,6 +202,8 @@ struct PartnerSafeAdMobBannerView: View {
 #if canImport(GoogleMobileAds)
 private struct PartnerGADBannerRepresentable: UIViewRepresentable {
     let adUnitID: String
+    let adWidth: CGFloat
+    @Binding var adaptiveHeight: CGFloat
     @Binding var isAdLoaded: Bool
     @Binding var didFailToLoad: Bool
 
@@ -186,6 +211,7 @@ private struct PartnerGADBannerRepresentable: UIViewRepresentable {
         @Binding var isAdLoaded: Bool
         @Binding var didFailToLoad: Bool
         var loadedUnitID: String?
+        var loadedWidth: CGFloat?
 
         init(isAdLoaded: Binding<Bool>, didFailToLoad: Binding<Bool>) {
             _isAdLoaded = isAdLoaded
@@ -212,12 +238,21 @@ private struct PartnerGADBannerRepresentable: UIViewRepresentable {
     }
 
     func makeUIView(context: Context) -> GADBannerView {
-        let banner = GADBannerView(adSize: GADAdSizeBanner)
+        let clampedWidth = max(320, adWidth)
+        let adaptiveSize = GADCurrentOrientationAnchoredAdaptiveBannerAdSizeWithWidth(clampedWidth)
+        let banner = GADBannerView(adSize: adaptiveSize)
         banner.adUnitID = adUnitID
         banner.delegate = context.coordinator
         banner.backgroundColor = .clear
         banner.rootViewController = Self.resolveRootViewController()
         context.coordinator.loadedUnitID = adUnitID
+        context.coordinator.loadedWidth = clampedWidth
+        let resolvedHeight = max(50, adaptiveSize.size.height)
+        DispatchQueue.main.async {
+            if abs(self.adaptiveHeight - resolvedHeight) > 0.5 {
+                self.adaptiveHeight = resolvedHeight
+            }
+        }
         banner.load(GADRequest())
         return banner
     }
@@ -226,9 +261,20 @@ private struct PartnerGADBannerRepresentable: UIViewRepresentable {
         if uiView.rootViewController == nil {
             uiView.rootViewController = Self.resolveRootViewController()
         }
-        if context.coordinator.loadedUnitID != adUnitID {
+        let clampedWidth = max(320, adWidth)
+        let widthChanged = abs((context.coordinator.loadedWidth ?? 0) - clampedWidth) > 1
+        if context.coordinator.loadedUnitID != adUnitID || widthChanged {
+            let adaptiveSize = GADCurrentOrientationAnchoredAdaptiveBannerAdSizeWithWidth(clampedWidth)
+            uiView.adSize = adaptiveSize
             context.coordinator.loadedUnitID = adUnitID
+            context.coordinator.loadedWidth = clampedWidth
             uiView.adUnitID = adUnitID
+            let resolvedHeight = max(50, adaptiveSize.size.height)
+            DispatchQueue.main.async {
+                if abs(self.adaptiveHeight - resolvedHeight) > 0.5 {
+                    self.adaptiveHeight = resolvedHeight
+                }
+            }
             uiView.load(GADRequest())
         }
     }

@@ -2124,38 +2124,54 @@ struct StaffPowerPassAndAffiliateView: View {
             ProgressView(value: ratio)
                 .tint(StaffTheme.emerald)
 
-            HStack(spacing: 8) {
-                HStack(spacing: 5) {
-                    Image(systemName: invitesCount >= 5 ? "checkmark.circle.fill" : "circle.dashed")
-                        .foregroundStyle(invitesCount >= 5 ? StaffTheme.emerald : StaffTheme.gold)
-                    Text("5 Friends = AED 50")
-                        .font(.system(size: 11, weight: .bold))
-                        .foregroundStyle(StaffTheme.ink)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    milestoneFirstCapsule
+                    Spacer(minLength: 4)
+                    milestoneSecondCapsule
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background(StaffTheme.surfaceElevated)
-                .clipShape(Capsule())
-
-                Spacer()
-
-                HStack(spacing: 5) {
-                    Image(systemName: invitesCount >= 10 ? "checkmark.circle.fill" : "bolt.shield.fill")
-                        .foregroundStyle(invitesCount >= 10 ? StaffTheme.emerald : StaffTheme.rose)
-                    Text("10 Friends = Free Power Pass")
-                        .font(.system(size: 11, weight: .bold))
-                        .foregroundStyle(StaffTheme.ink)
+                VStack(alignment: .leading, spacing: 6) {
+                    milestoneFirstCapsule
+                    milestoneSecondCapsule
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background(StaffTheme.surfaceElevated)
-                .clipShape(Capsule())
             }
         }
         .padding(14)
         .background(StaffTheme.surface)
         .clipShape(RoundedRectangle(cornerRadius: 18))
         .overlay(RoundedRectangle(cornerRadius: 18).stroke(StaffTheme.border, lineWidth: 1))
+    }
+
+    private var milestoneFirstCapsule: some View {
+        HStack(spacing: 5) {
+            Image(systemName: invitesCount >= 5 ? "checkmark.circle.fill" : "circle.dashed")
+                .foregroundStyle(invitesCount >= 5 ? StaffTheme.emerald : StaffTheme.gold)
+            Text("5 Friends = AED 50")
+                .font(.system(size: 11, weight: .bold))
+                .foregroundStyle(StaffTheme.ink)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(StaffTheme.surfaceElevated)
+        .clipShape(Capsule())
+    }
+
+    private var milestoneSecondCapsule: some View {
+        HStack(spacing: 5) {
+            Image(systemName: invitesCount >= 10 ? "checkmark.circle.fill" : "bolt.shield.fill")
+                .foregroundStyle(invitesCount >= 10 ? StaffTheme.emerald : StaffTheme.rose)
+            Text("10 Friends = Free Power Pass")
+                .font(.system(size: 11, weight: .bold))
+                .foregroundStyle(StaffTheme.ink)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(StaffTheme.surfaceElevated)
+        .clipShape(Capsule())
     }
 
     private var powerPassTabContent: some View {

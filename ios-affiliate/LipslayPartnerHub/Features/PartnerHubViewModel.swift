@@ -384,6 +384,7 @@ final class PartnerHubViewModel: ObservableObject {
     @Published var messengerSearchQuery: String = ""
     @Published var messengerPath: [MessengerConversation] = []
     @Published var messagesByConversation: [String: [MessengerMessage]] = [:]
+    @Published private(set) var typingConversationIds: Set<String> = []
 
     // Phase 4 Core-Chat Parity State
     @Published var messengerStatusUsers: [PartnerMessengerStatusUser] = []
@@ -556,10 +557,16 @@ final class PartnerHubViewModel: ObservableObject {
     nonisolated(unsafe) private var contactStoreDebounceTask: Task<Void, Never>?
     nonisolated(unsafe) private var soketiObserver: NSObjectProtocol?
     nonisolated(unsafe) private var scheduledDispatcherTask: Task<Void, Never>?
+    nonisolated(unsafe) private var messengerCacheWriteTask: Task<Void, Never>?
+    nonisolated(unsafe) private var typingExpiryTasks: [String: Task<Void, Never>] = [:]
 
     deinit {
         contactStoreDebounceTask?.cancel()
         scheduledDispatcherTask?.cancel()
+        messengerCacheWriteTask?.cancel()
+        for task in typingExpiryTasks.values {
+            task.cancel()
+        }
         if let observer = contactStoreObserver {
             NotificationCenter.default.removeObserver(observer)
         }
@@ -664,6 +671,11 @@ final class PartnerHubViewModel: ObservableObject {
         startContactStoreChangeObserverIfAuthorized()
         self.vaultedConversationIds = Set(defaults.stringArray(forKey: CacheKey.vaultedConversationIds) ?? [])
         self.scheduledMessages = Self.readScheduledMessages(from: defaults)
+        if self.isAuthenticated,
+           let cachedMessenger = Self.readMessengerDiskCache(expectedUserId: self.currentUser?.id) {
+            self.conversations = cachedMessenger.conversations
+            self.messagesByConversation = cachedMessenger.messagesByConversation
+        }
         startScheduledMessagesAutoDispatcher()
         startSoketiEventObserver()
     }
@@ -1160,6 +1172,14 @@ final class PartnerHubViewModel: ObservableObject {
         PartnerSoketiRealtimeClient.shared.disconnect()
         scheduledDispatcherTask?.cancel()
         scheduledDispatcherTask = nil
+        messengerCacheWriteTask?.cancel()
+        messengerCacheWriteTask = nil
+        Self.clearMessengerDiskCache()
+        for task in typingExpiryTasks.values {
+            task.cancel()
+        }
+        typingExpiryTasks.removeAll()
+        typingConversationIds.removeAll()
         keychain.clearAll()
         for key in CacheKey.allUserScopedKeys {
             defaults.removeObject(forKey: key)
@@ -1692,7 +1712,13 @@ final class PartnerHubViewModel: ObservableObject {
         do {
             let fetched = try await api.fetchConversations(currentUserId: currentUser?.id)
             self.conversations = fetched
+            persistMessengerDiskCache()
         } catch {
+            if self.conversations.isEmpty,
+               let cached = Self.readMessengerDiskCache(expectedUserId: currentUser?.id),
+               !cached.conversations.isEmpty {
+                self.conversations = cached.conversations
+            }
             handlePotentialUnauthorized(error)
         }
     }
@@ -1816,6 +1842,7 @@ final class PartnerHubViewModel: ObservableObject {
         if !result.initialMessages.isEmpty && (messagesByConversation[conv.id]?.isEmpty ?? true) {
             messagesByConversation[conv.id] = result.initialMessages
         }
+        persistMessengerDiskCache()
         selectedTab = .chats
         messengerPath = [conv]
     }
@@ -1869,6 +1896,10 @@ final class PartnerHubViewModel: ObservableObject {
                     merged.append(msg)
                 }
                 messagesByConversation[conversation.id] = merged
+                persistMessengerDiskCache()
+                if fetched.contains(where: { !$0.isMine }) {
+                    clearTypingState(for: conversation)
+                }
                 if let newest = fetched.last {
                     updateConversationPreview(conversationId: conversation.id, preview: newest.body)
                     if !newest.isMine {
@@ -1882,6 +1913,10 @@ final class PartnerHubViewModel: ObservableObject {
                 let combined = fetched + pendingLocals
                 if messagesByConversation[conversation.id] != combined {
                     messagesByConversation[conversation.id] = combined
+                    persistMessengerDiskCache()
+                }
+                if fetched.contains(where: { !$0.isMine }) {
+                    clearTypingState(for: conversation)
                 }
                 if let newest = fetched.last {
                     updateConversationPreview(conversationId: conversation.id, preview: newest.body)
@@ -1891,6 +1926,11 @@ final class PartnerHubViewModel: ObservableObject {
                 }
             }
         } catch {
+            if (messagesByConversation[conversation.id] ?? []).isEmpty,
+               let cachedMsgs = Self.readMessengerDiskCache(expectedUserId: currentUser?.id)?.messagesByConversation[conversation.id],
+               !cachedMsgs.isEmpty {
+                messagesByConversation[conversation.id] = cachedMsgs
+            }
             handlePotentialUnauthorized(error)
         }
     }
@@ -2071,6 +2111,7 @@ final class PartnerHubViewModel: ObservableObject {
             list.append(serverMessage)
         }
         messagesByConversation[conversationId] = list
+        persistMessengerDiskCache()
     }
 
     private func markOptimisticMessageFailed(in conversationId: String, localId: String) {
@@ -2081,6 +2122,7 @@ final class PartnerHubViewModel: ObservableObject {
         list[idx].deliveryState = .failed
         list[idx].createdAt = "Failed"
         messagesByConversation[conversationId] = list
+        persistMessengerDiskCache()
     }
 
     private func updateConversationPreview(conversationId: String, preview: String) {
@@ -2708,6 +2750,90 @@ final class PartnerHubViewModel: ObservableObject {
         }
     }
 
+    func isPeerTyping(in conversation: MessengerConversation) -> Bool {
+        if typingConversationIds.contains(conversation.id) {
+            return true
+        }
+        if !conversation.uuid.isEmpty && typingConversationIds.contains(conversation.uuid) {
+            return true
+        }
+        if let numId = conversation.numericId, typingConversationIds.contains(String(numId)) {
+            return true
+        }
+        return false
+    }
+
+    private func updateTypingState(conversationKey: String, isTyping: Bool) {
+        let cleanKey = conversationKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanKey.isEmpty else { return }
+
+        let keys = matchingConversationTypingKeys(for: cleanKey)
+        for key in keys {
+            typingExpiryTasks[key]?.cancel()
+            typingExpiryTasks.removeValue(forKey: key)
+        }
+
+        if isTyping {
+            for key in keys {
+                typingConversationIds.insert(key)
+            }
+            typingExpiryTasks[cleanKey] = Task { [weak self] in
+                try? await Task.sleep(nanoseconds: 5_000_000_000)
+                guard !Task.isCancelled else { return }
+                self?.clearTypingState(forKey: cleanKey)
+            }
+        } else {
+            for key in keys {
+                typingConversationIds.remove(key)
+            }
+        }
+    }
+
+    private func clearTypingState(for conversation: MessengerConversation) {
+        typingExpiryTasks[conversation.id]?.cancel()
+        typingExpiryTasks.removeValue(forKey: conversation.id)
+        typingConversationIds.remove(conversation.id)
+        if !conversation.uuid.isEmpty {
+            typingExpiryTasks[conversation.uuid]?.cancel()
+            typingExpiryTasks.removeValue(forKey: conversation.uuid)
+            typingConversationIds.remove(conversation.uuid)
+        }
+        if let numId = conversation.numericId {
+            let numKey = String(numId)
+            typingExpiryTasks[numKey]?.cancel()
+            typingExpiryTasks.removeValue(forKey: numKey)
+            typingConversationIds.remove(numKey)
+        }
+    }
+
+    private func clearTypingState(forKey rawKey: String) {
+        let cleanKey = rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanKey.isEmpty else { return }
+        for key in matchingConversationTypingKeys(for: cleanKey) {
+            typingExpiryTasks[key]?.cancel()
+            typingExpiryTasks.removeValue(forKey: key)
+            typingConversationIds.remove(key)
+        }
+    }
+
+    private func matchingConversationTypingKeys(for rawKey: String) -> Set<String> {
+        var keys: Set<String> = [rawKey]
+        if let match = conversations.first(where: {
+            $0.id.caseInsensitiveCompare(rawKey) == .orderedSame
+                || $0.uuid.caseInsensitiveCompare(rawKey) == .orderedSame
+                || ($0.numericId.map(String.init) == rawKey)
+        }) {
+            keys.insert(match.id)
+            if !match.uuid.isEmpty {
+                keys.insert(match.uuid)
+            }
+            if let numId = match.numericId {
+                keys.insert(String(numId))
+            }
+        }
+        return keys
+    }
+
     private func startSoketiEventObserver() {
         soketiObserver = NotificationCenter.default.addObserver(
             forName: .partnerSoketiEventReceived,
@@ -2716,14 +2842,35 @@ final class PartnerHubViewModel: ObservableObject {
         ) { [weak self] note in
             let info = note.userInfo
             let eventName = ((info?["event"] as? String) ?? "").lowercased()
+            let channel = (info?["channel"] as? String) ?? ""
             let convId = info?["conversation_id"] as? String
+            let payload = info?["data"] as? [String: Any]
+            let senderId = Self.extractInt(from: payload?["sender_id"] ?? payload?["user_id"] ?? payload?["sender_user_id"])
+            let rawIsTyping = Self.extractBool(from: payload?["is_typing"])
+            let rawIsRecording = Self.extractBool(from: payload?["is_recording"])
+
             Task { @MainActor [weak self] in
                 guard let self, self.isAuthenticated else { return }
                 if eventName.contains("status") || eventName.contains("story") {
                     await self.loadMessengerStatusFeed()
                     return
                 }
+                if eventName.contains("typing") {
+                    if let senderId, let myId = self.currentUser?.id, senderId == myId {
+                        return
+                    }
+                    let isTyping = (rawIsTyping ?? true) || (rawIsRecording ?? false)
+                    let targetKey = Self.extractConversationKey(convId: convId, channel: channel)
+                    if !targetKey.isEmpty {
+                        self.updateTypingState(conversationKey: targetKey, isTyping: isTyping)
+                    }
+                    return
+                }
                 if eventName.contains("message") || eventName.contains("chat") || eventName.contains("poll") || eventName.contains("react") || convId != nil {
+                    let targetKey = Self.extractConversationKey(convId: convId, channel: channel)
+                    if !targetKey.isEmpty {
+                        self.clearTypingState(forKey: targetKey)
+                    }
                     if let activeConv = self.messengerPath.last {
                         await self.loadMessages(for: activeConv, deltaOnly: false)
                     }
@@ -2731,6 +2878,44 @@ final class PartnerHubViewModel: ObservableObject {
                 }
             }
         }
+    }
+
+    nonisolated private static func extractInt(from raw: Any?) -> Int? {
+        if let i = raw as? Int { return i }
+        if let n = raw as? NSNumber { return n.intValue }
+        if let s = raw as? String, let parsed = Int(s.trimmingCharacters(in: .whitespacesAndNewlines)) {
+            return parsed
+        }
+        return nil
+    }
+
+    nonisolated private static func extractBool(from raw: Any?) -> Bool? {
+        if let b = raw as? Bool { return b }
+        if let n = raw as? NSNumber { return n.boolValue }
+        if let s = raw as? String {
+            switch s.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+            case "1", "true", "yes": return true
+            case "0", "false", "no": return false
+            default: return nil
+            }
+        }
+        return nil
+    }
+
+    nonisolated private static func extractConversationKey(convId: String?, channel: String) -> String {
+        if let cleanConv = convId?.trimmingCharacters(in: .whitespacesAndNewlines), !cleanConv.isEmpty {
+            return cleanConv
+        }
+        let prefixes = [
+            "private-chat.conversation.",
+            "chat.conversation.",
+            "private-messenger.conversation.",
+            "messenger.conversation."
+        ]
+        for prefix in prefixes where channel.hasPrefix(prefix) {
+            return String(channel.dropFirst(prefix.count))
+        }
+        return ""
     }
 
     private func saveScheduledMessagesToDefaults() {
@@ -5331,6 +5516,70 @@ final class PartnerHubViewModel: ObservableObject {
     }
 
     // MARK: - Persistence Helpers
+
+    private struct MessengerDiskCachePayload: Codable, Sendable {
+        var userId: Int?
+        var conversations: [MessengerConversation]
+        var messagesByConversation: [String: [MessengerMessage]]
+        var updatedAt: Date
+    }
+
+    nonisolated private static let messengerDiskCacheFileName = "lipslay_partner_messenger_cache_v1.json"
+
+    nonisolated private static var messengerDiskCacheURL: URL? {
+        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)
+            .first?
+            .appendingPathComponent(messengerDiskCacheFileName)
+    }
+
+    private func persistMessengerDiskCache() {
+        guard isAuthenticated else { return }
+        let userIdSnapshot = currentUser?.id
+        let conversationsSnapshot = conversations
+        var trimmedMessages: [String: [MessengerMessage]] = [:]
+        trimmedMessages.reserveCapacity(messagesByConversation.count)
+        for (convId, msgs) in messagesByConversation {
+            trimmedMessages[convId] = msgs.count > 50 ? Array(msgs.suffix(50)) : msgs
+        }
+        let payload = MessengerDiskCachePayload(
+            userId: userIdSnapshot,
+            conversations: conversationsSnapshot,
+            messagesByConversation: trimmedMessages,
+            updatedAt: Date()
+        )
+        messengerCacheWriteTask?.cancel()
+        messengerCacheWriteTask = Task.detached(priority: .utility) {
+            guard !Task.isCancelled else { return }
+            Self.writeMessengerDiskCache(payload)
+        }
+    }
+
+    nonisolated private static func writeMessengerDiskCache(_ payload: MessengerDiskCachePayload) {
+        guard let url = messengerDiskCacheURL,
+              let encoded = try? JSONEncoder().encode(payload) else {
+            return
+        }
+        try? encoded.write(to: url, options: .atomic)
+    }
+
+    nonisolated private static func readMessengerDiskCache(expectedUserId: Int?) -> MessengerDiskCachePayload? {
+        guard let url = messengerDiskCacheURL,
+              let data = try? Data(contentsOf: url),
+              let decoded = try? JSONDecoder().decode(MessengerDiskCachePayload.self, from: data) else {
+            return nil
+        }
+        if let expectedUserId, expectedUserId > 0,
+           let cachedUserId = decoded.userId, cachedUserId > 0,
+           cachedUserId != expectedUserId {
+            return nil
+        }
+        return decoded
+    }
+
+    nonisolated private static func clearMessengerDiskCache() {
+        guard let url = messengerDiskCacheURL else { return }
+        try? FileManager.default.removeItem(at: url)
+    }
 
     private static func saveCachedSubscriptionStatus(_ status: SubscriptionStatusResponse, to defaults: UserDefaults) {
         guard let encoded = try? JSONEncoder().encode(status) else { return }

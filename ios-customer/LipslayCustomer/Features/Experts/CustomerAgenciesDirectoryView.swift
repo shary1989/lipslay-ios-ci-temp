@@ -4,6 +4,7 @@ import SwiftUI
 /// Strictly LOCK-19 compliant: empty-state safe with zero dummy data.
 struct CustomerAgenciesDirectoryView: View {
     @ObservedObject private var session = SessionStore.shared
+    @ObservedObject private var geo = GeoCityStore.shared
     @State private var agencies: [LipslayJSON] = []
     @State private var searchQuery = ""
     @State private var selectedCity = SessionStore.shared.selectedCity
@@ -51,7 +52,7 @@ struct CustomerAgenciesDirectoryView: View {
 
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
-                        ForEach(AppConfig.uaeCities, id: \.slug) { city in
+                        ForEach(geo.pickerCitiesWithAll) { city in
                             let active = selectedCity == city.slug
                             Button {
                                 selectedCity = city.slug
@@ -117,7 +118,10 @@ struct CustomerAgenciesDirectoryView: View {
         .navigationTitle("Verified Salons & Agencies")
         .navigationBarTitleDisplayMode(.inline)
         .refreshable { await loadAgencies() }
-        .task { await loadAgencies() }
+        .task {
+            await geo.loadIfNeeded()
+            await loadAgencies()
+        }
     }
 
     private func agencyCard(_ ag: LipslayJSON) -> some View {

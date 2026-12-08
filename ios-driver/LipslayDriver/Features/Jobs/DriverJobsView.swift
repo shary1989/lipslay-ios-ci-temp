@@ -419,7 +419,12 @@ struct DriverJobsView: View {
                                 .background(DriverPalette.coralGradient)
                                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
 
-                                ForEach(Array(bookingStore.broadcastJobs.enumerated()), id: \.offset) { _, job in
+                                ForEach(driverStableRows(bookingStore.broadcastJobs) { job in
+                                    let jid = job.int("id", fallback: job.int("order_id"))
+                                    let kind = job.string("dispatch_type", fallback: job.string("_job_kind", fallback: "service"))
+                                    return jid > 0 ? "\(kind)_\(jid)" : job.string("order_code")
+                                }) { row in
+                                    let job = row.element
                                     DriverUrgentBroadcastJobCardView(
                                         job: job,
                                         onAcceptTrip: { jid, dispatchType in
@@ -1404,7 +1409,12 @@ struct DriverNotificationsSheetView: View {
                     }
                 } else {
                     List {
-                        ForEach(Array(rows.enumerated()), id: \.offset) { idx, n in
+                        ForEach(driverStableRows(rows) { n in
+                            let nid = n.int("id")
+                            return nid > 0 ? "\(nid)" : n.string("uuid", fallback: "\(n.string("title"))_\(n.string("created_at"))")
+                        }) { row in
+                            let idx = row.index
+                            let n = row.element
                             HStack(alignment: .top, spacing: 10) {
                                 VStack(alignment: .leading, spacing: 4) {
                                     Text(n.string("title", fallback: "Dispatch Alert"))
@@ -1492,7 +1502,9 @@ struct DriverNotificationsSheetView: View {
 
     private func deleteNotification(at index: Int, item: DriverJSON) {
         let nid = item.int("id")
-        if rows.indices.contains(index) {
+        if nid > 0 {
+            rows.removeAll { $0.int("id") == nid }
+        } else if rows.indices.contains(index) {
             rows.remove(at: index)
         }
         guard nid > 0 else { return }

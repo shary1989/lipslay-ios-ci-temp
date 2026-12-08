@@ -8,6 +8,7 @@ import SwiftUI
 struct ExpertsView: View {
     @ObservedObject private var session = SessionStore.shared
     @ObservedObject private var draft = BookingDraftStore.shared
+    @ObservedObject private var geo = GeoCityStore.shared
 
     @State private var experts: [LipslayJSON] = []
     @State private var search = ""
@@ -171,10 +172,10 @@ struct ExpertsView: View {
                         .clipShape(Capsule())
                         .padding(.horizontal, 20)
 
-                        // UAE 7 Emirates Filter Pills (including "All UAE")
+                        // Dynamic Geo Cities / Emirates Filter Pills
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 8) {
-                                ForEach(AppConfig.uaeCities, id: \.slug) { city in
+                                ForEach(geo.pickerCitiesWithAll) { city in
                                     let active = selectedCity == city.slug
                                     Button {
                                         selectedCity = city.slug
@@ -292,7 +293,10 @@ struct ExpertsView: View {
                     applyDeepLink(link)
                 }
             }
-            .task { await load() }
+            .task {
+                await geo.loadIfNeeded()
+                await load()
+            }
             .navigationBarHidden(true)
         }
     }
@@ -346,7 +350,7 @@ struct ExpertsView: View {
     }
 
     private func cityDisplayName(_ slug: String) -> String {
-        AppConfig.uaeCities.first(where: { $0.slug == slug })?.name ?? slug.capitalized
+        GeoCityStore.displayName(for: slug)
     }
 
     private func extractExperts(from obj: LipslayJSON) -> [LipslayJSON] {

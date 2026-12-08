@@ -429,7 +429,12 @@ private struct DriverSignInFormView: View {
         }
         errorMessage = nil
         DriverBiometricAuth.authenticate(reason: "Sign in to Lipslay Driver Partner") { ok in
-            guard ok else { return }
+            guard ok else {
+                if !DriverBiometricAuth.canEvaluateDeviceAuthentication() {
+                    errorMessage = "Device passcode or Face ID / Touch ID is not configured on this device. Please sign in with your password."
+                }
+                return
+            }
             identifier = saved.identifier
             performSignIn(userIdentifier: saved.identifier, userPass: saved.password, remember: true)
         }

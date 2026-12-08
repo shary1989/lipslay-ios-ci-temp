@@ -261,7 +261,7 @@ struct ActiveCallView: View {
 
             VStack(spacing: 18) {
                 // Top Bar: Minimize (`⌄`) + E2E Encryption Pill + Hardware Route Picker + Camera Flip
-                HStack(spacing: 8) {
+                HStack(spacing: 6) {
                     Button {
                         withAnimation(.easeInOut(duration: 0.2)) {
                             callCenter.isMinimized = true
@@ -269,18 +269,20 @@ struct ActiveCallView: View {
                     } label: {
                         HStack(spacing: 4) {
                             Image(systemName: "chevron.down")
-                                .font(.system(size: 15, weight: .bold))
+                                .font(.system(size: 14, weight: .bold))
                             Text("Minimize")
                                 .font(.system(size: 11, weight: .bold))
+                                .lineLimit(1)
                         }
                         .foregroundColor(.white)
-                        .padding(.horizontal, 12)
+                        .padding(.horizontal, 10)
                         .padding(.vertical, 8)
                         .background(Color.white.opacity(0.16))
                         .clipShape(Capsule())
                     }
+                    .fixedSize(horizontal: true, vertical: false)
 
-                    Spacer()
+                    Spacer(minLength: 4)
 
                     Button {
                         showE2EDialog = true
@@ -289,10 +291,21 @@ struct ActiveCallView: View {
                             Image(systemName: "lock.shield.fill")
                                 .font(.system(size: 11))
                                 .foregroundColor(Color(hex: 0x10B981))
-                            Text("End-to-End Encrypted • Tap to verify")
-                                .font(.system(size: 10.5, weight: .semibold))
-                                .foregroundColor(.white.opacity(0.9))
-                                .lineLimit(1)
+                            ViewThatFits(in: .horizontal) {
+                                Text("End-to-End Encrypted • Tap to verify")
+                                    .font(.system(size: 10.5, weight: .semibold))
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
+                                Text("E2E Encrypted • Verify")
+                                    .font(.system(size: 10.5, weight: .semibold))
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
+                                Text("E2E Encrypted")
+                                    .font(.system(size: 10.5, weight: .semibold))
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.75)
+                            }
+                            .foregroundColor(.white.opacity(0.9))
                         }
                         .padding(.horizontal, 10)
                         .padding(.vertical, 6)
@@ -300,12 +313,13 @@ struct ActiveCallView: View {
                         .clipShape(Capsule())
                     }
 
-                    Spacer()
+                    Spacer(minLength: 4)
 
                     SystemAudioRoutePickerButton()
                         .frame(width: 34, height: 34)
                         .background(Color.white.opacity(0.14))
                         .clipShape(Circle())
+                        .fixedSize()
 
                     if session.video || callCenter.cameraOn {
                         Button {
@@ -314,13 +328,14 @@ struct ActiveCallView: View {
                             Image(systemName: "camera.rotate.fill")
                                 .font(.system(size: 15, weight: .semibold))
                                 .foregroundColor(.white)
-                                .frame(width: 36, height: 36)
+                                .frame(width: 34, height: 34)
                                 .background(Color.white.opacity(0.16))
                                 .clipShape(Circle())
                         }
+                        .fixedSize()
                     }
                 }
-                .padding(.horizontal, 16)
+                .padding(.horizontal, 14)
                 .padding(.top, 12)
 
                 Spacer()
@@ -360,57 +375,7 @@ struct ActiveCallView: View {
                     .padding(.horizontal, 20)
                 }
 
-                HStack(spacing: 8) {
-                    if callCenter.isOnHold || callCenter.remoteOnHold {
-                        Text("⏸ ON HOLD")
-                            .font(.system(size: 11, weight: .heavy))
-                            .foregroundColor(.black)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .background(Color(hex: 0xF59E0B))
-                            .clipShape(Capsule())
-                    }
-                    if callCenter.remoteMuted {
-                        Text("🔇 Muted")
-                            .font(.system(size: 11, weight: .bold))
-                            .foregroundColor(.white)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .background(Color.white.opacity(0.2))
-                            .clipShape(Capsule())
-                    }
-                    if callCenter.isLowDataMode {
-                        Text("⚡ LOW DATA")
-                            .font(.system(size: 11, weight: .heavy))
-                            .foregroundColor(.white)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .background(Color(hex: 0x0284C7))
-                            .clipShape(Capsule())
-                    }
-                    if let terminal = callCenter.terminalStatusBanner, !terminal.isEmpty {
-                        Text(terminal)
-                            .font(.system(size: 15, weight: .bold))
-                            .foregroundColor(Color(hex: 0xFCA5A5))
-                    } else if callCenter.connectionState == "reconnecting" {
-                        Text("Reconnecting…")
-                            .font(.bodyMedium)
-                            .foregroundColor(Color(hex: 0xFBBF24))
-                    } else if callCenter.isRemoteConnected || callCenter.connectionState == "connected" {
-                        Text("Connected • \(callCenter.formattedDuration)")
-                            .font(.system(size: 14.5, weight: .bold))
-                            .foregroundColor(Color(hex: 0x34D399))
-                            .monospacedDigit()
-                    } else if session.isCaller {
-                        Text(callCenter.isCalleeRinging ? "Ringing…" : "Calling…")
-                            .font(.bodyMedium)
-                            .foregroundColor(.white.opacity(0.88))
-                    } else {
-                        Text("Connecting…")
-                            .font(.bodyMedium)
-                            .foregroundColor(.white.opacity(0.88))
-                    }
-                }
+                statusChipsAndConnectionRow
 
                 // 25s Unanswered / Quick Voice Message Fallback Card
                 if showVoiceMsgRecorder || (session.isCaller && !callCenter.isRemoteConnected && callCenter.elapsedSeconds >= 25) {
@@ -441,7 +406,7 @@ struct ActiveCallView: View {
                 Spacer()
 
                 // Secondary Telecom Controls Row: Hold, Low Data, Voice Msg, Video Toggle
-                HStack(spacing: 14) {
+                HStack(spacing: 8) {
                     miniControlPill(
                         icon: callCenter.isOnHold ? "play.fill" : "pause.fill",
                         label: callCenter.isOnHold ? "Resume" : "Hold",
@@ -478,11 +443,12 @@ struct ActiveCallView: View {
                             CustomerScreenBroadcastPickerRepresentable {
                                 callCenter.toggleScreenShare()
                             }
-                            .frame(width: 82, height: 30)
+                            .frame(width: 74, height: 30)
                             .opacity(0.02)
                         }
                     }
                 }
+                .padding(.horizontal, 12)
 
                 // Primary Call Controls Row
                 HStack(spacing: 26) {
@@ -563,18 +529,116 @@ struct ActiveCallView: View {
         } message: {
             Text("Security Verification Code:\n\(securityCode)\n\nIf this 60-digit SHA-256 verification grid matches on \(session.callerName)'s screen, your voice and video call is 100% end-to-end encrypted.")
         }
+        .sensoryFeedback(.impact(weight: .light), trigger: callCenter.isMuted)
+    }
+
+    private var hasAnyStatusChip: Bool {
+        callCenter.isOnHold || callCenter.remoteOnHold || callCenter.remoteMuted || callCenter.isLowDataMode
+    }
+
+    private var statusChipsAndConnectionRow: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 6) {
+                statusBadgeChips(fixedHorizontal: true)
+                connectionStatusLabel
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+            VStack(spacing: 6) {
+                if hasAnyStatusChip {
+                    HStack(spacing: 6) {
+                        statusBadgeChips(fixedHorizontal: false)
+                    }
+                }
+                connectionStatusLabel
+                    .minimumScaleFactor(0.8)
+            }
+        }
+        .padding(.horizontal, 16)
+    }
+
+    @ViewBuilder
+    private func statusBadgeChips(fixedHorizontal: Bool) -> some View {
+        if callCenter.isOnHold || callCenter.remoteOnHold {
+            Text("⏸ ON HOLD")
+                .font(.system(size: 11, weight: .heavy))
+                .foregroundColor(.black)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+                .fixedSize(horizontal: fixedHorizontal, vertical: false)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(Color(hex: 0xF59E0B))
+                .clipShape(Capsule())
+        }
+        if callCenter.remoteMuted {
+            Text("🔇 Muted")
+                .font(.system(size: 11, weight: .bold))
+                .foregroundColor(.white)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+                .fixedSize(horizontal: fixedHorizontal, vertical: false)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(Color.white.opacity(0.2))
+                .clipShape(Capsule())
+        }
+        if callCenter.isLowDataMode {
+            Text("⚡ LOW DATA")
+                .font(.system(size: 11, weight: .heavy))
+                .foregroundColor(.white)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+                .fixedSize(horizontal: fixedHorizontal, vertical: false)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(Color(hex: 0x0284C7))
+                .clipShape(Capsule())
+        }
+    }
+
+    @ViewBuilder
+    private var connectionStatusLabel: some View {
+        if let terminal = callCenter.terminalStatusBanner, !terminal.isEmpty {
+            Text(terminal)
+                .font(.system(size: 15, weight: .bold))
+                .foregroundColor(Color(hex: 0xFCA5A5))
+                .lineLimit(1)
+        } else if callCenter.connectionState == "reconnecting" {
+            Text("Reconnecting…")
+                .font(.bodyMedium)
+                .foregroundColor(Color(hex: 0xFBBF24))
+                .lineLimit(1)
+        } else if callCenter.isRemoteConnected || callCenter.connectionState == "connected" {
+            Text("Connected • \(callCenter.formattedDuration)")
+                .font(.system(size: 14.5, weight: .bold))
+                .foregroundColor(Color(hex: 0x34D399))
+                .monospacedDigit()
+                .lineLimit(1)
+        } else if session.isCaller {
+            Text(callCenter.isCalleeRinging ? "Ringing…" : "Calling…")
+                .font(.bodyMedium)
+                .foregroundColor(.white.opacity(0.88))
+                .lineLimit(1)
+        } else {
+            Text("Connecting…")
+                .font(.bodyMedium)
+                .foregroundColor(.white.opacity(0.88))
+                .lineLimit(1)
+        }
     }
 
     private func miniControlPill(icon: String, label: String, active: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            HStack(spacing: 5) {
+            HStack(spacing: 4) {
                 Image(systemName: icon)
                     .font(.system(size: 11, weight: .bold))
                 Text(label)
                     .font(.system(size: 11, weight: .bold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
             }
             .foregroundColor(active ? .black : .white)
-            .padding(.horizontal, 12)
+            .padding(.horizontal, 10)
             .padding(.vertical, 7)
             .background(active ? Color.white : Color.white.opacity(0.16))
             .clipShape(Capsule())

@@ -32,6 +32,9 @@ struct ExpertProfileView: View {
     @State private var openedConversation: LipslayJSON?
     @State private var navigateToChat = false
     @State private var savedLookKeys: Set<String> = []
+    @State private var portfolioViewer: PortfolioViewerPresentation?
+    @State private var portfolioEngagement: [String: PortfolioMediaEngagement] = [:]
+    @State private var portfolioError: String?
 
     private let api = AppEnvironment.shared.api
 
@@ -126,6 +129,30 @@ struct ExpertProfileView: View {
         .task { await loadProfile() }
         .sheet(isPresented: $showBookingWizard) {
             BookingWizardView()
+        }
+        .fullScreenCover(item: $portfolioViewer) { presentation in
+            PortfolioMediaViewerSheet(
+                items: portfolio,
+                initialIndex: presentation.initialIndex,
+                staffUserId: expertId,
+                city: resolvedExpertCity,
+                slug: resolvedExpertSlug,
+                onEngagementChanged: { mediaKey, engagement in
+                    applyEngagement(mediaKey: mediaKey, engagement: engagement)
+                },
+                onBookLook: services.isEmpty ? nil : {
+                    draft.selectedExpertId = activeBookingExpertId
+                    draft.selectedExpertName = activeBookingExpertName
+                    if draft.items.isEmpty, let firstSvc = services.first {
+                        draft.add(
+                            service: firstSvc,
+                            expertId: activeBookingExpertId,
+                            expertName: activeBookingExpertName
+                        )
+                    }
+                    showBookingWizard = true
+                }
+            )
         }
         .navigationDestination(isPresented: $navigateToChat) {
             if let conv = openedConversation {
@@ -518,6 +545,27 @@ struct ExpertProfileView: View {
     private var portfolioTab: some View {
         let cols = [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)]
         return VStack(alignment: .leading, spacing: 12) {
+            if let portfolioError, !portfolioError.isEmpty {
+                HStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundColor(LipslayPalette.danger)
+                    Text(portfolioError)
+                        .font(.caption)
+                        .foregroundColor(LipslayPalette.danger)
+                    Spacer()
+                    Button {
+                        self.portfolioError = nil
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundColor(LipslayPalette.subtle)
+                    }
+                }
+                .padding(10)
+                .background(LipslayPalette.danger.opacity(0.1))
+                .clipShape(RoundedRectangle(cornerRadius: Radius.xs, style: .continuous))
+                .padding(.horizontal, 20)
+            }
+
             if portfolio.isEmpty {
                 LipslayEmptyState(
                     icon: "photo.on.rectangle.angled",
@@ -526,32 +574,43 @@ struct ExpertProfileView: View {
                 )
             } else {
                 LazyVGrid(columns: cols, spacing: 10) {
-                    ForEach(Array(portfolio.enumerated()), id: \.offset) { _, media in
-                        let img = media.string("image").isEmpty ? media.string("url", default: media.string("thumb")) : media.string("image")
-                        let cap = media.string("caption").isEmpty ? media.string("title") : media.string("caption")
-                        let isSavedLook = savedLookKeys.contains(img)
+                    ForEach(Array(portfolio.enumerated()), id: \.offset) { idx, media in
+                        let thumb = PortfolioMediaKey.thumbURL(for: media)
+                        let img = thumb.isEmpty ? PortfolioMediaKey.imageURL(for: media) : thumb
+                        let cap = PortfolioMediaKey.caption(for: media)
+                        let mediaKey = PortfolioMediaKey.resolve(for: media)
+                        let saveKey = mediaKey.isEmpty ? img : mediaKey
+                        let eng = portfolioEngagement[mediaKey]
+                        let isSavedLook = eng?.saved ?? (savedLookKeys.contains(saveKey) || media.bool("saved"))
+                        let isLiked = eng?.liked ?? media.bool("liked")
+                        let likeCount = eng?.likeCount ?? media.int("like_count")
+                        let commentCount = eng?.commentCount ?? media.int("comment_count")
+                        let isVideo = media.string("type", default: media.string("media_type")).lowercased() == "video"
+
                         VStack(alignment: .leading, spacing: 6) {
                             ZStack(alignment: .topTrailing) {
-                                LipslayAsyncImage(path: img)
-                                    .frame(height: 165)
-                                    .frame(maxWidth: .infinity)
-                                    .clipShape(RoundedRectangle(cornerRadius: Radius.sm, style: .continuous))
                                 Button {
-                                    if isSavedLook {
-                                        savedLookKeys.remove(img)
-                                    } else {
-                                        savedLookKeys.insert(img)
+                                    portfolioError = nil
+                                    portfolioViewer = PortfolioViewerPresentation(initialIndex: idx)
+                                } label: {
+                                    ZStack(alignment: .bottomLeading) {
+                                        LipslayAsyncImage(path: img)
+                                            .frame(height: 165)
+                                            .frame(maxWidth: .infinity)
+                                            .clipShape(RoundedRectangle(cornerRadius: Radius.sm, style: .continuous))
+                                        if isVideo {
+                                            Image(systemName: "play.circle.fill")
+                                                .font(.title3)
+                                                .foregroundStyle(.white)
+                                                .shadow(radius: 4)
+                                                .padding(8)
+                                        }
                                     }
-                                    Task {
-                                        _ = try? await api.post("/portfolio/save", [
-                                            "media_key": img,
-                                            "staff_user_id": expertId,
-                                            "city": SessionStore.shared.selectedCity,
-                                            "slug": expertSummary.string("slug"),
-                                            "thumb": img,
-                                            "caption": cap
-                                        ])
-                                    }
+                                }
+                                .buttonStyle(.plain)
+
+                                Button {
+                                    Task { await togglePortfolioSave(media: media, fallbackImg: img, caption: cap) }
                                 } label: {
                                     Image(systemName: isSavedLook ? "bookmark.fill" : "bookmark")
                                         .font(.caption.weight(.bold))
@@ -565,6 +624,15 @@ struct ExpertProfileView: View {
                             }
                             if !cap.isEmpty {
                                 Text(cap).font(.labelSmall).foregroundColor(LipslayPalette.ink).lineLimit(1)
+                            }
+                            HStack(spacing: 10) {
+                                Label("\(likeCount)", systemImage: isLiked ? "heart.fill" : "heart")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundColor(isLiked ? LipslayPalette.coral : LipslayPalette.mute)
+                                Label("\(commentCount)", systemImage: "bubble.right")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundColor(LipslayPalette.mute)
+                                Spacer()
                             }
                         }
                         .padding(8)
@@ -836,6 +904,77 @@ struct ExpertProfileView: View {
         .padding(.horizontal, 20)
     }
 
+    private var resolvedExpertSlug: String {
+        let s = detail?.string("slug") ?? ""
+        if !s.isEmpty { return s }
+        return expertSummary.string("slug")
+    }
+
+    private var resolvedExpertCity: String {
+        let candidates = [
+            detail?.string("seo_city") ?? "",
+            expertSummary.string("seo_city"),
+            expertSummary.string("city"),
+            session.selectedCity
+        ]
+        for c in candidates {
+            let trimmed = c.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty && trimmed.lowercased() != "all" {
+                return trimmed
+            }
+        }
+        return "dubai"
+    }
+
+    private func applyEngagement(mediaKey: String, engagement: PortfolioMediaEngagement) {
+        portfolioEngagement[mediaKey] = engagement
+        if engagement.saved {
+            savedLookKeys.insert(mediaKey)
+        } else {
+            savedLookKeys.remove(mediaKey)
+        }
+    }
+
+    private func togglePortfolioSave(media: LipslayJSON, fallbackImg: String, caption: String) async {
+        guard session.isLoggedIn else {
+            DeepLinks.loginGate.stash(true)
+            return
+        }
+        let mediaKey = PortfolioMediaKey.resolve(for: media)
+        guard !mediaKey.isEmpty, expertId > 0 else {
+            portfolioError = "Unable to save this portfolio item."
+            return
+        }
+        let currentlySaved = portfolioEngagement[mediaKey]?.saved ?? (savedLookKeys.contains(mediaKey) || media.bool("saved"))
+        let nextSaved = !currentlySaved
+        var updatedEng = portfolioEngagement[mediaKey] ?? PortfolioMediaEngagement(
+            liked: media.bool("liked"),
+            likeCount: media.int("like_count"),
+            commentCount: media.int("comment_count"),
+            saved: currentlySaved
+        )
+        updatedEng.saved = nextSaved
+        applyEngagement(mediaKey: mediaKey, engagement: updatedEng)
+        portfolioError = nil
+
+        do {
+            let res = try await api.post("/portfolio/save", [
+                "media_key": mediaKey,
+                "staff_user_id": expertId,
+                "city": resolvedExpertCity,
+                "slug": resolvedExpertSlug,
+                "thumb": fallbackImg,
+                "caption": caption
+            ])
+            updatedEng.saved = res.bool("saved", default: nextSaved)
+            applyEngagement(mediaKey: mediaKey, engagement: updatedEng)
+        } catch {
+            updatedEng.saved = currentlySaved
+            applyEngagement(mediaKey: mediaKey, engagement: updatedEng)
+            portfolioError = (error as? ApiError)?.message ?? error.localizedDescription
+        }
+    }
+
     // MARK: - API Calls (`LOCK-152`: Strictly Specialist's Own Services Only!)
 
     private func loadProfile() async {
@@ -885,6 +1024,31 @@ struct ExpertProfileView: View {
                     zones = zArr
                 }
                 break
+            }
+        }
+
+        // Enrich portfolio (like_count, comment_count, liked, saved, videos, canonical media_key)
+        let activeSlug = resolvedExpertSlug
+        if !activeSlug.isEmpty,
+           let encCity = resolvedExpertCity.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed),
+           let encSlug = activeSlug.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed),
+           let beautyRes = try? await api.get("/beauty/\(encCity)/p/\(encSlug)") {
+            let enrichedPort = beautyRes.jsonArray("portfolio")
+            if !enrichedPort.isEmpty {
+                portfolio = enrichedPort
+                for item in enrichedPort {
+                    let mk = PortfolioMediaKey.resolve(for: item)
+                    if !mk.isEmpty {
+                        let savedFlag = item.bool("saved")
+                        if savedFlag { savedLookKeys.insert(mk) }
+                        portfolioEngagement[mk] = PortfolioMediaEngagement(
+                            liked: item.bool("liked"),
+                            likeCount: item.int("like_count"),
+                            commentCount: item.int("comment_count"),
+                            saved: savedFlag
+                        )
+                    }
+                }
             }
         }
 

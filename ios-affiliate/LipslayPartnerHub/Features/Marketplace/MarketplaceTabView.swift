@@ -299,9 +299,11 @@ struct MarketplaceTabView: View {
                     Text("Trending 9:16 Reel Briefs")
                         .font(PartnerHubTheme.editorialFont(size: 19, weight: .semibold))
                         .foregroundStyle(PartnerHubTheme.textPrimary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.78)
                 }
 
-                Spacer()
+                Spacer(minLength: 6)
 
                 Menu {
                     ForEach(MarketplaceSortOption.allCases) { option in
@@ -319,9 +321,12 @@ struct MarketplaceTabView: View {
                     HStack(spacing: 4) {
                         Text(viewModel.marketplaceSort.rawValue)
                             .font(.system(size: 11, weight: .bold))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
                         Image(systemName: "chevron.down")
                             .font(.system(size: 9, weight: .bold))
                     }
+                    .fixedSize(horizontal: true, vertical: false)
                     .foregroundStyle(PartnerHubTheme.roseCoral)
                 }
             }
@@ -373,10 +378,14 @@ struct MarketplaceTabView: View {
                 Text("All Verified Partner Offers")
                     .font(PartnerHubTheme.editorialFont(size: 18, weight: .semibold))
                     .foregroundStyle(PartnerHubTheme.textPrimary)
-                Spacer()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                Spacer(minLength: 6)
                 Text("\(viewModel.filteredOffers.count) live")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(PartnerHubTheme.textSecondary)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
             }
 
             LazyVStack(spacing: 12) {
