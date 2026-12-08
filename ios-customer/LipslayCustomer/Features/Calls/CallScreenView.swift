@@ -456,7 +456,10 @@ struct ActiveCallView: View {
                         callCenter.isMuted.toggle()
                     }
 
-                    callButton("speaker.wave.3.fill", off: "speaker.wave.2.fill", active: callCenter.isSpeaker, label: callCenter.selectedAudioRoute) {
+                    let audioLabel = callCenter.isSpeaker
+                        ? "Speaker"
+                        : (callCenter.selectedAudioRoute == "Phone / Earpiece" ? "Earpiece" : callCenter.selectedAudioRoute)
+                    callButton("speaker.wave.3.fill", off: "speaker.wave.2.fill", active: callCenter.isSpeaker, label: audioLabel) {
                         showAudioRouteSheet = true
                     }
 
@@ -657,7 +660,8 @@ struct ActiveCallView: View {
                     .font(.system(size: 10, weight: .medium))
                     .foregroundColor(.white.opacity(0.85))
                     .lineLimit(1)
-                    .frame(width: 68)
+                    .minimumScaleFactor(0.75)
+                    .frame(width: 76)
             }
         }
     }

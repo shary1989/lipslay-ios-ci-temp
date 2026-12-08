@@ -873,7 +873,7 @@ struct ChatInboxView: View {
                 // 3rd SECTION: 1 Consolidated Lipslay Official Agency Card with 3 Quick-Offer Pills (Zero Hardcoded Green Dots + Dark-Mode Adaptive)
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(spacing: 10) {
-                        LipslayAsyncImage(path: "https://lipslay.ae/images/categories/ladies-salon.webp")
+                        LipslayAsyncImage(path: "https://lipslay.ae/images/home-cats/agency-lipslay.webp")
                             .frame(width: 44, height: 44)
                             .clipShape(Circle())
                             .overlay(Circle().stroke(LipslayPalette.border, lineWidth: 1))
@@ -883,8 +883,9 @@ struct ChatInboxView: View {
                                     .font(.system(size: 14, weight: .heavy))
                                     .foregroundColor(LipslayPalette.ink)
                                     .lineLimit(1)
-                                Text("✔️")
-                                    .font(.system(size: 11))
+                                Image(systemName: "checkmark.seal.fill")
+                                    .font(.system(size: 13))
+                                    .foregroundColor(LipslayPalette.luxeGold)
                             }
                             Text("All 7 UAE Emirates · Verified Lipslay Salon & Spa Specialists")
                                 .font(.system(size: 11, weight: .semibold))
@@ -905,7 +906,7 @@ struct ChatInboxView: View {
                             showQuickChatSheet = true
                         }
                         guestOfferButton(
-                            "💅 AED 139 Salon Combo",
+                            "💅 AED 139 Combo",
                             bg: Color.adaptive(light: Color(hex: 0xFFF1F2), dark: Color(hex: 0x3B0A1E)),
                             fg: Color.adaptive(light: Color(hex: 0xE11D48), dark: Color(hex: 0xFDA4AF))
                         ) {
@@ -1049,6 +1050,8 @@ struct ChatInboxView: View {
                 .font(.system(size: 10.5, weight: .bold))
                 .foregroundColor(fg)
                 .lineLimit(1)
+                .minimumScaleFactor(0.75)
+                .padding(.horizontal, 4)
                 .frame(maxWidth: .infinity)
                 .frame(height: 32)
                 .background(bg)
@@ -1850,28 +1853,28 @@ struct GuestBentoCategory: Identifiable {
     static func distinctImage(for title: String) -> String {
         let lower = title.lowercased()
         if lower.contains("men") && lower.contains("massage") {
-            return "https://lipslay.ae/images/categories/mens-spa.webp"
+            return "https://lipslay.ae/images/home-cats/mens-spa.webp"
         }
         if lower.contains("men") || lower.contains("gent") {
-            return "https://lipslay.ae/images/categories/gents-salon.webp"
+            return "https://lipslay.ae/images/home-cats/gents-salon.webp"
         }
         if lower.contains("spa") || lower.contains("massage") {
-            return "https://lipslay.ae/images/categories/womens-spa.webp"
+            return "https://lipslay.ae/images/home-cats/womens-spa.webp"
         }
         if lower.contains("package") || lower.contains("combo") || lower.contains("bundle") {
             return "https://lipslay.ae/images/home-cats/ladies-packages.webp"
         }
         if lower.contains("bridal") || lower.contains("facial") {
-            return "https://lipslay.ae/images/categories/bridal-makeup.webp"
+            return "https://lipslay.ae/images/home-cats/bridal-makeup.webp"
         }
-        return "https://lipslay.ae/images/categories/ladies-salon.webp"
+        return "https://lipslay.ae/images/home-cats/ladies-salon.webp"
     }
 
     static let defaults: [GuestBentoCategory] = [
-        GuestBentoCategory(title: "Women's Salon", subtitle: "Home Salon & Beauty", imageUrl: "https://lipslay.ae/images/categories/ladies-salon.webp", slug: "ladies-salon"),
-        GuestBentoCategory(title: "Women's Spa", subtitle: "Relaxing Home Spa", imageUrl: "https://lipslay.ae/images/categories/womens-spa.webp", slug: "womens-spa"),
-        GuestBentoCategory(title: "Men's Grooming", subtitle: "Gents Hair & Grooming", imageUrl: "https://lipslay.ae/images/categories/gents-salon.webp", slug: "gents-salon"),
-        GuestBentoCategory(title: "Men's Massage", subtitle: "Gents Spa & Massage", imageUrl: "https://lipslay.ae/images/categories/mens-spa.webp", slug: "mens-spa"),
+        GuestBentoCategory(title: "Women's Salon", subtitle: "Home Salon & Beauty", imageUrl: "https://lipslay.ae/images/home-cats/ladies-salon.webp", slug: "ladies-salon"),
+        GuestBentoCategory(title: "Women's Spa", subtitle: "Relaxing Home Spa", imageUrl: "https://lipslay.ae/images/home-cats/womens-spa.webp", slug: "womens-spa"),
+        GuestBentoCategory(title: "Men's Grooming", subtitle: "Gents Hair & Grooming", imageUrl: "https://lipslay.ae/images/home-cats/gents-salon.webp", slug: "gents-salon"),
+        GuestBentoCategory(title: "Men's Massage", subtitle: "Gents Spa & Massage", imageUrl: "https://lipslay.ae/images/home-cats/mens-spa.webp", slug: "mens-spa"),
         GuestBentoCategory(title: "Lipslay Packages", subtitle: "Curated Home Packages", imageUrl: "https://lipslay.ae/images/home-cats/ladies-packages.webp", slug: "ladies-packages"),
         GuestBentoCategory(title: "Ladies Spa & Therapeutic Massage", subtitle: "Verified Specialists", imageUrl: "https://lipslay.ae/images/home-cats/womens-spa.webp", slug: "lipslay-salon-ladies-spa-therapeutic-massage")
     ]

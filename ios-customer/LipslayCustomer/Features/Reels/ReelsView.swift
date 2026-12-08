@@ -1016,6 +1016,9 @@ final class ReelsViewModel: ObservableObject {
 // MARK: - Main TikTok-Style Vertical Paging Reels Feed (`For You | Following`, `★ Experts / ✨ Community`, `✨ HD`, 3-Player Pool)
 
 struct ReelsView: View {
+    var embeddedInMainTab: Bool = false
+
+    @Environment(\.dismiss) private var dismiss
     @StateObject private var vm = ReelsViewModel()
     @StateObject private var pool = ReelPlayerPool()
     @ObservedObject private var callCenter = CallCenter.shared
@@ -1047,94 +1050,101 @@ struct ReelsView: View {
     }
 
     var body: some View {
-        ZStack(alignment: .top) {
-            Color.black.ignoresSafeArea()
+        GeometryReader { outerGeo in
+            let bottomClearance: CGFloat = embeddedInMainTab
+                ? max(outerGeo.safeAreaInsets.bottom + 14, 116)
+                : max(outerGeo.safeAreaInsets.bottom + 16, 36)
 
-            if vm.isLoading && vm.displayedReels.isEmpty {
-                VStack(spacing: 12) {
-                    Spacer()
-                    ProgressView().tint(.white)
-                    Text("Loading Lipslay Reels…")
-                        .font(.caption)
-                        .foregroundColor(.white.opacity(0.7))
-                    Spacer()
-                }
-            } else if vm.displayedReels.isEmpty {
-                VStack(spacing: 16) {
-                    Spacer()
-                    Image(systemName: vm.audienceFilter == .saved ? "bookmark.slash" : "sparkles.tv")
-                        .font(.system(size: 52))
-                        .foregroundColor(.white.opacity(0.5))
-                    Text(vm.audienceFilter == .saved ? "No Saved Reels Yet" : "No Reels Found")
-                        .font(.titleMedium)
-                        .foregroundColor(.white)
-                    Text(vm.feedTab == .following
-                         ? "Follow verified UAE specialists & creators to see their latest transformations here."
-                         : "Tap + Create to film or upload a beauty transformation.")
-                        .font(.bodySmall)
-                        .foregroundColor(.white.opacity(0.7))
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal, 40)
-                    Button {
-                        guard SessionStore.shared.isLoggedIn else {
-                            DeepLinks.loginGate.stash(true)
-                            return
-                        }
-                        vm.showCameraStudio = true
-                    } label: {
-                        Label("Create Reel", systemImage: "plus.circle.fill")
-                            .font(.subheadline.weight(.bold))
+            ZStack(alignment: .top) {
+                Color.black.ignoresSafeArea()
+
+                if vm.isLoading && vm.displayedReels.isEmpty {
+                    VStack(spacing: 12) {
+                        Spacer()
+                        ProgressView().tint(.white)
+                        Text("Loading Lipslay Reels…")
+                            .font(.caption)
+                            .foregroundColor(.white.opacity(0.7))
+                        Spacer()
+                    }
+                } else if vm.displayedReels.isEmpty {
+                    VStack(spacing: 16) {
+                        Spacer()
+                        Image(systemName: vm.audienceFilter == .saved ? "bookmark.slash" : "sparkles.tv")
+                            .font(.system(size: 52))
+                            .foregroundColor(.white.opacity(0.5))
+                        Text(vm.audienceFilter == .saved ? "No Saved Reels Yet" : "No Reels Found")
+                            .font(.titleMedium)
                             .foregroundColor(.white)
-                            .padding(.horizontal, 20)
-                            .padding(.vertical, 12)
-                            .background(LipslayPalette.coral)
-                            .clipShape(Capsule())
-                    }
-                    Spacer()
-                }
-            } else {
-                ScrollView(.vertical, showsIndicators: false) {
-                    LazyVStack(spacing: 0) {
-                        ForEach(vm.displayedReels) { reel in
-                            ReelFullScreenPageView(
-                                reel: reel,
-                                pool: pool,
-                                isActive: (activeReelId ?? vm.displayedReels.first?.id) == reel.id,
-                                onOpenCreatorProfile: {
-                                    vm.activeCreatorProfileReel = reel
-                                },
-                                onLike: { force in vm.toggleLike(reel, forceLike: force) },
-                                onSave: { vm.toggleSave(reel) },
-                                onFollow: { vm.toggleFollow(reel) },
-                                onComments: { vm.openComments(for: reel) },
-                                onShare: { vm.activeReelForShare = reel },
-                                onGift: {
-                                    guard SessionStore.shared.isLoggedIn else {
-                                        DeepLinks.loginGate.stash(true)
-                                        return
-                                    }
-                                    vm.activeReelForGift = reel
-                                },
-                                onMoreSafety: { vm.activeReelForSafety = reel },
-                                onBookNow: {
-                                    handleBookNow(for: reel)
-                                },
-                                onChat: {
-                                    handleDirectChat(for: reel)
-                                }
-                            )
-                            .containerRelativeFrame([.horizontal, .vertical])
-                            .id(reel.id)
+                        Text(vm.feedTab == .following
+                             ? "Follow verified UAE specialists & creators to see their latest transformations here."
+                             : "Tap + Create to film or upload a beauty transformation.")
+                            .font(.bodySmall)
+                            .foregroundColor(.white.opacity(0.7))
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 40)
+                        Button {
+                            guard SessionStore.shared.isLoggedIn else {
+                                DeepLinks.loginGate.stash(true)
+                                return
+                            }
+                            vm.showCameraStudio = true
+                        } label: {
+                            Label("Create Reel", systemImage: "plus.circle.fill")
+                                .font(.subheadline.weight(.bold))
+                                .foregroundColor(.white)
+                                .padding(.horizontal, 20)
+                                .padding(.vertical, 12)
+                                .background(LipslayPalette.coral)
+                                .clipShape(Capsule())
                         }
+                        Spacer()
                     }
-                    .scrollTargetLayout()
+                } else {
+                    ScrollView(.vertical, showsIndicators: false) {
+                        LazyVStack(spacing: 0) {
+                            ForEach(vm.displayedReels) { reel in
+                                ReelFullScreenPageView(
+                                    reel: reel,
+                                    pool: pool,
+                                    isActive: (activeReelId ?? vm.displayedReels.first?.id) == reel.id,
+                                    bottomClearance: bottomClearance,
+                                    onOpenCreatorProfile: {
+                                        vm.activeCreatorProfileReel = reel
+                                    },
+                                    onLike: { force in vm.toggleLike(reel, forceLike: force) },
+                                    onSave: { vm.toggleSave(reel) },
+                                    onFollow: { vm.toggleFollow(reel) },
+                                    onComments: { vm.openComments(for: reel) },
+                                    onShare: { vm.activeReelForShare = reel },
+                                    onGift: {
+                                        guard SessionStore.shared.isLoggedIn else {
+                                            DeepLinks.loginGate.stash(true)
+                                            return
+                                        }
+                                        vm.activeReelForGift = reel
+                                    },
+                                    onMoreSafety: { vm.activeReelForSafety = reel },
+                                    onBookNow: {
+                                        handleBookNow(for: reel)
+                                    },
+                                    onChat: {
+                                        handleDirectChat(for: reel)
+                                    }
+                                )
+                                .containerRelativeFrame([.horizontal, .vertical])
+                                .id(reel.id)
+                            }
+                        }
+                        .scrollTargetLayout()
+                    }
+                    .scrollTargetBehavior(.paging)
+                    .scrollPosition(id: $activeReelId)
+                    .ignoresSafeArea()
                 }
-                .scrollTargetBehavior(.paging)
-                .scrollPosition(id: $activeReelId)
-                .ignoresSafeArea()
-            }
 
-            topOverlayBar
+                topOverlayBar
+            }
         }
         .onAppear {
             isTabVisible = true
@@ -1324,6 +1334,20 @@ struct ReelsView: View {
     private var topOverlayBar: some View {
         VStack(spacing: 8) {
             HStack(spacing: 8) {
+                if !embeddedInMainTab {
+                    Button {
+                        dismiss()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundColor(.white)
+                            .frame(width: 30, height: 30)
+                            .background(Color.black.opacity(0.55))
+                            .clipShape(Circle())
+                    }
+                    .accessibilityLabel("Close Reels")
+                }
+
                 // `For You | Following` Top Tabs
                 HStack(spacing: 4) {
                     ForEach(ReelsFeedTab.allCases) { tab in
@@ -1603,6 +1627,7 @@ private struct ReelFullScreenPageView: View {
     let reel: BeautyReelItem
     @ObservedObject var pool: ReelPlayerPool
     let isActive: Bool
+    let bottomClearance: CGFloat
     let onOpenCreatorProfile: () -> Void
     let onLike: (_ forceLike: Bool) -> Void
     let onSave: () -> Void
@@ -1680,11 +1705,20 @@ private struct ReelFullScreenPageView: View {
             }
 
             LinearGradient(
-                colors: [.clear, Color.black.opacity(0.45), Color.black.opacity(0.88)],
+                colors: [Color.black.opacity(0.72), Color.black.opacity(0.32), .clear],
                 startPoint: .top,
                 endPoint: .bottom
             )
-            .frame(height: 290)
+            .frame(height: 145)
+            .frame(maxHeight: .infinity, alignment: .top)
+            .allowsHitTesting(false)
+
+            LinearGradient(
+                colors: [.clear, Color.black.opacity(0.60), Color.black.opacity(0.90), Color.black.opacity(0.96)],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .frame(height: bottomClearance + 275)
             .allowsHitTesting(false)
 
             VStack(spacing: 10) {
@@ -1803,6 +1837,7 @@ private struct ReelFullScreenPageView: View {
                             }
                         }
                     }
+                    .shadow(color: .black.opacity(0.75), radius: 3, y: 1)
 
                     Spacer(minLength: 4)
 
@@ -1846,7 +1881,7 @@ private struct ReelFullScreenPageView: View {
                     }
                 }
                 .padding(.horizontal, 16)
-                .padding(.bottom, 76)
+                .padding(.bottom, (reel.isVideo && isActive) ? 6 : bottomClearance)
 
                 if reel.isVideo && isActive {
                     GeometryReader { geo in
@@ -1860,6 +1895,7 @@ private struct ReelFullScreenPageView: View {
                         }
                     }
                     .frame(height: 2.5)
+                    .padding(.bottom, max(4, bottomClearance - 10))
                 }
             }
             .frame(width: pageGeo.size.width)

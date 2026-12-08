@@ -13,6 +13,7 @@ struct HomeCategory: Identifiable {
     let staffCount: Int
     let comingSoon: Bool
     let available: Bool
+    var kind: String = ""
 
     static func from(_ json: LipslayJSON) -> HomeCategory {
         let id = json.string("id").isEmpty ? json.string("slug") : json.string("id")
@@ -28,6 +29,7 @@ struct HomeCategory: Identifiable {
         let available = json.value("available").bool ? json.bool("available") : !comingSoon
         let sCount = json.int("service_count", default: json.int("services_count", default: json.int("bookings_count")))
         let stCount = json.int("staff_count", default: json.int("staffCount", default: json.int("active_provider_count")))
+        let kind = json.string("kind", default: json.string("type"))
         return HomeCategory(
             id: id.isEmpty ? name : id,
             name: name,
@@ -37,7 +39,8 @@ struct HomeCategory: Identifiable {
             serviceCount: sCount,
             staffCount: stCount,
             comingSoon: comingSoon,
-            available: available
+            available: available,
+            kind: kind
         )
     }
 }

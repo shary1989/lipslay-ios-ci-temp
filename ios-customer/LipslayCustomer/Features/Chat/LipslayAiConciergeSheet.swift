@@ -761,7 +761,7 @@ struct LipslayAiConciergeSheet: View {
     private func aiServiceCardView(_ svc: AiServiceCardItem) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             ZStack(alignment: .bottomLeading) {
-                LipslayAsyncImage(path: svc.image.isEmpty ? "https://lipslay.ae/images/categories/ladies-salon.webp" : svc.image)
+                LipslayAsyncImage(path: svc.image.isEmpty ? "https://lipslay.ae/images/home-cats/ladies-salon.webp" : svc.image)
                     .frame(width: 224, height: 116)
                     .clipped()
 
@@ -1191,7 +1191,7 @@ struct AiQuickSlotBookingSheet: View {
                 VStack(alignment: .leading, spacing: 16) {
                     // Service Header Summary
                     HStack(spacing: 12) {
-                        LipslayAsyncImage(path: service.image.isEmpty ? "https://lipslay.ae/images/categories/ladies-salon.webp" : service.image)
+                        LipslayAsyncImage(path: service.image.isEmpty ? "https://lipslay.ae/images/home-cats/ladies-salon.webp" : service.image)
                             .frame(width: 64, height: 64)
                             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
 

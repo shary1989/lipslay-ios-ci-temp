@@ -579,7 +579,7 @@ struct MainTabView: View {
                 .toolbar(.hidden, for: .tabBar)
                 .tag(CustomerRootTab.lipslayAi.rawValue)
 
-            ReelsView()
+            ReelsView(embeddedInMainTab: true)
                 .toolbar(.hidden, for: .tabBar)
                 .tag(CustomerRootTab.reels.rawValue)
                 .preferredColorScheme(.dark)

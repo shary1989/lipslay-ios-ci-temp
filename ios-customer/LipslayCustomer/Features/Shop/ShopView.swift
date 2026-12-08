@@ -202,6 +202,26 @@ final class ShopViewModel: ObservableObject {
         let id = d.int("id", default: d.int("product_id", default: 0))
         guard id > 0 else { return nil }
         let title = d.string("title").isEmpty ? (d.string("name").isEmpty ? "Luxury Product" : d.string("name")) : d.string("title")
+        let slug = d.string("slug")
+        let titleLower = title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let slugLower = slug.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+
+        // Exclude leaked PHPUnit / synthetic test fixture rows (`LOCK-19` & `ShopCatalogPolishCommand` parity)
+        let exactFixtureTitles: Set<String> = [
+            "track review lip", "checkout velvet lip", "bot cart lip",
+            "messenger card lip", "cod velvet lip", "test velvet lip",
+            "paycj lip", "paysh lip", "fx lock lip", "filter blush face"
+        ]
+        if exactFixtureTitles.contains(titleLower) { return nil }
+        let fixtureTitlePrefixes = ["test ", "mock ", "aa seller ", "edited velvet ", "found base ", "sync serum ", "sync lip "]
+        if fixtureTitlePrefixes.contains(where: { titleLower.hasPrefix($0) }) { return nil }
+        let fixtureSlugPrefixes = [
+            "test-", "mock-", "aa-seller-", "edit-me-", "found-base-",
+            "checkout-velvet-lip-", "bot-cart-lip-", "messenger-card-lip-"
+        ]
+        if fixtureSlugPrefixes.contains(where: { slugLower.hasPrefix($0) }) { return nil }
+        if titleLower.range(of: "\\b[0-9a-f]{10,}\\b", options: .regularExpression) != nil { return nil }
+
         let sub = d.string("subtitle").isEmpty ? (d.string("short_description").isEmpty ? "Authentic Salon Retail" : d.string("short_description")) : d.string("subtitle")
         let fullDesc = ApiClient.stripHTML(d.string("description").isEmpty ? sub : d.string("description"))
         let cat = d.string("category_name").isEmpty ? (d.string("category").isEmpty ? "Skincare" : d.string("category")) : d.string("category_name")
@@ -234,7 +254,14 @@ final class ShopViewModel: ObservableObject {
             : d.double("price", default: d.double("amount", default: 0))
         guard price > 0 else { return nil }
         let compare = d.double("compare_price", default: d.double("original_price", default: d.double("regular_price", default: 0)))
-        let img = !d.string("image").isEmpty ? d.string("image") : (!d.string("image_url").isEmpty ? d.string("image_url") : d.string("thumbnail"))
+        var img = !d.string("image").isEmpty ? d.string("image") : (!d.string("image_url").isEmpty ? d.string("image_url") : d.string("thumbnail"))
+        if img.isEmpty {
+            img = d.jsonArray("media").first?.string("url") ?? ""
+        }
+        if img.isEmpty, let firstArrImg = d.stringArray("images").first {
+            img = firstArrImg
+        }
+        if img.lowercased().contains("example.invalid") { return nil }
         let rating = d.double("rating", default: d.double("avg_rating", default: 4.9))
         let inStock = d.value("in_stock").raw != nil ? d.bool("in_stock", default: true) : (d.int("stock", default: 10) > 0)
 

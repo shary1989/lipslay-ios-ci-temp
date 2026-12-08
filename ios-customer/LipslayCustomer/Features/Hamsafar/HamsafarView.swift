@@ -11,6 +11,132 @@ import UIKit
 ///  - 5-Tab Biodata Detail + Photo Blur privacy + PDF Biodata Export (`UIGraphicsPDFRenderer`) + Share
 ///  - Age KYC (`18+` verified) + Media Vault gallery manager
 ///  - `LOCK-163` VIP Membership Checkout via Lipslay Wallet + `UniversalCheckoutSheet` + `StripeCheckoutWebViewModal` (NEVER activates `"card"` without Stripe!)
+enum HamsafarCardHelper {
+    static func profileId(_ p: LipslayJSON) -> String {
+        for key in ["id", "public_id", "slug", "target_public_id", "peer_public_id"] {
+            let s = p.string(key).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !s.isEmpty && s != "0" { return s }
+        }
+        for key in ["id", "peer_id", "user_id"] {
+            let v = p.int(key)
+            if v > 0 { return "\(v)" }
+        }
+        return ""
+    }
+
+    static func userId(_ p: LipslayJSON) -> Int {
+        for key in ["user_id", "peer_id"] {
+            let v = p.int(key)
+            if v > 0 { return v }
+        }
+        for key in ["userId", "id", "slug"] {
+            let raw = p.string(key).trimmingCharacters(in: .whitespacesAndNewlines)
+            if let direct = Int(raw), direct > 0 { return direct }
+            if let last = raw.split(separator: "-").last, let parsed = Int(last), parsed > 0 {
+                return parsed
+            }
+        }
+        return 0
+    }
+
+    static func photoURL(_ p: LipslayJSON) -> String {
+        for key in ["photo", "image", "avatarUrl", "avatar", "photo_url", "photoUrl"] {
+            let raw = p.string(key).trimmingCharacters(in: .whitespacesAndNewlines)
+            if isUsableImageString(raw) {
+                return raw
+            }
+        }
+        for candidate in p.stringArray("photos") {
+            let clean = candidate.trimmingCharacters(in: .whitespacesAndNewlines)
+            if isUsableImageString(clean) {
+                return clean
+            }
+        }
+        return ""
+    }
+
+    static func isVip(_ p: LipslayJSON) -> Bool {
+        p.bool("is_premium") || p.bool("isPremium") || p.bool("is_vip")
+    }
+
+    static func isVerified(_ p: LipslayJSON) -> Bool {
+        p.bool("is_verified")
+            || p.bool("govt_id_verified")
+            || p.string("verification_status").lowercased() == "verified"
+            || p.string("verificationStatus").lowercased() == "verified"
+    }
+
+    static func displayName(_ p: LipslayJSON, fallback: String = "Hamsafar Member") -> String {
+        for key in ["display_name", "displayName", "peer_name", "name"] {
+            let s = p.string(key).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !s.isEmpty { return s }
+        }
+        return fallback
+    }
+
+    static func maritalStatus(_ p: LipslayJSON) -> String {
+        let s = p.string("marital_status")
+        return s.isEmpty ? p.string("maritalStatus") : s
+    }
+
+    static func isBlurredOrLocked(_ p: LipslayJSON) -> Bool {
+        let vis = p.string("photo_visibility", default: p.string("photoVisibility")).lowercased()
+        return p.bool("is_photo_locked")
+            || ((p.bool("blur_photos") || vis == "blurred" || vis == "locked" || vis == "vip_only")
+                && !p.bool("is_accepted")
+                && !p.bool("photo_unlocked", default: true))
+    }
+
+    private static func isUsableImageString(_ s: String) -> Bool {
+        guard !s.isEmpty,
+              s.caseInsensitiveCompare("null") != .orderedSame,
+              s.caseInsensitiveCompare("nil") != .orderedSame else {
+            return false
+        }
+        let lower = s.lowercased()
+        return !lower.hasPrefix("data:image/") && !lower.hasSuffix(".svg")
+    }
+}
+
+struct HamsafarPortraitView: View {
+    let url: String
+    let name: String
+    var isLocked: Bool = false
+    var compact: Bool = false
+
+    var body: some View {
+        let clean = url.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !clean.isEmpty {
+            LipslayAsyncImage(path: clean)
+        } else {
+            ZStack {
+                LinearGradient(
+                    colors: [Color(hex: 0x4C0519), Color(hex: 0x881337), Color(hex: 0x1E1B4B)],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+                VStack(spacing: compact ? 6 : 10) {
+                    Circle()
+                        .fill(LipslayPalette.luxeGoldChampagne.opacity(0.22))
+                        .overlay(Circle().stroke(LipslayPalette.luxeGoldChampagne.opacity(0.65), lineWidth: 1.5))
+                        .frame(width: compact ? 52 : 76, height: compact ? 52 : 76)
+                        .overlay(
+                            Text(String((name.isEmpty ? "H" : name).prefix(1)).uppercased())
+                                .font(.system(size: compact ? 22 : 32, weight: .heavy))
+                                .foregroundColor(LipslayPalette.luxeGoldChampagne)
+                        )
+                    if !compact {
+                        Text(isLocked ? "Photo Protected by Family Privacy" : "Verified Hamsafar Member")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundColor(.white.opacity(0.78))
+                    }
+                }
+                .padding(.bottom, compact ? 10 : 36)
+            }
+        }
+    }
+}
+
 struct HamsafarView: View {
     var initialTab: Int = 0
     var embeddedInNavigationStack: Bool = false
@@ -38,9 +164,19 @@ struct HamsafarView: View {
     @State private var statusBanner: String?
     @State private var selectedProfile: HamsafarBiodataItem?
     @State private var activeChatPeer: HamsafarBiodataItem?
-    @State private var blockedProfileIds: Set<Int> = Set(
-        (UserDefaults.standard.array(forKey: "hamsafar_blocked_ids") as? [Int]) ?? []
-    )
+    @State private var blockedProfileIds: Set<String> = {
+        let ud = UserDefaults.standard
+        var stored = Set(ud.stringArray(forKey: "hamsafar_blocked_public_ids") ?? [])
+        if let legacyInts = ud.array(forKey: "hamsafar_blocked_ids") as? [Int], !legacyInts.isEmpty {
+            for n in legacyInts {
+                stored.insert("\(n)")
+                stored.insert("hf-u-\(n)")
+            }
+            ud.set(Array(stored), forKey: "hamsafar_blocked_public_ids")
+            ud.removeObject(forKey: "hamsafar_blocked_ids")
+        }
+        return stored
+    }()
 
     // My Hamsafar 5-Step Biodata + Age KYC + Media Vault State
     @State private var bioStep = 0
@@ -101,7 +237,7 @@ struct HamsafarView: View {
             let g = p.string("gender").lowercased()
             if quickGenderVipPill == "Brides" && g != "female" && g != "bride" { return false }
             if quickGenderVipPill == "Grooms" && g != "male" && g != "groom" { return false }
-            if quickGenderVipPill == "VIP" && !p.bool("is_vip") { return false }
+            if quickGenderVipPill == "VIP" && !HamsafarCardHelper.isVip(p) { return false }
             return filterState.matches(p)
         }
     }
@@ -444,24 +580,24 @@ struct HamsafarView: View {
                     )
                 } else {
                     let currentProfile = deck[swipeIndex % max(1, deck.count)]
-                    let pid = currentProfile.int("id")
-                    let name = currentProfile.string("display_name", default: currentProfile.string("name", default: "Hamsafar Member"))
+                    let pid = HamsafarCardHelper.profileId(currentProfile)
+                    let name = HamsafarCardHelper.displayName(currentProfile)
                     let pAge = currentProfile.int("age", default: 26)
                     let pCity = currentProfile.string("city", default: "Dubai")
                     let pProf = currentProfile.string("profession", default: "Professional")
                     let pEdu = currentProfile.string("education", default: "Graduate")
                     let pSect = currentProfile.string("sect", default: "Sunni")
-                    let pMarital = formatHamsafarMaritalStatus(currentProfile.string("marital_status"))
-                    let pAvatar = currentProfile.string("avatar", default: currentProfile.string("photo_url"))
-                    let pBio = currentProfile.string("bio")
-                    let shouldBlur = currentProfile.bool("blur_photos") && !currentProfile.bool("is_accepted")
-                    let isVerified = currentProfile.bool("is_verified")
-                    let isVip = currentProfile.bool("is_vip")
+                    let pMarital = formatHamsafarMaritalStatus(HamsafarCardHelper.maritalStatus(currentProfile))
+                    let pAvatar = HamsafarCardHelper.photoURL(currentProfile)
+                    let pBio = currentProfile.string("bio", default: currentProfile.string("about"))
+                    let shouldBlur = HamsafarCardHelper.isBlurredOrLocked(currentProfile)
+                    let isVerified = HamsafarCardHelper.isVerified(currentProfile)
+                    let isVip = HamsafarCardHelper.isVip(currentProfile)
                     let matchScore = currentProfile.int("match_score", default: 0)
 
                     VStack(spacing: 0) {
                         ZStack(alignment: .bottomLeading) {
-                            LipslayAsyncImage(path: pAvatar)
+                            HamsafarPortraitView(url: pAvatar, name: name, isLocked: shouldBlur)
                                 .frame(height: 360)
                                 .frame(maxWidth: .infinity)
                                 .blur(radius: shouldBlur ? 18 : 0)
@@ -614,7 +750,7 @@ struct HamsafarView: View {
                                     .background(Color(hex: 0xBE123C))
                                     .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                             }
-                            .disabled(pid <= 0)
+                            .disabled(pid.isEmpty)
                         }
                         .padding(14)
                         .background(LipslayPalette.surface2)
@@ -653,9 +789,9 @@ struct HamsafarView: View {
     }
 
     private func performSwipePass(_ profile: LipslayJSON, deckCount: Int) {
-        let pid = profile.int("id")
+        let pid = HamsafarCardHelper.profileId(profile)
         Task {
-            if pid > 0 {
+            if !pid.isEmpty {
                 _ = try? await api.post("/hamsafar/interest", [
                     "target_id": pid,
                     "profile_id": pid,
@@ -744,21 +880,21 @@ struct HamsafarView: View {
     }
 
     private func hamsafarGridCard(_ profile: LipslayJSON) -> some View {
-        let name = profile.string("display_name", default: profile.string("name", default: "Hamsafar Member"))
+        let name = HamsafarCardHelper.displayName(profile)
         let pAge = profile.int("age", default: 26)
         let pCity = profile.string("city", default: "Dubai")
         let pProf = profile.string("profession", default: "Professional")
         let pEdu = profile.string("education", default: "Graduate")
         let pSect = profile.string("sect", default: "Sunni")
-        let pMarital = formatHamsafarMaritalStatus(profile.string("marital_status"))
-        let pAvatar = profile.string("avatar", default: profile.string("photo_url"))
-        let shouldBlur = profile.bool("blur_photos") && !profile.bool("is_accepted")
-        let isVerified = profile.bool("is_verified")
-        let isVip = profile.bool("is_vip")
+        let pMarital = formatHamsafarMaritalStatus(HamsafarCardHelper.maritalStatus(profile))
+        let pAvatar = HamsafarCardHelper.photoURL(profile)
+        let shouldBlur = HamsafarCardHelper.isBlurredOrLocked(profile)
+        let isVerified = HamsafarCardHelper.isVerified(profile)
+        let isVip = HamsafarCardHelper.isVip(profile)
 
         return VStack(alignment: .leading, spacing: 6) {
             ZStack(alignment: .topLeading) {
-                LipslayAsyncImage(path: pAvatar)
+                HamsafarPortraitView(url: pAvatar, name: name, isLocked: shouldBlur, compact: true)
                     .frame(height: 155)
                     .frame(maxWidth: .infinity)
                     .blur(radius: shouldBlur ? 14 : 0)
@@ -867,11 +1003,11 @@ struct HamsafarView: View {
                             activeChatPeer = HamsafarBiodataItem(json: t)
                         } label: {
                             HStack(spacing: 12) {
-                                LipslayAsyncImage(path: t.string("avatar", default: t.string("photo_url")))
+                                HamsafarPortraitView(url: HamsafarCardHelper.photoURL(t), name: HamsafarCardHelper.displayName(t, fallback: "Hamsafar Match"), compact: true)
                                     .frame(width: 48, height: 48)
                                     .clipShape(Circle())
                                 VStack(alignment: .leading, spacing: 3) {
-                                    Text(t.string("peer_name", default: t.string("display_name", default: t.string("name", default: "Hamsafar Match"))))
+                                    Text(HamsafarCardHelper.displayName(t, fallback: "Hamsafar Match"))
                                         .font(.titleSmall)
                                         .foregroundColor(LipslayPalette.ink)
                                     Text(t.string("last_message", default: t.string("message", default: "Tap to open Hamsafar chat")))
@@ -929,7 +1065,8 @@ struct HamsafarView: View {
         let platinumVal = 499.0 * discountMultiplier
         let goldFinalPrice = String(format: "%.2f", goldVal)
         let platinumFinalPrice = String(format: "%.2f", platinumVal)
-        let activeTierRaw = myProfile?.string("vip_tier", default: myProfile?.bool("is_vip") == true ? "Gold VIP" : "Free Member") ?? "Free Member"
+        let isMyVip = myProfile.map { HamsafarCardHelper.isVip($0) } ?? false
+        let activeTierRaw = myProfile?.string("vip_tier", default: myProfile?.string("vip_plan_tier", default: isMyVip ? "Gold VIP" : "Free Member")) ?? "Free Member"
         let activeTierTitle = activeTierRaw.isEmpty ? "Free Member" : activeTierRaw.replacingOccurrences(of: "_", with: " ").capitalized
 
         return ScrollView {
@@ -945,7 +1082,7 @@ struct HamsafarView: View {
 
                 if !AppConfig.APPLE_SDK_ENABLED {
                     HStack(spacing: 12) {
-                        Image(systemName: myProfile?.bool("is_vip") == true ? "crown.fill" : "person.crop.circle.badge.checkmark")
+                        Image(systemName: isMyVip ? "crown.fill" : "person.crop.circle.badge.checkmark")
                             .font(.title2)
                             .foregroundColor(Color(hex: 0xD97706))
                         VStack(alignment: .leading, spacing: 2) {
@@ -1000,7 +1137,7 @@ struct HamsafarView: View {
 
                     vipPlanCard(
                         title: "Free Member",
-                        badge: myProfile?.bool("is_vip") == true ? "STARTER TIER" : "YOUR ACTIVE TIER",
+                        badge: isMyVip ? "STARTER TIER" : "YOUR ACTIVE TIER",
                         originalPrice: nil,
                         priceLabel: "Complimentary",
                         features: [
@@ -1518,32 +1655,51 @@ struct HamsafarView: View {
     // MARK: - API Calls (Canonical `/hamsafar/me`, `/hamsafar/profile`, `/hamsafar/messages`, `/hamsafar/shortlists`, `/hamsafar/shortlist`, `?keyword=`)
 
     private func isBlocked(_ item: LipslayJSON) -> Bool {
-        let pid = item.int("id", default: item.int("peer_id", default: item.int("user_id", default: 0)))
-        return pid > 0 && blockedProfileIds.contains(pid)
+        let pid = HamsafarCardHelper.profileId(item)
+        if !pid.isEmpty && blockedProfileIds.contains(pid) { return true }
+        let uid = HamsafarCardHelper.userId(item)
+        return uid > 0 && (blockedProfileIds.contains("\(uid)") || blockedProfileIds.contains("hf-u-\(uid)"))
     }
 
     private func reportProfile(_ profile: LipslayJSON, reason: String) async {
-        let pid = profile.int("id", default: profile.int("peer_id", default: profile.int("user_id", default: 0)))
-        let name = profile.string("display_name", default: profile.string("name", default: "Member"))
-        if pid > 0 {
-            _ = try? await api.post("/hamsafar/p/\(pid)/report", ["reason": reason])
+        let pid = HamsafarCardHelper.profileId(profile)
+        let name = HamsafarCardHelper.displayName(profile, fallback: "Member")
+        guard !pid.isEmpty else {
+            statusBanner = "Unable to identify this profile to report."
+            return
         }
-        statusBanner = "🛡️ Reported \(name). Our Trust & Safety team reviews all reports within 24 hours."
+        do {
+            _ = try await api.post("/hamsafar/p/\(pid)/report", ["reason": reason])
+            statusBanner = "🛡️ Reported \(name). Our Trust & Safety team reviews all reports within 24 hours."
+        } catch {
+            statusBanner = (error as? ApiError)?.message ?? "Could not submit report right now."
+        }
     }
 
     private func blockProfile(_ profile: LipslayJSON) async {
-        let pid = profile.int("id", default: profile.int("peer_id", default: profile.int("user_id", default: 0)))
-        let name = profile.string("display_name", default: profile.string("name", default: "Member"))
-        if pid > 0 {
+        let pid = HamsafarCardHelper.profileId(profile)
+        let name = HamsafarCardHelper.displayName(profile, fallback: "Member")
+        guard !pid.isEmpty else {
+            statusBanner = "Unable to identify this profile to block."
+            return
+        }
+        do {
+            _ = try await api.post("/hamsafar/p/\(pid)/block", ["reason": "user_blocked"])
             blockedProfileIds.insert(pid)
-            UserDefaults.standard.set(Array(blockedProfileIds), forKey: "hamsafar_blocked_ids")
+            let uid = HamsafarCardHelper.userId(profile)
+            if uid > 0 {
+                blockedProfileIds.insert("\(uid)")
+                blockedProfileIds.insert("hf-u-\(uid)")
+            }
+            UserDefaults.standard.set(Array(blockedProfileIds), forKey: "hamsafar_blocked_public_ids")
             profiles.removeAll { isBlocked($0) }
             shortlistedProfiles.removeAll { isBlocked($0) }
             inboxThreads.removeAll { isBlocked($0) }
             swipeIndex = 0
-            _ = try? await api.post("/hamsafar/p/\(pid)/block", ["reason": "user_blocked"])
+            statusBanner = "🚫 Blocked \(name). Their profile and messages are now hidden."
+        } catch {
+            statusBanner = (error as? ApiError)?.message ?? "Could not block this user right now."
         }
-        statusBanner = "🚫 Blocked \(name). Their profile and messages are now hidden."
     }
 
     private func runKeywordAndFilterSearch() async {
@@ -1604,12 +1760,14 @@ struct HamsafarView: View {
         // 4. Own Biodata (`/hamsafar/me`)
         if let myRes = try? await api.get("/hamsafar/me") {
             let p = myRes.json("profile").raw != nil ? myRes.json("profile") : (myRes.json("data").raw != nil ? myRes.json("data") : myRes)
-            if !p.string("display_name").isEmpty || p.int("id") > 0 {
+            let myName = HamsafarCardHelper.displayName(p, fallback: "")
+            let myPid = HamsafarCardHelper.profileId(p)
+            if !myName.isEmpty || !myPid.isEmpty {
                 myProfile = p
-                displayName = p.string("display_name", default: session.name)
+                displayName = myName.isEmpty ? session.name : myName
                 gender = p.string("gender", default: gender)
                 if p.int("age") >= 18 { age = "\(p.int("age"))" }
-                let rawMarital = p.string("marital_status").lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+                let rawMarital = HamsafarCardHelper.maritalStatus(p).lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
                 if ["never_married", "divorced", "widowed", "awaiting_divorce"].contains(rawMarital) {
                     maritalStatus = rawMarital
                 } else if rawMarital == "single" || rawMarital == "never married" {
@@ -1622,9 +1780,12 @@ struct HamsafarView: View {
                 profession = p.string("profession", default: profession)
                 education = p.string("education", default: education)
                 sect = p.string("sect", default: sect)
-                bio = p.string("bio", default: bio)
-                partnerExpectations = p.string("partner_expectations", default: partnerExpectations)
-                blurPhotos = p.bool("blur_photos", default: blurPhotos)
+                motherTongue = p.string("mother_tongue", default: p.string("motherTongue", default: motherTongue))
+                familyValues = p.string("family_values", default: p.string("familyValues", default: familyValues))
+                bio = p.string("bio", default: p.string("about", default: bio))
+                partnerExpectations = p.string("partner_expectations", default: p.string("partnerExpectations", default: partnerExpectations))
+                let visStr = p.string("photo_visibility", default: p.string("photoVisibility")).lowercased()
+                blurPhotos = p.bool("blur_photos", default: visStr == "blurred" || visStr == "locked" || blurPhotos)
                 let rawKyc = [
                     p.string("kycStatus"),
                     p.string("verificationStatus"),
@@ -1650,16 +1811,24 @@ struct HamsafarView: View {
             DeepLinks.loginGate.stash(true)
             return
         }
-        let pid = profile.int("id")
-        if pid > 0 {
-            if (try? await api.post("/hamsafar/shortlist", ["profile_id": pid, "target_id": pid])) == nil {
-                _ = try? await api.post("/hamsafar/p/\(pid)/shortlist", [:])
+        let pid = HamsafarCardHelper.profileId(profile)
+        guard !pid.isEmpty else {
+            statusBanner = "Unable to shortlist this profile."
+            return
+        }
+        do {
+            do {
+                _ = try await api.post("/hamsafar/p/\(pid)/shortlist", [:])
+            } catch {
+                _ = try await api.post("/hamsafar/shortlist", ["profile_id": pid, "target_id": pid])
             }
+            if !shortlistedProfiles.contains(where: { HamsafarCardHelper.profileId($0) == pid }) {
+                shortlistedProfiles.append(profile)
+            }
+            statusBanner = "🔖 Profile saved to your Hamsafar Shortlist!"
+        } catch {
+            statusBanner = (error as? ApiError)?.message ?? "Could not shortlist profile right now."
         }
-        if !shortlistedProfiles.contains(where: { $0.int("id") == pid }) {
-            shortlistedProfiles.append(profile)
-        }
-        statusBanner = "🔖 Profile saved to your Hamsafar Shortlist!"
     }
 
     private func sendProposal(to profile: LipslayJSON, text: String) async {
@@ -1667,19 +1836,26 @@ struct HamsafarView: View {
             DeepLinks.loginGate.stash(true)
             return
         }
-        let pid = profile.int("id")
-        let name = profile.string("display_name", default: profile.string("name", default: "Hamsafar Match"))
-        if pid > 0 {
-            _ = try? await api.post("/hamsafar/p/\(pid)/message", ["message": text])
+        let pid = HamsafarCardHelper.profileId(profile)
+        let name = HamsafarCardHelper.displayName(profile, fallback: "Hamsafar Match")
+        guard !pid.isEmpty else {
+            statusBanner = "Unable to send proposal to this profile."
+            return
         }
-        var threadDict = profile.object ?? [:]
-        threadDict["peer_name"] = name
-        threadDict["last_message"] = text
-        let threadEntry = LipslayJSON(threadDict)
-        if !inboxThreads.contains(where: { $0.int("id") == pid && pid > 0 }) {
-            inboxThreads.insert(threadEntry, at: 0)
+        do {
+            _ = try? await api.post("/hamsafar/p/\(pid)/interest", ["message": text])
+            _ = try await api.post("/hamsafar/p/\(pid)/message", ["message": text])
+            var threadDict = profile.object ?? [:]
+            threadDict["peer_name"] = name
+            threadDict["last_message"] = text
+            let threadEntry = LipslayJSON(threadDict)
+            if !inboxThreads.contains(where: { HamsafarCardHelper.profileId($0) == pid }) {
+                inboxThreads.insert(threadEntry, at: 0)
+            }
+            statusBanner = "💌 Proposal & Salam sent to \(name)!"
+        } catch {
+            statusBanner = (error as? ApiError)?.message ?? "Could not send proposal right now."
         }
-        statusBanner = "💌 Proposal & Salam sent to \(name)!"
     }
 
     private func saveMyBiodata() async {
@@ -1856,12 +2032,12 @@ struct HamsafarChatThreadSheet: View {
 
     private let api = AppEnvironment.shared.api
 
-    private var peerId: Int {
-        peerProfile.int("peer_id", default: peerProfile.int("id", default: peerProfile.int("user_id")))
+    private var peerId: String {
+        HamsafarCardHelper.profileId(peerProfile)
     }
 
     private var peerName: String {
-        peerProfile.string("peer_name", default: peerProfile.string("display_name", default: peerProfile.string("name", default: "Hamsafar Match")))
+        HamsafarCardHelper.displayName(peerProfile, fallback: "Hamsafar Match")
     }
 
     var body: some View {
@@ -1974,7 +2150,7 @@ struct HamsafarChatThreadSheet: View {
     private func loadThread() async {
         isLoading = true
         defer { isLoading = false }
-        if peerId > 0, let res = try? await api.get("/hamsafar/messages?peer_id=\(peerId)&profile_id=\(peerId)") {
+        if !peerId.isEmpty, let res = try? await api.get("/hamsafar/messages?peer_id=\(peerId)&profile_id=\(peerId)") {
             let arr = !res.jsonArray("messages").isEmpty ? res.jsonArray("messages") : res.jsonArray("data")
             if !arr.isEmpty {
                 messages = arr
@@ -1994,10 +2170,10 @@ struct HamsafarChatThreadSheet: View {
         messages.append(LipslayJSON(["message": clean, "is_mine": true, "created_at_human": "Just now"]))
         let threadUuid = peerProfile.string("uuid", default: peerProfile.string("thread_uuid", default: peerProfile.string("conversation_uuid")))
         if !threadUuid.isEmpty {
-            if (try? await api.post("/hamsafar/messages/\(threadUuid)", ["message": clean])) == nil, peerId > 0 {
+            if (try? await api.post("/hamsafar/messages/\(threadUuid)", ["message": clean])) == nil, !peerId.isEmpty {
                 _ = try? await api.post("/hamsafar/p/\(peerId)/message", ["message": clean])
             }
-        } else if peerId > 0 {
+        } else if !peerId.isEmpty {
             _ = try? await api.post("/hamsafar/p/\(peerId)/message", ["message": clean])
         }
     }
@@ -2026,7 +2202,7 @@ struct HamsafarProfileDetailView: View {
     private let bioTabs = ["Overview", "Career", "Faith", "Family", "Partner"]
 
     var body: some View {
-        let name = profile.string("display_name", default: profile.string("name", default: "Hamsafar Member"))
+        let name = HamsafarCardHelper.displayName(profile)
         let age = profile.int("age", default: 26)
         let city = profile.string("city", default: "Dubai")
         let country = profile.string("country", default: "UAE")
@@ -2036,20 +2212,20 @@ struct HamsafarProfileDetailView: View {
         let religion = profile.string("religion", default: "Islam")
         let sect = profile.string("sect", default: "Sunni")
         let prayer = profile.string("prayer_habit", default: "Practicing")
-        let marital = formatHamsafarMaritalStatus(profile.string("marital_status"))
+        let marital = formatHamsafarMaritalStatus(HamsafarCardHelper.maritalStatus(profile))
         let nationality = profile.string("nationality", default: "UAE Resident")
-        let motherTongue = profile.string("mother_tongue", default: "Arabic / Urdu / English")
-        let familyVals = profile.string("family_values", default: "Family-Oriented")
-        let bio = profile.string("bio", default: "Educated, practicing and family-oriented individual.")
-        let partnerExp = profile.string("partner_expectations", default: "Seeking a pious, educated and caring life partner.")
-        let avatar = profile.string("avatar", default: profile.string("photo_url"))
-        let shouldBlur = profile.bool("blur_photos") && !profile.bool("is_accepted")
+        let motherTongue = profile.string("mother_tongue", default: profile.string("motherTongue", default: "Arabic / Urdu / English"))
+        let familyVals = profile.string("family_values", default: profile.string("familyValues", default: "Family-Oriented"))
+        let bio = profile.string("bio", default: profile.string("about", default: "Educated, practicing and family-oriented individual."))
+        let partnerExp = profile.string("partner_expectations", default: profile.string("partnerExpectations", default: "Seeking a pious, educated and caring life partner."))
+        let avatar = HamsafarCardHelper.photoURL(profile)
+        let shouldBlur = HamsafarCardHelper.isBlurredOrLocked(profile)
 
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     ZStack {
-                        LipslayAsyncImage(path: avatar)
+                        HamsafarPortraitView(url: avatar, name: name, isLocked: shouldBlur)
                             .frame(height: 260)
                             .frame(maxWidth: .infinity)
                             .blur(radius: shouldBlur ? 18 : 0)
@@ -2354,10 +2530,10 @@ enum HamsafarCallHelper {
             return nil
         }
 
-        let peerId = peerProfile.int("peer_id", default: peerProfile.int("id", default: peerProfile.int("user_id", default: 0)))
-        let peerUserId = peerProfile.int("user_id", default: peerProfile.int("peer_user_id", default: peerId))
-        let peerName = peerProfile.string("peer_name", default: peerProfile.string("display_name", default: peerProfile.string("name", default: "Hamsafar Match")))
-        let peerAvatar = MediaURL.resolve(peerProfile.string("avatar", default: peerProfile.string("photo_url")))
+        let peerId = HamsafarCardHelper.profileId(peerProfile)
+        let peerUserId = HamsafarCardHelper.userId(peerProfile)
+        let peerName = HamsafarCardHelper.displayName(peerProfile, fallback: "Hamsafar Match")
+        let peerAvatar = MediaURL.resolve(HamsafarCardHelper.photoURL(peerProfile))
 
         var resolvedChatUuid = [
             peerProfile.string("conversation_uuid"),
@@ -2369,7 +2545,7 @@ enum HamsafarCallHelper {
         let api = AppEnvironment.shared.api
         if resolvedChatUuid.isEmpty || Int(resolvedChatUuid) != nil {
             var initPayload: [String: Any] = [:]
-            if peerId > 0 {
+            if !peerId.isEmpty {
                 initPayload["profile_id"] = peerId
                 initPayload["peer_id"] = peerId
             }
@@ -2756,12 +2932,12 @@ struct HamsafarPhotoVaultSheet: View {
 
     private let api = AppEnvironment.shared.api
 
-    private var targetId: Int {
-        peerProfile.int("id", default: peerProfile.int("peer_id", default: peerProfile.int("user_id", default: 0)))
+    private var targetId: String {
+        HamsafarCardHelper.profileId(peerProfile)
     }
 
     private var targetName: String {
-        peerProfile.string("display_name", default: peerProfile.string("name", default: "Member"))
+        HamsafarCardHelper.displayName(peerProfile, fallback: "Member")
     }
 
     var body: some View {
@@ -2809,9 +2985,9 @@ struct HamsafarPhotoVaultSheet: View {
                                 .padding()
                         }
                     } else {
-                        let avatar = peerProfile.string("avatar", default: peerProfile.string("photo_url"))
+                        let avatar = HamsafarCardHelper.photoURL(peerProfile)
                         ZStack {
-                            LipslayAsyncImage(path: avatar)
+                            HamsafarPortraitView(url: avatar, name: targetName, isLocked: true)
                                 .frame(height: 220)
                                 .frame(maxWidth: .infinity)
                                 .blur(radius: 18)
@@ -2921,7 +3097,7 @@ struct HamsafarPhotoVaultSheet: View {
             "peer_id": targetId,
             "message": requestNote.trimmingCharacters(in: .whitespacesAndNewlines)
         ]
-        if targetId > 0 {
+        if !targetId.isEmpty {
             _ = try? await api.post("/hamsafar/p/\(targetId)/photo-request", payload)
         }
         accessRequested = true

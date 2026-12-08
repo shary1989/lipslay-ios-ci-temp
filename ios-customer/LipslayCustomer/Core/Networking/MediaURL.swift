@@ -14,6 +14,7 @@ enum MediaURL {
         let cleanPath = path
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .replacingOccurrences(of: "/img/staff-images/", with: "/staff-images/")
+            .replacingOccurrences(of: "/images/categories/", with: "/images/home-cats/")
             .replacingOccurrences(of: "/staff-images/nazia.jpg", with: "/images/specialists/nazia.webp")
             .replacingOccurrences(of: "65b4ab5461f775e092169a6c27c44bd3.jpg", with: "/images/specialists/nazia.webp")
             .replacingOccurrences(of: "/staff-images/simran.jpg", with: "/images/specialists/simran.webp")
@@ -24,7 +25,8 @@ enum MediaURL {
             .replacingOccurrences(of: "ali_profile.jpg", with: "/images/specialists/mr-ali.webp")
 
         if cleanPath.isEmpty || cleanPath.caseInsensitiveCompare("null") == .orderedSame
-            || cleanPath.caseInsensitiveCompare("nil") == .orderedSame {
+            || cleanPath.caseInsensitiveCompare("nil") == .orderedSame
+            || cleanPath.lowercased().hasPrefix("data:image/") {
             return ""
         }
         if cleanPath.hasPrefix("file://") || cleanPath.hasPrefix("content://") {

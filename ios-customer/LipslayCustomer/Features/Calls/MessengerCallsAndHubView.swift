@@ -142,6 +142,7 @@ struct MessengerCallsAndHubView: View {
                 .font(.labelSmall)
                 .foregroundColor(LipslayPalette.mute)
                 .lineLimit(1)
+                .minimumScaleFactor(0.82)
             }
 
             Spacer()
@@ -216,6 +217,7 @@ struct MessengerCallsAndHubView: View {
                         .font(.caption2)
                         .foregroundColor(LipslayPalette.mute)
                         .lineLimit(1)
+                        .minimumScaleFactor(0.82)
                 }
                 .padding(14)
                 .frame(maxWidth: .infinity, minHeight: 108, alignment: .leading)
@@ -291,6 +293,7 @@ struct MessengerCallsAndHubView: View {
                         .font(.caption2)
                         .foregroundColor(LipslayPalette.mute)
                         .lineLimit(1)
+                        .minimumScaleFactor(0.82)
                 }
                 .padding(14)
                 .frame(maxWidth: .infinity, minHeight: 108, alignment: .leading)

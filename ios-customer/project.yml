@@ -56,3 +56,32 @@ targets:
       - package: WebRTC
         product: WebRTC
       # GoogleMobileAds gated via #if canImport(GoogleMobileAds) until App Privacy Tracking is ticked in ASC UI
+  LipslayCustomerUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: LipslayCustomerUITests
+    dependencies:
+      - target: LipslayCustomer
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.lipslay.uitests.customer
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_VERSION: "5.10"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        TEST_TARGET_NAME: LipslayCustomer
+schemes:
+  LipslayCustomer:
+    build:
+      targets:
+        LipslayCustomer: [run, test, profile, analyze, archive]
+        LipslayCustomerUITests: [test]
+    run:
+      config: Debug
+    test:
+      config: Debug
+      targets:
+        - LipslayCustomerUITests
+    archive:
+      config: Release

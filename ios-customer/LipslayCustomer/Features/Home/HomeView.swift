@@ -20,19 +20,38 @@ struct HomeView: View {
     @ObservedObject private var draft = BookingDraftStore.shared
     @ObservedObject private var theme = ThemeManager.shared
 
+    private enum ActiveHomeSheet: Identifiable {
+        case bookingWizard
+        case powerPass
+        case shop
+        case reels
+        case postTask
+        case allZones
+        case hamsafar
+        case notifications
+        case login
+        case sponsor(BentoSponsorShowcaseItem)
+
+        var id: String {
+            switch self {
+            case .bookingWizard: return "bookingWizard"
+            case .powerPass: return "powerPass"
+            case .shop: return "shop"
+            case .reels: return "reels"
+            case .postTask: return "postTask"
+            case .allZones: return "allZones"
+            case .hamsafar: return "hamsafar"
+            case .notifications: return "notifications"
+            case .login: return "login"
+            case .sponsor(let item): return "sponsor_\(item.id)"
+            }
+        }
+    }
+
     @State private var search = ""
     @State private var selectedScope = "beauty"
     @State private var selectedZoneLabel: String = ""
-    @State private var showBookingWizard = false
-    @State private var showPowerPass = false
-    @State private var showShop = false
-    @State private var showReels = false
-    @State private var showPostTask = false
-    @State private var showAllZonesModal = false
-    @State private var showHamsafar = false
-    @State private var showNotifications = false
-    @State private var showLoginSheet = false
-    @State private var activeSponsor: BentoSponsorShowcaseItem?
+    @State private var activeHomeSheet: ActiveHomeSheet?
     @State private var copiedPromoCode: String?
 
     private let columns = [
@@ -82,57 +101,68 @@ struct HomeView: View {
 
             if draft.totalCount > 0 {
                 BookingFloatingCartBar {
-                    showBookingWizard = true
+                    activeHomeSheet = .bookingWizard
                 }
             }
         }
         .navigationBarHidden(true)
-        .sheet(isPresented: $showBookingWizard) { BookingWizardView() }
-        .sheet(isPresented: $showPowerPass) { RewardsHubView() }
-        .sheet(isPresented: $showShop) { ShopView() }
-        .sheet(isPresented: $showReels) { ReelsView() }
-        .sheet(isPresented: $showPostTask) { PostTaskView() }
-        .sheet(isPresented: $showAllZonesModal) {
-            HomeAllZonesModalView(selectedZoneLabel: $selectedZoneLabel)
-        }
-        .sheet(isPresented: $showHamsafar) { HamsafarView() }
-        .sheet(isPresented: $showNotifications) { CustomerNotificationsSheet() }
-        .sheet(isPresented: $showLoginSheet) {
-            LoginView(vm: AppEnvironment.shared.auth) {
-                showLoginSheet = false
+        .sheet(item: $activeHomeSheet) { sheet in
+            switch sheet {
+            case .bookingWizard:
+                BookingWizardView()
+            case .powerPass:
+                RewardsHubView()
+            case .shop:
+                ShopView()
+            case .reels:
+                ReelsView()
+            case .postTask:
+                PostTaskView()
+            case .allZones:
+                HomeAllZonesModalView(selectedZoneLabel: $selectedZoneLabel)
+            case .hamsafar:
+                HamsafarView()
+            case .notifications:
+                CustomerNotificationsSheet()
+            case .login:
+                LoginView(vm: AppEnvironment.shared.auth) {
+                    activeHomeSheet = nil
+                }
+            case .sponsor(let sponsor):
+                BentoSponsorDetailSheet(sponsor: sponsor)
             }
-        }
-        .sheet(item: $activeSponsor) { sponsor in
-            BentoSponsorDetailSheet(sponsor: sponsor)
         }
     }
 
     // MARK: - Header with 7 UAE Emirates Switcher, Quick Login, Notifications & Theme Toggle
 
     private var header: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 7) {
             if isPushed {
                 Button {
                     dismiss()
                 } label: {
                     Image(systemName: "chevron.left")
-                        .font(.system(size: 16, weight: .bold))
+                        .font(.system(size: 15, weight: .bold))
                         .foregroundColor(LipslayPalette.ink)
-                        .frame(width: 34, height: 34)
+                        .frame(width: 32, height: 32)
                         .background(LipslayPalette.surface2)
                         .clipShape(Circle())
                 }
             }
 
-            HStack(spacing: 8) {
+            HStack(spacing: 7) {
                 Circle()
                     .fill(LipslayGradients.coralCta)
-                    .frame(width: 34, height: 34)
-                    .overlay(Text("L").font(.system(size: 16, weight: .bold)).foregroundColor(.white))
+                    .frame(width: 32, height: 32)
+                    .overlay(Text("L").font(.system(size: 15, weight: .bold)).foregroundColor(.white))
                 VStack(alignment: .leading, spacing: 1) {
-                    Text("Lipslay").font(.titleLarge).foregroundColor(LipslayPalette.ink)
+                    Text("Lipslay")
+                        .font(.titleLarge)
+                        .foregroundColor(LipslayPalette.ink)
+                        .lineLimit(1)
                     Button {
-                        showAllZonesModal = true
+                        activeHomeSheet = .allZones
                     } label: {
                         HStack(spacing: 3) {
                             Image(systemName: "mappin.and.ellipse")
@@ -142,6 +172,7 @@ struct HomeView: View {
                                 .font(.labelMedium)
                                 .foregroundColor(LipslayPalette.mute)
                                 .lineLimit(1)
+                                .minimumScaleFactor(0.78)
                             Image(systemName: "chevron.down")
                                 .font(.system(size: 9, weight: .bold))
                                 .foregroundColor(LipslayPalette.mute)
@@ -149,52 +180,58 @@ struct HomeView: View {
                     }
                     .buttonStyle(.plain)
                 }
+                .layoutPriority(1)
             }
 
-            Spacer()
+            Spacer(minLength: 4)
 
             if !session.isLoggedIn {
                 Button {
-                    showLoginSheet = true
+                    activeHomeSheet = .login
                 } label: {
                     Text("⚡ Quick Login")
-                        .font(.system(size: 11, weight: .bold))
+                        .font(.system(size: 10.5, weight: .bold))
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                         .foregroundColor(.white)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 7)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
                         .background(LipslayPalette.coral)
                         .clipShape(Capsule())
                 }
             }
 
-            Button(action: { showShop = true }) {
+            Button(action: { activeHomeSheet = .shop }) {
                 Image(systemName: "bag.fill")
-                    .font(.system(size: 15))
+                    .font(.system(size: 14))
                     .foregroundColor(LipslayPalette.navBlue)
-                    .frame(width: 34, height: 34)
+                    .frame(width: 32, height: 32)
                     .background(LipslayPalette.surface2)
                     .clipShape(Circle())
             }
+            .accessibilityLabel("Beauty Shop")
 
-            Button(action: { showNotifications = true }) {
+            Button(action: { activeHomeSheet = .notifications }) {
                 Image(systemName: "bell.fill")
-                    .font(.system(size: 15))
+                    .font(.system(size: 14))
                     .foregroundColor(LipslayPalette.coral)
-                    .frame(width: 34, height: 34)
+                    .frame(width: 32, height: 32)
                     .background(LipslayPalette.surface2)
                     .clipShape(Circle())
             }
+            .accessibilityLabel("Notifications")
 
             Button(action: { theme.toggle() }) {
                 Image(systemName: theme.isDark ? "sun.max.fill" : "moon.fill")
-                    .font(.system(size: 15))
+                    .font(.system(size: 14))
                     .foregroundColor(LipslayPalette.ink)
-                    .frame(width: 34, height: 34)
+                    .frame(width: 32, height: 32)
                     .background(LipslayPalette.surface2)
                     .clipShape(Circle())
             }
+            .accessibilityLabel("Toggle Theme")
         }
-        .padding(.horizontal, 20)
+        .padding(.horizontal, 16)
         .padding(.top, 8)
     }
 
@@ -408,19 +445,19 @@ struct HomeView: View {
                 .buttonStyle(.plain)
 
                 quickPill(icon: "heart.circle.fill", title: "💍 Hamsafar Matrimony", color: Color(hex: 0xBE123C)) {
-                    showHamsafar = true
+                    activeHomeSheet = .hamsafar
                 }
                 quickPill(icon: "bolt.shield.fill", title: "Power Pass 2x", color: LipslayPalette.luxeGold) {
-                    showPowerPass = true
+                    activeHomeSheet = .powerPass
                 }
                 quickPill(icon: "bag.fill", title: "Beauty Shop Mall", color: LipslayPalette.coral) {
-                    showShop = true
+                    activeHomeSheet = .shop
                 }
                 quickPill(icon: "play.tv.fill", title: "Beauty Reels", color: LipslayPalette.rose) {
-                    showReels = true
+                    activeHomeSheet = .reels
                 }
                 quickPill(icon: "doc.text.magnifyingglass", title: "Post Custom Task", color: LipslayPalette.navBlue) {
-                    showPostTask = true
+                    activeHomeSheet = .postTask
                 }
             }
             .padding(.horizontal, 20)
@@ -472,7 +509,14 @@ struct HomeView: View {
                     ForEach(cats) { cat in
                         if cat.slug.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "hamsafar" {
                             Button {
-                                showHamsafar = true
+                                activeHomeSheet = .hamsafar
+                            } label: {
+                                CategoryCard(category: cat)
+                            }
+                            .buttonStyle(.plain)
+                        } else if isRetailShopCategory(cat) {
+                            Button {
+                                activeHomeSheet = .shop
                             } label: {
                                 CategoryCard(category: cat)
                             }
@@ -492,6 +536,14 @@ struct HomeView: View {
                 ProgressView().frame(maxWidth: .infinity).padding()
             }
         }
+    }
+
+    private func isRetailShopCategory(_ cat: HomeCategory) -> Bool {
+        let k = cat.kind.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        if ["shop", "market", "restaurant", "ecommerce"].contains(k) { return true }
+        let s = "\(cat.name) \(cat.slug)".lowercased()
+        let retailKeywords = ["drinks", "beverage", "grocery", "supermarket", "general-store", "gift-shop", "odd-shop", "food-dining", "restaurant"]
+        return retailKeywords.contains { s.contains($0) }
     }
 
     private func normalizeSearch(_ text: String) -> String {
@@ -533,6 +585,9 @@ struct HomeView: View {
                     return s.contains("clean") || s.contains("maid")
                 }
             }
+            if selectedScope == "beauty" {
+                return sanitized.filter { !isRetailShopCategory($0) }
+            }
             return sanitized
         }()
 
@@ -555,7 +610,7 @@ struct HomeView: View {
                     .foregroundColor(LipslayPalette.ink)
                 Spacer()
                 Button {
-                    showAllZonesModal = true
+                    activeHomeSheet = .allZones
                 } label: {
                     HStack(spacing: 4) {
                         Image(systemName: "map.fill")
@@ -719,7 +774,7 @@ struct HomeView: View {
                     HStack(spacing: 12) {
                         ForEach(sponsors) { sponsor in
                             Button {
-                                activeSponsor = sponsor
+                                activeHomeSheet = .sponsor(sponsor)
                             } label: {
                                 VStack(alignment: .leading, spacing: 8) {
                                     HStack {
@@ -776,7 +831,7 @@ struct HomeView: View {
 
     private var powerPassBanner: some View {
         Button {
-            showPowerPass = true
+            activeHomeSheet = .powerPass
         } label: {
             HStack(spacing: 14) {
                 Circle()

@@ -262,11 +262,46 @@ jobs:
 
           cat "$REPORT" >> "$GITHUB_STEP_SUMMARY"
           xcrun simctl terminate "$SIM_UDID" "$SIM_BUNDLE" 2>/dev/null || true
+
+          UITEST_EXIT=0
+          if [ "$APP_ID" = "customer" ]; then
+            mkdir -p screenshots/click_audit
+            set +e
+            set -o pipefail
+            xcodebuild test \
+              -project "${SCHEME}.xcodeproj" \
+              -scheme "${SCHEME}" \
+              -configuration Debug \
+              -destination "id=$SIM_UDID" \
+              -derivedDataPath build/sim \
+              -clonedSourcePackagesDirPath build/device/SourcePackages \
+              -only-testing:LipslayCustomerUITests/CustomerExplorerUITests \
+              CODE_SIGNING_ALLOWED=NO 2>&1 | tee build/uitest.log
+            UITEST_EXIT=$?
+            set +o pipefail
+            set -e
+            SHOT_DIR=$(grep "EXPLORER_SHOT_DIR|" build/uitest.log | tail -n1 | cut -d'|' -f2 | tr -d '\r')
+            if [ -n "$SHOT_DIR" ] && [ -d "$SHOT_DIR" ]; then
+              cp -R "$SHOT_DIR"/* screenshots/click_audit/ || true
+              for f in screenshots/click_audit/*.png; do
+                [ -f "$f" ] && sips -Z 1280 "$f" >/dev/null 2>&1 || true
+              done
+            fi
+            grep "EXPLORER|" build/uitest.log > screenshots/click_audit/explorer_log.txt || true
+            if [ -f screenshots/click_audit/click_audit_report.md ]; then
+              cat screenshots/click_audit/click_audit_report.md >> "$GITHUB_STEP_SUMMARY"
+            fi
+          fi
+
           xcrun simctl shutdown "$SIM_UDID" || true
 
           if [ "$FAIL_COUNT" -gt 0 ]; then
             echo "ERROR: ${FAIL_COUNT} screen(s) crashed during UI test!"
             exit 1
+          fi
+          if [ "$UITEST_EXIT" -ne 0 ]; then
+            echo "ERROR: LipslayCustomerUITests exited with code ${UITEST_EXIT}!"
+            exit "$UITEST_EXIT"
           fi
 
       - name: Upload All-Screen UI Screenshots & Test Report
@@ -274,5 +309,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: ios-ui-screenshots-${{ matrix.app.id }}
-          path: ${{ matrix.app.dir }}/screenshots/*
+          path: |
+            ${{ matrix.app.dir }}/screenshots/**
           if-no-files-found: error
