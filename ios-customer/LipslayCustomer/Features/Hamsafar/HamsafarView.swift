@@ -1066,7 +1066,11 @@ struct HamsafarView: View {
         let goldFinalPrice = String(format: "%.2f", goldVal)
         let platinumFinalPrice = String(format: "%.2f", platinumVal)
         let isMyVip = myProfile.map { HamsafarCardHelper.isVip($0) } ?? false
-        let activeTierRaw = myProfile?.string("vip_tier", default: myProfile?.string("vip_plan_tier", default: isMyVip ? "Gold VIP" : "Free Member")) ?? "Free Member"
+        let fallbackTier = isMyVip ? "Gold VIP" : "Free Member"
+        let activeTierRaw = myProfile?.string(
+            "vip_tier",
+            default: myProfile?.string("vip_plan_tier", default: fallbackTier) ?? fallbackTier
+        ) ?? fallbackTier
         let activeTierTitle = activeTierRaw.isEmpty ? "Free Member" : activeTierRaw.replacingOccurrences(of: "_", with: " ").capitalized
 
         return ScrollView {
