@@ -189,7 +189,7 @@ final class CustomerExplorerUITests: XCTestCase {
         // Quick-Offer pill
         XCTAssertTrue(openTab("Chats"))
         if tapButton(containing: "AED 99 Massage", timeout: 3) {
-            sleep(1.5)
+            Thread.sleep(forTimeInterval: 1.5)
             capture("quick_offer_chat_sheet")
             record("Chats -> AED 99 Massage Pill", status: "PASS", note: "Quick chat sheet opened")
             dismissAnything()
@@ -217,14 +217,14 @@ final class CustomerExplorerUITests: XCTestCase {
             sleep(1)
 
             if tapButton(containing: "Dubai", timeout: 2.5) || tapButton(containing: "1,623 UAE Zones", timeout: 2) {
-                sleep(1.5)
+                Thread.sleep(forTimeInterval: 1.5)
                 capture("home_uae_zones_city_picker")
                 record("Home -> City & Zones Picker", status: "PASS", note: "GeoCityStore zones sheet opened")
                 dismissAnything()
             }
 
             if tapButton(exact: "Notifications", timeout: 2.5) {
-                sleep(1.5)
+                Thread.sleep(forTimeInterval: 1.5)
                 _ = tapButton(containing: "Bookings", timeout: 1.5)
                 sleep(1)
                 capture("home_notifications_filtered")
@@ -245,7 +245,7 @@ final class CustomerExplorerUITests: XCTestCase {
 
         // 2) Lipslay AI tab
         XCTAssertTrue(openTab("Lipslay AI"), "Lipslay AI tab must be reachable")
-        sleep(1.5)
+        Thread.sleep(forTimeInterval: 1.5)
         capture("lipslay_ai_root")
         if tapButton(containing: "Packages", timeout: 3) {
             sleep(3)
@@ -286,14 +286,14 @@ final class CustomerExplorerUITests: XCTestCase {
         }
 
         if tapButton(exact: "Search Reels", timeout: 2.5) {
-            sleep(1.5)
+            Thread.sleep(forTimeInterval: 1.5)
             capture("reels_search_sheet")
             record("Reels -> Search Sheet", status: "PASS", note: "Search sheet opened")
             dismissAnything()
         }
 
         if tapButton(exact: "More", timeout: 2.5) {
-            sleep(1.5)
+            Thread.sleep(forTimeInterval: 1.5)
             capture("reels_safety_sheet")
             record("Reels -> More/Safety Sheet", status: "PASS", note: "Report/Block sheet opened")
             dismissAnything()
@@ -307,7 +307,7 @@ final class CustomerExplorerUITests: XCTestCase {
             dismissAnything()
         } else if let chat = findButton(containing: "Chat", timeout: 2.5) {
             chat.tap()
-            sleep(1.5)
+            Thread.sleep(forTimeInterval: 1.5)
             capture("reels_chat_opened")
             record("Reels -> Tap Chat CTA", status: "PASS", note: "Opened Chat / Login gate from Reel")
             dismissAnything()
@@ -319,7 +319,7 @@ final class CustomerExplorerUITests: XCTestCase {
         capture("calls_and_me_root")
 
         if tapButton(containing: "My Bookings", timeout: 3) {
-            sleep(1.5)
+            Thread.sleep(forTimeInterval: 1.5)
             capture("calls_me_bookings")
             record("Calls & Me -> My Bookings", status: "PASS", note: "Bookings view opened")
             dismissAnything()
@@ -327,7 +327,7 @@ final class CustomerExplorerUITests: XCTestCase {
 
         XCTAssertTrue(openTab("Calls & Me"))
         if tapButton(containing: "Wallet", timeout: 3) {
-            sleep(1.5)
+            Thread.sleep(forTimeInterval: 1.5)
             capture("calls_me_wallet")
             record("Calls & Me -> Wallet", status: "PASS", note: "Wallet view opened")
             dismissAnything()
@@ -335,7 +335,7 @@ final class CustomerExplorerUITests: XCTestCase {
 
         XCTAssertTrue(openTab("Calls & Me"))
         if tapButton(containing: "Perks", timeout: 3) {
-            sleep(1.5)
+            Thread.sleep(forTimeInterval: 1.5)
             capture("calls_me_rewards_perks")
             _ = tapButton(containing: "Partner & Affiliate", timeout: 2)
             sleep(1)
