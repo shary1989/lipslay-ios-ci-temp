@@ -1,0 +1,278 @@
+name: iOS Full UI Test & All-Screen Simulator Screenshot Tour
+
+on:
+  workflow_dispatch:
+    inputs:
+      app:
+        description: "Which app(s) to UI-test and screenshot (all, customer, staff, driver, partnerhub)"
+        required: false
+        default: "all"
+
+permissions:
+  contents: read
+
+jobs:
+  ui-screenshot-tour:
+    name: UI Test & Screenshots (${{ matrix.app.label }})
+    runs-on: macos-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        app:
+          - id: customer
+            label: Lipslay Customer
+            dir: ios-customer
+            scheme: LipslayCustomer
+            cache_prefix: spm
+          - id: staff
+            label: Lipslay Staff
+            dir: ios-staff
+            scheme: LipslayStaff
+            cache_prefix: spm-staff
+          - id: driver
+            label: Lipslay Driver Partner
+            dir: ios-driver
+            scheme: LipslayDriver
+            cache_prefix: spm-driver
+          - id: partnerhub
+            label: Lipslay Partner Hub
+            dir: ios-affiliate
+            scheme: LipslayPartnerHub
+            cache_prefix: spm-partner
+
+    steps:
+      - name: Checkout Repository
+        if: ${{ (github.event.inputs.app || 'all') == 'all' || github.event.inputs.app == matrix.app.id }}
+        uses: actions/checkout@v4
+
+      - name: Select Latest Stable Xcode & Install XcodeGen
+        if: ${{ (github.event.inputs.app || 'all') == 'all' || github.event.inputs.app == matrix.app.id }}
+        working-directory: ${{ matrix.app.dir }}
+        run: |
+          sudo xcode-select -s /Applications/Xcode.app
+          xcodebuild -version
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+
+      - name: Cache Swift Package Manager Checkouts
+        if: ${{ (github.event.inputs.app || 'all') == 'all' || github.event.inputs.app == matrix.app.id }}
+        uses: actions/cache@v4
+        with:
+          path: ${{ matrix.app.dir }}/build/device/SourcePackages
+          key: ${{ runner.os }}-${{ matrix.app.cache_prefix }}-${{ hashFiles(format('{0}/project.yml', matrix.app.dir)) }}
+          restore-keys: |
+            ${{ runner.os }}-${{ matrix.app.cache_prefix }}-
+            ${{ runner.os }}-spm-
+
+      - name: Build Debug App & Run All-Screen Live UI Test + Screenshot Capture
+        if: ${{ (github.event.inputs.app || 'all') == 'all' || github.event.inputs.app == matrix.app.id }}
+        working-directory: ${{ matrix.app.dir }}
+        env:
+          APP_ID: ${{ matrix.app.id }}
+          SCHEME: ${{ matrix.app.scheme }}
+        run: |
+          set -e
+          mkdir -p build screenshots
+          xcodegen generate
+
+          SIM_INFO=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          d = json.load(sys.stdin).get("devices", {})
+          preferred = []
+          fallback = []
+          for runtime, devs in sorted(d.items(), reverse=True):
+              if "iOS" not in runtime:
+                  continue
+              for x in devs:
+                  name = x.get("name", "")
+                  if not x.get("isAvailable") or "iPhone" not in name:
+                      continue
+                  if "Duo" not in name and "Fold" not in name and "SE" not in name:
+                      preferred.append((x["udid"], name, runtime))
+                  elif "Duo" not in name and "Fold" not in name:
+                      fallback.append((x["udid"], name, runtime))
+                  else:
+                      fallback.append((x["udid"], name, runtime))
+          chosen = (preferred or fallback)[0]
+          print(f"{chosen[0]}|{chosen[1]}|{chosen[2]}")
+          ')
+          SIM_UDID=$(echo "$SIM_INFO" | cut -d'|' -f1)
+          SIM_NAME=$(echo "$SIM_INFO" | cut -d'|' -f2)
+          echo "Selected Simulator: $SIM_NAME ($SIM_UDID)"
+
+          xcrun simctl boot "$SIM_UDID" || true
+
+          xcodebuild build \
+            -quiet \
+            -project "${SCHEME}.xcodeproj" \
+            -scheme "${SCHEME}" \
+            -configuration Debug \
+            -destination "id=$SIM_UDID" \
+            -derivedDataPath build/sim \
+            -clonedSourcePackagesDirPath build/device/SourcePackages \
+            CODE_SIGNING_ALLOWED=NO
+
+          xcrun simctl bootstatus "$SIM_UDID" -b
+
+          SIM_APP="build/sim/Build/Products/Debug-iphonesimulator/${SCHEME}.app"
+          SIM_BUNDLE=$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$SIM_APP/Info.plist")
+          xcrun simctl install "$SIM_UDID" "$SIM_APP"
+
+          # Pre-grant TCC permissions so system prompts never obstruct screens
+          for perm in contacts photos photos-add location location-always microphone camera; do
+            xcrun simctl privacy "$SIM_UDID" grant "$perm" "$SIM_BUNDLE" 2>/dev/null || true
+          done
+
+          # Clean keynote status bar
+          xcrun simctl status_bar "$SIM_UDID" override \
+            --time "9:41" \
+            --batteryState charged \
+            --batteryLevel 100 \
+            --cellularMode active \
+            --cellularBars 4 \
+            --wifiBars 3 || true
+
+          case "$APP_ID" in
+            customer)
+              SCREENS=(
+                "01_customer_chats_light|chats|light|4"
+                "02_customer_chats_dark|chats|dark|3"
+                "03_customer_lipslay_ai|ai|light|3"
+                "04_customer_reels_feed|reels|dark|5"
+                "05_customer_live_pk_stage|live_stage|dark|3"
+                "06_customer_calls_and_me_hub|calls_me|light|4"
+                "07_customer_home_discovery|home|light|5"
+                "08_customer_agencies_directory|agencies|light|5"
+                "09_customer_shop_and_b2b|shop|light|5"
+                "10_customer_hamsafar_matrimony|hamsafar|light|5"
+                "11_customer_jobs_hub|jobs|light|4"
+                "12_customer_wallet_and_watch_earn|wallet|light|4"
+                "13_customer_rewards_power_pass|rewards|light|4"
+                "14_customer_complaints_center|complaints|light|3"
+                "15_customer_chat_vault_pin|vault_pin|dark|3"
+                "16_customer_poll_composer|poll_create|light|3"
+                "17_customer_webrtc_video_call|webrtc_call|dark|3"
+              )
+              ;;
+            staff)
+              SCREENS=(
+                "01_staff_login_light|login|light|3"
+                "02_staff_login_dark|login|dark|3"
+                "03_staff_home_console_light|home|light|4"
+                "04_staff_home_console_dark|home|dark|3"
+                "05_staff_jobs_schedule|jobs|light|3"
+                "06_staff_chat_inbox_vault|chat|light|3"
+                "07_staff_reels_studio|reels|dark|5"
+                "08_staff_live_cohost_pk_stage|live_stage|dark|3"
+                "09_staff_me_profile|me|light|3"
+                "10_staff_crm_console|crm|light|3"
+                "11_staff_rota_timeline|rota|light|3"
+                "12_staff_wallet_iban_payouts|wallet|light|3"
+                "13_staff_grow_hub|grow|light|3"
+                "14_staff_onboarding_wizard|onboarding|light|3"
+                "15_staff_chat_vault_pin|vault_pin|dark|3"
+                "16_staff_poll_composer|poll_create|light|3"
+              )
+              ;;
+            driver)
+              SCREENS=(
+                "01_driver_login_light|login|light|3"
+                "02_driver_login_dark|login|dark|3"
+                "03_driver_jobs_dispatch_light|jobs|light|4"
+                "04_driver_jobs_dispatch_dark|jobs|dark|3"
+                "05_driver_b2b_wholesale|b2b|light|4"
+                "06_driver_chat_inbox|chat|light|3"
+                "07_driver_poll_composer|poll_create|light|3"
+                "08_driver_reels_feed|reels|dark|5"
+                "09_driver_live_pk_stage|live_stage|dark|3"
+                "10_driver_profile_analytics|profile|light|3"
+                "11_driver_earnings_wallet|earnings|light|3"
+                "12_driver_withdraw_iban|withdraw|light|3"
+                "13_driver_power_pass_rewards|rewards|light|3"
+              )
+              ;;
+            partnerhub)
+              SCREENS=(
+                "01_partner_marketplace_light|marketplace|light|5"
+                "02_partner_marketplace_dark|marketplace|dark|4"
+                "03_partner_reels_affiliate|reels|dark|5"
+                "04_partner_messenger_inbox|chats|light|4"
+                "05_partner_quick_create_sheet|quick_create|dark|3"
+                "06_partner_studio_console|studio|light|4"
+                "07_partner_loyalty_vault|loyalty|light|4"
+                "08_partner_unified_wallet|wallet|light|4"
+                "09_partner_multi_live_comment_dm|multi_live|dark|3"
+                "10_partner_link_studio|link_studio|light|3"
+                "11_partner_quick_lead_sales|quick_lead|light|3"
+                "12_partner_expert_boost|expert_boost|light|3"
+                "13_partner_creator_toolkit|toolkit|light|3"
+                "14_partner_auth_signin_sheet|auth_signin|light|3"
+              )
+              ;;
+          esac
+
+          REPORT="screenshots/report_${APP_ID}.md"
+          echo "# UI Test Report — ${SCHEME} (${SIM_NAME})" > "$REPORT"
+          echo "" >> "$REPORT"
+          echo "| # | File | Screen Key | Mode | PID | Result |" >> "$REPORT"
+          echo "|---|---|---|---|---|---|" >> "$REPORT"
+
+          FAIL_COUNT=0
+          IDX=0
+          for entry in "${SCREENS[@]}"; do
+            IDX=$((IDX + 1))
+            FILE_STEM=$(echo "$entry" | cut -d'|' -f1)
+            SCREEN_KEY=$(echo "$entry" | cut -d'|' -f2)
+            APPEARANCE=$(echo "$entry" | cut -d'|' -f3)
+            WAIT_SEC=$(echo "$entry" | cut -d'|' -f4)
+
+            xcrun simctl terminate "$SIM_UDID" "$SIM_BUNDLE" 2>/dev/null || true
+            sleep 0.7
+            xcrun simctl ui "$SIM_UDID" appearance "$APPEARANCE" || true
+            LAUNCH_OUT=$(xcrun simctl launch "$SIM_UDID" "$SIM_BUNDLE" -uiTourScreen "$SCREEN_KEY")
+            APP_PID=$(echo "$LAUNCH_OUT" | awk -F': ' '{print $2}' | tr -d '[:space:]')
+            sleep "$WAIT_SEC"
+
+            OUT_PNG="screenshots/${FILE_STEM}.png"
+            ATTEMPT=0
+            while [ "$ATTEMPT" -lt 4 ]; do
+              ATTEMPT=$((ATTEMPT + 1))
+              xcrun simctl io "$SIM_UDID" screenshot --display=internal "$OUT_PNG" 2>/dev/null || \
+                xcrun simctl io "$SIM_UDID" screenshot "$OUT_PNG"
+              sips -Z 1280 "$OUT_PNG" >/dev/null 2>&1 || true
+              FSIZE=$(wc -c < "$OUT_PNG" | tr -d '[:space:]')
+              if [ "${FSIZE:-0}" -ge 45000 ]; then
+                break
+              fi
+              sleep 2.5
+            done
+
+            if kill -0 "$APP_PID" 2>/dev/null; then
+              STATUS="PASS"
+            else
+              STATUS="CRASHED"
+              FAIL_COUNT=$((FAIL_COUNT + 1))
+            fi
+
+            echo "[${STATUS}] ${FILE_STEM} (screen=${SCREEN_KEY}, mode=${APPEARANCE}, pid=${APP_PID})"
+            echo "| ${IDX} | \`${FILE_STEM}.png\` | \`${SCREEN_KEY}\` | \`${APPEARANCE}\` | \`${APP_PID}\` | **${STATUS}** |" >> "$REPORT"
+          done
+
+          cat "$REPORT" >> "$GITHUB_STEP_SUMMARY"
+          xcrun simctl terminate "$SIM_UDID" "$SIM_BUNDLE" 2>/dev/null || true
+          xcrun simctl shutdown "$SIM_UDID" || true
+
+          if [ "$FAIL_COUNT" -gt 0 ]; then
+            echo "ERROR: ${FAIL_COUNT} screen(s) crashed during UI test!"
+            exit 1
+          fi
+
+      - name: Upload All-Screen UI Screenshots & Test Report
+        if: ${{ always() && ((github.event.inputs.app || 'all') == 'all' || github.event.inputs.app == matrix.app.id) }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-ui-screenshots-${{ matrix.app.id }}
+          path: ${{ matrix.app.dir }}/screenshots/*
+          if-no-files-found: error

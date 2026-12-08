@@ -1,0 +1,29 @@
+# Xcode
+DerivedData/
+build/
+*.xcuserstate
+xcuserdata/
+*.xccheckout
+*.moved-aside
+*.xcscmblueprint
+*.hmap
+*.ipa
+*.dSYM.zip
+*.dSYM
+
+# XcodeGen generated project (optional local regeneration via `xcodegen generate`)
+*.xcodeproj/project.xcworkspace/
+*.xcodeproj/xcuserdata/
+
+# Swift Package Manager
+.build/
+.swiftpm/
+
+# CocoaPods (not used — pure native Apple frameworks)
+Pods/
+
+# Signing & Secrets
+*.p8
+*.p12
+*.mobileprovision
+GoogleService-Info.plist

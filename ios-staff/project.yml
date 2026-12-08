@@ -1,0 +1,57 @@
+name: LipslayStaff
+options:
+  bundleIdPrefix: com.lipslay
+  deploymentTarget:
+    iOS: "17.0"
+  xcodeVersion: "16.0"
+  generateEmptyDirectories: true
+
+packages:
+  Firebase:
+    url: https://github.com/firebase/firebase-ios-sdk.git
+    from: 11.0.0
+  Stripe:
+    url: https://github.com/stripe/stripe-ios.git
+    from: 23.0.0
+  WebRTC:
+    url: https://github.com/stasel/WebRTC.git
+    from: 125.0.0
+
+targets:
+  LipslayStaff:
+    type: application
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: LipslayStaff
+        excludes:
+          - Info.plist
+          - LipslayStaff.entitlements
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.lipslay.staff
+        INFOPLIST_FILE: LipslayStaff/Info.plist
+        CODE_SIGN_ENTITLEMENTS: LipslayStaff/LipslayStaff.entitlements
+        MARKETING_VERSION: "1.5.9"
+        CURRENT_PROJECT_VERSION: "1519"
+        SWIFT_VERSION: "5.10"
+        ENABLE_USER_SCRIPT_SANDBOXING: NO
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        TARGETED_DEVICE_FAMILY: "1,2"
+        SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
+        GENERATE_INFOPLIST_FILE: NO
+        INFOPLIST_KEY_GADApplicationIdentifier: ca-app-pub-6566929492108799~4106347995
+        OTHER_LDFLAGS:
+          - "$(inherited)"
+          - "-ObjC"
+    dependencies:
+      - package: Firebase
+        product: FirebaseMessaging
+      - package: Stripe
+        product: Stripe
+      - package: Stripe
+        product: StripePaymentSheet
+      - package: WebRTC
+        product: WebRTC
+      # GoogleMobileAds gated via #if canImport(GoogleMobileAds) until App Privacy Tracking is ticked in ASC UI
