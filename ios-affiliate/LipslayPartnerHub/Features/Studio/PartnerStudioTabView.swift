@@ -126,6 +126,9 @@ struct PartnerStudioTabView: View {
                 // Creator Arsenal Pills Row — Above the Fold
                 creatorArsenalSection
 
+                // Daily Creator Quests — Actionable Shortcuts to Link Studio, Quick Lead & Reels
+                dailyCreatorQuestsCard
+
                 // Find People You Know & Referral Hub Card
                 smartContactsHubBannerCard
 
@@ -144,6 +147,107 @@ struct PartnerStudioTabView: View {
             async let subTask: Void = viewModel.loadSubscriptionStatus()
             _ = await (toolkitTask, subTask)
         }
+    }
+
+    // MARK: - Daily Creator Quests Card (Action Shortcuts)
+
+    private var dailyCreatorQuestsCard: some View {
+        PartnerSectionCard {
+            VStack(alignment: .leading, spacing: 11) {
+                HStack(spacing: 8) {
+                    Image(systemName: "flame.fill")
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundStyle(PartnerHubTheme.roseCoral)
+                    Text("Daily Creator Quests")
+                        .font(PartnerHubTheme.editorialFont(size: 17, weight: .semibold))
+                        .foregroundStyle(PartnerHubTheme.textPrimary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                    Spacer(minLength: 4)
+                    Text("SHORTCUTS")
+                        .font(.system(size: 9.5, weight: .heavy))
+                        .tracking(0.6)
+                        .foregroundStyle(PartnerHubTheme.roseCoral)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(PartnerHubTheme.roseCoral.opacity(0.12))
+                        .clipShape(Capsule())
+                }
+
+                VStack(spacing: 8) {
+                    dailyQuestRow(
+                        icon: "link.badge.plus",
+                        tint: PartnerHubTheme.roseCoralSolid,
+                        title: "Create a Tracked Offer Link",
+                        subtitle: "Open Link Studio for your Sub-ID share URL"
+                    ) {
+                        viewModel.openStudioTool(.linkStudio)
+                    }
+
+                    dailyQuestRow(
+                        icon: "phone.arrow.up.right.fill",
+                        tint: PartnerHubTheme.emerald,
+                        title: "Send a 10s Quick Lead (50%)",
+                        subtitle: "Pass a client inquiry to Lipslay concierge"
+                    ) {
+                        viewModel.openStudioTool(.quickLead)
+                    }
+
+                    dailyQuestRow(
+                        icon: "play.square.stack.fill",
+                        tint: PartnerHubTheme.velvetOrchid,
+                        title: "Explore Partner Reels",
+                        subtitle: "Watch top creator briefs and winning hooks"
+                    ) {
+                        PartnerHaptics.lightImpact()
+                        viewModel.selectedTab = .reels
+                    }
+                }
+            }
+        }
+    }
+
+    private func dailyQuestRow(
+        icon: String,
+        tint: Color,
+        title: String,
+        subtitle: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 11) {
+                Image(systemName: icon)
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(tint)
+                    .frame(width: 34, height: 34)
+                    .background(tint.opacity(0.13))
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundStyle(PartnerHubTheme.textPrimary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                    Text(subtitle)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(PartnerHubTheme.textSecondary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                }
+
+                Spacer(minLength: 4)
+
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(PartnerHubTheme.textSecondary)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .background(PartnerHubTheme.subtleSurface)
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+        .buttonStyle(.plain)
     }
 
     // MARK: - Find People You Know & Referral Card

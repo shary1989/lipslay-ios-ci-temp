@@ -1,4 +1,5 @@
 import Foundation
+import Combine
 import Network
 
 extension Notification.Name {
@@ -7,8 +8,10 @@ extension Notification.Name {
 
 /// Lightweight native `URLSessionWebSocketTask` Pusher-protocol v7 client connecting to Lipslay's Soketi server (`wss://lipslay.ae/app/lipslay-key?protocol=7&client=ios-partnerhub&version=1.0`).
 /// Broadcasts `.partnerSoketiEventReceived` on real-time messenger/call events with silent fallback to HTTP polling on disconnect.
-final class PartnerSoketiRealtimeClient: @unchecked Sendable {
+final class PartnerSoketiRealtimeClient: ObservableObject, @unchecked Sendable {
     static let shared = PartnerSoketiRealtimeClient()
+
+    @MainActor @Published private(set) var eventTick: Int = 0
 
     private let endpointURLString = "wss://lipslay.ae/app/lipslay-key?protocol=7&client=ios-partnerhub&version=1.0"
     private let stateLock = NSLock()
@@ -354,7 +357,10 @@ final class PartnerSoketiRealtimeClient: @unchecked Sendable {
             }
         }
 
-        DispatchQueue.main.async {
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated {
+                self?.eventTick &+= 1
+            }
             NotificationCenter.default.post(
                 name: .partnerSoketiEventReceived,
                 object: nil,

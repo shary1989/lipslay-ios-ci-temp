@@ -452,23 +452,35 @@ final class StaffApiClient {
         try await request("DELETE", path: path, body: body)
     }
 
-    private static let nonFatal401PathFragments: [String] = [
-        "/messenger", "/chat", "/broadcasting", "/notifications", "/notification",
-        "/presence", "/heartbeat", "/online", "/rewards", "/reels",
-        "/stories", "/tracking", "/logout",
-        "/calls", "/rtc-config", "/voip-token", "/campaigns",
-        "/app-version", "/app-config", "/blind-proxy",
+    private static let alwaysNonFatal401PathFragments: [String] = [
+        "/calls", "/rtc-config", "/voip-token", "/ads", "/broadcasting",
+        "/presence", "/heartbeat", "/online", "/tracking", "/logout",
+        "/campaigns", "/app-version", "/app-config", "/blind-proxy",
         "/partner-zone-leads", "/partner-network", "/whatsapp/session",
         "/growth", "legal-policy", "/device-token",
         "/passwordreset"
     ]
 
-    static func isNonFatal401Path(_ path: String) -> Bool {
+    private static let getOnlyNonFatal401PathFragments: [String] = [
+        "/messenger", "/chat", "/notifications", "/rewards", "/reels", "/stories"
+    ]
+
+    static func isNonFatal401Path(_ path: String, method: String = "GET") -> Bool {
         let raw = path.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let clean = "/" + raw.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        return nonFatal401PathFragments.contains { fragment in
-            clean.contains(fragment.lowercased())
+        if alwaysNonFatal401PathFragments.contains(where: { clean.contains($0) }) {
+            return true
         }
+        if clean.contains("/notifications") {
+            return method.uppercased() == "GET"
+        }
+        if clean.contains("/notification") {
+            return true
+        }
+        if getOnlyNonFatal401PathFragments.contains(where: { clean.contains($0) }) {
+            return method.uppercased() == "GET"
+        }
+        return false
     }
 
     static func isStaffEndpointPath(_ path: String) -> Bool {
@@ -518,7 +530,7 @@ final class StaffApiClient {
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         let parsed = Self.parse(data)
 
-        if status == 401 && !Self.isNonFatal401Path(path) {
+        if status == 401 && !Self.isNonFatal401Path(path, method: method) {
             await MainActor.run { session.clear() }
         }
         if method == "GET" && status == 403 && Self.isStaffEndpointPath(path) {
@@ -985,6 +997,46 @@ final class StaffAuthStore {
         return body
     }
 
+    private static func unbindPushTokensBeforeLogout(
+        token: String,
+        userId: Int,
+        apns: String,
+        voip: String,
+        fcm: String
+    ) async {
+        guard let unbindBody = buildUnbindPushTokenPayload(
+            userId: userId,
+            apns: apns,
+            voip: voip,
+            fcm: fcm
+        ),
+        let bodyData = try? JSONSerialization.data(withJSONObject: unbindBody) else { return }
+
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 2.5
+        config.timeoutIntervalForResource = 2.5
+        let session = URLSession(configuration: config)
+        defer { session.invalidateAndCancel() }
+
+        for path in ["/notifications/unbind-token", "/v1/notifications/unbind-token"] {
+            var req = URLRequest(url: StaffApiClient.shared.url(path))
+            req.httpMethod = "POST"
+            req.timeoutInterval = 2.5
+            req.setValue("application/json", forHTTPHeaderField: "Accept")
+            req.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
+            req.setValue("ios-staff", forHTTPHeaderField: "X-App-Platform")
+            req.setValue("staff", forHTTPHeaderField: "X-Lipslay-App")
+            req.setValue(StaffConfig.versionName, forHTTPHeaderField: "X-App-Version")
+            req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            req.httpBody = bodyData
+            if let (_, resp) = try? await session.data(for: req),
+               let http = resp as? HTTPURLResponse,
+               (200..<300).contains(http.statusCode) {
+                break
+            }
+        }
+    }
+
     func performGracefulLogout() async {
         NotificationCenter.default.post(name: .staffSessionWillLogout, object: nil)
         let tokenSnapshot = StaffSessionStore.shared.token
@@ -993,14 +1045,13 @@ final class StaffAuthStore {
         let voipSnapshot = UserDefaults.standard.string(forKey: "staff_voip_push_token") ?? ""
         let fcmSnapshot = UserDefaults.standard.string(forKey: "staff_fcm_push_token") ?? ""
         if let tok = tokenSnapshot, !tok.isEmpty {
-            if let unbindBody = Self.buildUnbindPushTokenPayload(
+            await Self.unbindPushTokensBeforeLogout(
+                token: tok,
                 userId: uidSnapshot,
                 apns: apnsSnapshot,
                 voip: voipSnapshot,
                 fcm: fcmSnapshot
-            ) {
-                _ = try? await StaffApiClient.shared.post("notifications/unbind-token", unbindBody)
-            }
+            )
             _ = try? await StaffApiClient.shared.post("/v1/presence/heartbeat", [
                 "status": "offline",
                 "is_foreground": false
@@ -1026,26 +1077,17 @@ final class StaffAuthStore {
         let voipSnapshot = UserDefaults.standard.string(forKey: "staff_voip_push_token") ?? ""
         let fcmSnapshot = UserDefaults.standard.string(forKey: "staff_fcm_push_token") ?? ""
         if let tok = tokenSnapshot, !tok.isEmpty {
-            Task {
-                if let unbindBody = Self.buildUnbindPushTokenPayload(
+            Task { @MainActor in
+                await Self.unbindPushTokensBeforeLogout(
+                    token: tok,
                     userId: uidSnapshot,
                     apns: apnsSnapshot,
                     voip: voipSnapshot,
                     fcm: fcmSnapshot
-                ) {
-                    var unbindReq = URLRequest(url: StaffApiClient.shared.url("notifications/unbind-token"))
-                    unbindReq.httpMethod = "POST"
-                    unbindReq.setValue("application/json", forHTTPHeaderField: "Accept")
-                    unbindReq.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
-                    unbindReq.setValue("ios-staff", forHTTPHeaderField: "X-App-Platform")
-                    unbindReq.setValue("staff", forHTTPHeaderField: "X-Lipslay-App")
-                    unbindReq.setValue("Bearer \(tok)", forHTTPHeaderField: "Authorization")
-                    unbindReq.httpBody = try? JSONSerialization.data(withJSONObject: unbindBody)
-                    _ = try? await URLSession.shared.data(for: unbindReq)
-                }
-
+                )
                 var req = URLRequest(url: StaffApiClient.shared.url("/v1/presence/heartbeat"))
                 req.httpMethod = "POST"
+                req.timeoutInterval = 2.5
                 req.setValue("application/json", forHTTPHeaderField: "Accept")
                 req.setValue("application/json", forHTTPHeaderField: "Content-Type")
                 req.setValue("Bearer \(tok)", forHTTPHeaderField: "Authorization")
@@ -1055,10 +1097,13 @@ final class StaffAuthStore {
                     "user_id": uidSnapshot
                 ])
                 _ = try? await URLSession.shared.data(for: req)
+                StaffSessionStore.shared.clear()
+                self.revision += 1
             }
+        } else {
+            StaffSessionStore.shared.clear()
+            revision += 1
         }
-        StaffSessionStore.shared.clear()
-        revision += 1
     }
 
     @discardableResult
@@ -1304,7 +1349,7 @@ final class StaffAPIClient {
         let (data, response) = try await URLSession.shared.data(for: req)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         let parsed = StaffApiClient.parse(data)
-        if status == 401 && !StaffApiClient.isNonFatal401Path(path) {
+        if status == 401 && !StaffApiClient.isNonFatal401Path(path, method: "POST") {
             await MainActor.run { StaffSessionStore.shared.clear() }
         }
         guard (200..<300).contains(status) else {

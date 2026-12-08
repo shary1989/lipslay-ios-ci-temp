@@ -548,6 +548,16 @@ struct StaffMeView: View {
                 }
                 .buttonStyle(.plain)
 
+                NavigationLink(destination: StaffCareerCvStudioView()) {
+                    circularHubIcon(title: "Career & CV", icon: "doc.text.magnifyingglass", color: StaffTheme.emerald)
+                }
+                .buttonStyle(.plain)
+
+                NavigationLink(destination: StaffOnboardingWizardView()) {
+                    circularHubIcon(title: "Activation", icon: "checkmark.shield.fill", color: StaffTheme.gold)
+                }
+                .buttonStyle(.plain)
+
                 Button {
                     showAddBookingSheet = true
                 } label: {

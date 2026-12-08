@@ -20,6 +20,11 @@ final class StaffSoketiRealtimeClient: ObservableObject {
     static let shared = StaffSoketiRealtimeClient()
 
     @Published private(set) var isConnected: Bool = false
+    @Published private(set) var eventTick: Int = 0
+
+    var adaptivePollNanoseconds: UInt64 {
+        isConnected ? 15_000_000_000 : 3_500_000_000
+    }
 
     private var webSocketTask: URLSessionWebSocketTask?
     private var socketId: String = ""
@@ -59,7 +64,7 @@ final class StaffSoketiRealtimeClient: ObservableObject {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor in
-                if StaffSessionStore.shared.isLoggedIn {
+                if StaffSessionStore.shared.isLoggedIn && StaffSessionStore.shared.userId > 0 {
                     await self?.connectIfNeeded()
                 }
             }
@@ -69,6 +74,9 @@ final class StaffSoketiRealtimeClient: ObservableObject {
     func connectIfNeeded() async {
         guard StaffApiClient.isAppInForeground,
               StaffSessionStore.shared.isLoggedIn,
+              StaffSessionStore.shared.userId > 0,
+              let token = StaffSessionStore.shared.token,
+              !token.isEmpty,
               !isConnected,
               !isConnecting else { return }
 
@@ -100,6 +108,7 @@ final class StaffSoketiRealtimeClient: ObservableObject {
         let uid = StaffSessionStore.shared.userId
         if uid > 0 {
             pendingChannels.insert("private-chat.user.\(uid)")
+            pendingChannels.insert("private-App.Models.User.\(uid)")
         }
 
         receiveTask?.cancel()
@@ -118,15 +127,18 @@ final class StaffSoketiRealtimeClient: ObservableObject {
     }
 
     func subscribeConversation(conversationId: Int, uuid: String = "") {
+        let normalizedUuid = uuid.trimmingCharacters(in: .whitespacesAndNewlines)
+        var channelsToSubscribe: [String] = []
         if conversationId > 0 {
-            let ch = "private-chat.conversation.\(conversationId)"
-            pendingChannels.insert(ch)
-            if isConnected && !socketId.isEmpty {
-                Task { await authorizeAndSubscribe(channel: ch) }
+            channelsToSubscribe.append("private-chat.conversation.\(conversationId)")
+        }
+        if !normalizedUuid.isEmpty {
+            channelsToSubscribe.append("private-messenger.conversation.\(normalizedUuid)")
+            if Int(normalizedUuid) == nil {
+                channelsToSubscribe.append("private-chat.conversation.\(normalizedUuid)")
             }
         }
-        if !uuid.isEmpty && Int(uuid) == nil {
-            let ch = "private-chat.conversation.\(uuid)"
+        for ch in channelsToSubscribe {
             pendingChannels.insert(ch)
             if isConnected && !socketId.isEmpty {
                 Task { await authorizeAndSubscribe(channel: ch) }
@@ -184,9 +196,11 @@ final class StaffSoketiRealtimeClient: ObservableObject {
             }
             if !socketId.isEmpty {
                 isConnected = true
+                eventTick &+= 1
                 let uid = StaffSessionStore.shared.userId
                 if uid > 0 {
                     pendingChannels.insert("private-chat.user.\(uid)")
+                    pendingChannels.insert("private-App.Models.User.\(uid)")
                 }
                 for ch in pendingChannels {
                     await authorizeAndSubscribe(channel: ch)
@@ -201,6 +215,7 @@ final class StaffSoketiRealtimeClient: ObservableObject {
             } else if let inner = json["data"] as? [String: Any] {
                 payloadDict["payload"] = inner
             }
+            eventTick &+= 1
             NotificationCenter.default.post(name: .staffSoketiChatEventReceived, object: nil, userInfo: payloadDict)
         }
     }

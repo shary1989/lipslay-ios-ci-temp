@@ -696,6 +696,15 @@ struct MultiVendorCartView: View {
 // MARK: - Commerce Checkout Screen (`LOCK-163` Wallet + Live Stripe Card via `UniversalCheckoutSheet` — Zero Duplicate Unpaid Orders!)
 
 struct CommerceCheckoutView: View {
+    private enum CheckoutSheet: String, Identifiable {
+        case login
+        case savedAddresses
+        case universalCheckout
+        case success
+
+        var id: String { rawValue }
+    }
+
     @ObservedObject var commerce = CommerceViewModel.shared
     @ObservedObject private var session = SessionStore.shared
     @ObservedObject private var wallet = AppEnvironment.shared.wallet
@@ -708,9 +717,7 @@ struct CommerceCheckoutView: View {
     @State private var selectedCity: String = SessionStore.shared.selectedCityDisplayName
     @State private var paymentMethod: String = "stripe" // "wallet" or "stripe" (LOCK-163)
     @State private var orderNotes: String = ""
-    @State private var showSavedAddressesPicker = false
-    @State private var showUniversalCheckout = false
-    @State private var showLoginSheet = false
+    @State private var activeSheet: CheckoutSheet?
 
     private let api = AppEnvironment.shared.api
 
@@ -725,7 +732,7 @@ struct CommerceCheckoutView: View {
                             .foregroundStyle(LipslayPalette.ink)
                         Spacer()
                         Button("Saved Addresses") {
-                            showSavedAddressesPicker = true
+                            activeSheet = .savedAddresses
                         }
                         .font(.caption.weight(.bold))
                         .foregroundStyle(LipslayPalette.navBlue)
@@ -865,88 +872,111 @@ struct CommerceCheckoutView: View {
         .navigationTitle("Checkout")
         .navigationBarTitleDisplayMode(.inline)
         .task { await geo.loadIfNeeded() }
-        .sheet(isPresented: $showLoginSheet) {
-            LoginView(vm: AppEnvironment.shared.auth) {
-                showLoginSheet = false
+        .sheet(item: $activeSheet, onDismiss: {
+            if commerce.showSuccessSheet && activeSheet == nil {
+                commerce.showSuccessSheet = false
             }
-        }
-        .sheet(isPresented: $showSavedAddressesPicker) {
-            NavigationStack {
-                SavedAddressesView { chosen in
-                    let formatted = SavedAddressesView.formatFullAddress(chosen)
-                    if !formatted.isEmpty {
-                        deliveryAddress = formatted
-                    }
-                    let c = chosen.string("city")
-                    if !c.isEmpty {
-                        selectedCity = c
-                        Task { await commerce.refreshZoneShippingQuote(city: c) }
-                    }
-                    showSavedAddressesPicker = false
+        }) { sheet in
+            switch sheet {
+            case .login:
+                LoginView(vm: AppEnvironment.shared.auth) {
+                    activeSheet = nil
                 }
-            }
-        }
-        .sheet(isPresented: $showUniversalCheckout) {
-            UniversalCheckoutSheet(
-                title: "Lipslay Beauty Mall Order",
-                subtitle: "\(commerce.totalItemCount) item(s) across \(commerce.vendorGroups.count) UAE boutique(s)",
-                totalAmount: commerce.grandTotal,
-                currency: wallet.currency,
-                purpose: "mall_checkout",
-                allowWalletDirect: true,
-                onSuccess: { completion in
-                    Task {
-                        _ = await commerce.finalizeVerifiedCheckout(
-                            customerName: customerName,
-                            customerPhone: customerPhone,
-                            fullAddress: deliveryAddress,
-                            city: selectedCity,
-                            resolvedPayMethod: completion.backendPaymentMethod,
-                            orderNote: orderNotes,
-                            paymentIntentId: completion.paymentIntentId,
-                            sessionId: completion.sessionId,
-                            paymentMethodId: completion.paymentMethodId
-                        )
-                    }
-                }
-            )
-        }
-        .sheet(isPresented: $commerce.showSuccessSheet) {
-            VStack(spacing: 18) {
-                Image(systemName: "checkmark.seal.fill")
-                    .font(.system(size: 56))
-                    .foregroundStyle(LipslayPalette.emerald)
-                Text("Order Confirmed!")
-                    .font(.headlineMedium)
-                    .foregroundStyle(LipslayPalette.ink)
-                Text("Your authentic beauty order has been dispatched to our UAE partner boutique.")
-                    .font(.bodyMedium)
-                    .foregroundStyle(LipslayPalette.mute)
-                    .multilineTextAlignment(.center)
 
-                ForEach(commerce.placedOrders) { ord in
-                    HStack {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(ord.orderCode).font(.titleSmall)
-                            Text(ord.storeName).font(.caption).foregroundStyle(LipslayPalette.mute)
+            case .savedAddresses:
+                NavigationStack {
+                    SavedAddressesView { chosen in
+                        let formatted = SavedAddressesView.formatFullAddress(chosen)
+                        if !formatted.isEmpty {
+                            deliveryAddress = formatted
                         }
-                        Spacer()
-                        Text("AED \(Money.format(ord.totalAed))")
-                            .font(.titleSmall)
-                            .foregroundStyle(LipslayPalette.coral)
+                        let c = chosen.string("city")
+                        if !c.isEmpty {
+                            selectedCity = c
+                            Task { await commerce.refreshZoneShippingQuote(city: c) }
+                        }
+                        activeSheet = nil
                     }
-                    .padding(12)
-                    .background(LipslayPalette.surface2)
-                    .clipShape(RoundedRectangle(cornerRadius: Radius.sm))
                 }
 
-                LipslayPrimaryButton(title: "Done") {
-                    commerce.showSuccessSheet = false
-                    onCompleted?()
+            case .universalCheckout:
+                UniversalCheckoutSheet(
+                    title: "Lipslay Beauty Mall Order",
+                    subtitle: "\(commerce.totalItemCount) item(s) across \(commerce.vendorGroups.count) UAE boutique(s)",
+                    totalAmount: commerce.grandTotal,
+                    currency: wallet.currency,
+                    purpose: "mall_checkout",
+                    allowWalletDirect: true,
+                    onSuccess: { completion in
+                        Task {
+                            let ok = await commerce.finalizeVerifiedCheckout(
+                                customerName: customerName,
+                                customerPhone: customerPhone,
+                                fullAddress: deliveryAddress,
+                                city: selectedCity,
+                                resolvedPayMethod: completion.backendPaymentMethod,
+                                orderNote: orderNotes,
+                                paymentIntentId: completion.paymentIntentId,
+                                sessionId: completion.sessionId,
+                                paymentMethodId: completion.paymentMethodId
+                            )
+                            if ok {
+                                activeSheet = .success
+                            }
+                        }
+                    }
+                )
+
+            case .success:
+                VStack(spacing: 18) {
+                    Image(systemName: "checkmark.seal.fill")
+                        .font(.system(size: 56))
+                        .foregroundStyle(LipslayPalette.emerald)
+                    Text("Order Confirmed!")
+                        .font(.headlineMedium)
+                        .foregroundStyle(LipslayPalette.ink)
+                    Text("Your authentic beauty order has been dispatched to our UAE partner boutique.")
+                        .font(.bodyMedium)
+                        .foregroundStyle(LipslayPalette.mute)
+                        .multilineTextAlignment(.center)
+
+                    ForEach(commerce.placedOrders) { ord in
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(ord.orderCode).font(.titleSmall)
+                                Text(ord.storeName).font(.caption).foregroundStyle(LipslayPalette.mute)
+                            }
+                            Spacer()
+                            Text("AED \(Money.format(ord.totalAed))")
+                                .font(.titleSmall)
+                                .foregroundStyle(LipslayPalette.coral)
+                        }
+                        .padding(12)
+                        .background(LipslayPalette.surface2)
+                        .clipShape(RoundedRectangle(cornerRadius: Radius.sm))
+                    }
+
+                    LipslayPrimaryButton(title: "Done") {
+                        commerce.showSuccessSheet = false
+                        activeSheet = nil
+                        onCompleted?()
+                    }
                 }
+                .padding(24)
+                .presentationDetents([.medium, .large])
             }
-            .padding(24)
-            .presentationDetents([.medium, .large])
+        }
+        .onChange(of: commerce.showSuccessSheet) { _, show in
+            if show {
+                activeSheet = .success
+            } else if activeSheet == .success {
+                activeSheet = nil
+            }
+        }
+        .onChange(of: session.isLoggedIn) { _, loggedIn in
+            if loggedIn && activeSheet == .login {
+                activeSheet = nil
+            }
         }
         .task {
             await commerce.loadCartAndWallet()
@@ -965,7 +995,7 @@ struct CommerceCheckoutView: View {
 
     private func initiateCheckout() async {
         guard session.isLoggedIn else {
-            showLoginSheet = true
+            activeSheet = .login
             return
         }
         let cleanAddr = deliveryAddress.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -978,7 +1008,7 @@ struct CommerceCheckoutView: View {
         if paymentMethod == "wallet" {
             await wallet.fetchBalance()
             if wallet.balance >= commerce.grandTotal {
-                _ = await commerce.finalizeVerifiedCheckout(
+                let ok = await commerce.finalizeVerifiedCheckout(
                     customerName: customerName,
                     customerPhone: customerPhone,
                     fullAddress: cleanAddr,
@@ -989,12 +1019,15 @@ struct CommerceCheckoutView: View {
                     sessionId: nil,
                     paymentMethodId: nil
                 )
+                if ok {
+                    activeSheet = .success
+                }
                 return
             }
         }
 
         // Open UniversalCheckoutSheet BEFORE creating the order on the server so cancelling never leaves unpaid orders!
-        showUniversalCheckout = true
+        activeSheet = .universalCheckout
     }
 
     private func paymentOptionRow(id: String, icon: String, title: String, subtitle: String) -> some View {

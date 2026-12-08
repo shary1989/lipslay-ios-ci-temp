@@ -35,6 +35,9 @@ struct LipslayCustomerApp: App {
             .environmentObject(environment)
             .environmentObject(environment.session)
             .lipslayTheme()
+            .task {
+                CustomerOfflineActionQueue.shared.startMonitoring()
+            }
             .onOpenURL { url in
                 if StripeAPI.handleURLCallback(with: url) {
                     return

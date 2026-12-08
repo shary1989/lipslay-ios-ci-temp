@@ -20,7 +20,7 @@ enum DriverConfig {
     static let webOrigin = "https://lipslay.ae"
     static let supportEmail = "support@lipslay.com"
     static let appVersion = "1.0.18"
-    static let buildNumber = 26
+    static let buildNumber = 27
     static let versionCode = 26
 
     // Soketi / Pusher v7 Realtime Queue Constants (LOCK-171)
@@ -825,19 +825,45 @@ final class DriverSessionStore: ObservableObject {
         DriverLocationTracker.shared.syncWithDuty(isLoggedIn: false, dutyOn: false)
     }
 
-    func deleteAccountAndSignOut() async throws {
+    func unbindPushTokensBeforeLogout() async {
+        guard !token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         let voipToken = DriverKeychain.readVoipToken() ?? ""
         let fcmToken = DriverKeychain.readFcmToken() ?? ""
         let apnsToken = DriverKeychain.readApnsToken() ?? ""
+        let deviceToken = fcmToken.isEmpty ? apnsToken : fcmToken
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask {
+                let payload: [String: Any] = [
+                    "platform": "ios",
+                    "app": "driver",
+                    "app_type": "driver",
+                    "voip_token": voipToken,
+                    "fcm_token": fcmToken,
+                    "apns_token": apnsToken,
+                    "device_token": deviceToken
+                ]
+                for unbindPath in ["/notifications/unbind-token", "/v1/notifications/unbind-token"] {
+                    if Task.isCancelled { break }
+                    if (try? await DriverApiClient.shared.request(
+                        "POST",
+                        path: unbindPath,
+                        body: payload,
+                        timeoutInterval: 2.5
+                    )) != nil {
+                        break
+                    }
+                }
+            }
+            group.addTask {
+                try? await Task.sleep(nanoseconds: 2_500_000_000)
+            }
+            _ = await group.next()
+            group.cancelAll()
+        }
+    }
 
-        _ = try? await DriverApiClient.shared.post("/v1/notifications/unbind-token", body: [
-            "platform": "ios",
-            "app": "driver",
-            "app_type": "driver",
-            "voip_token": voipToken,
-            "fcm_token": fcmToken,
-            "apns_token": apnsToken
-        ])
+    func deleteAccountAndSignOut() async throws {
+        await unbindPushTokensBeforeLogout()
         _ = try? await DriverApiClient.shared.post("/v1/presence/heartbeat", body: [
             "status": "offline",
             "is_foreground": false
@@ -1195,12 +1221,33 @@ final class DriverApiClient: @unchecked Sendable {
         return URLSession(configuration: config)
     }()
 
-    static let nonFatal401PathFragments: [String] = [
+    private static let alwaysNonFatal401PathFragments: [String] = [
         "/calls", "/rtc-config", "/voip-token", "/ads",
-        "/messenger", "/chat", "/broadcasting", "/notifications",
-        "/presence", "/online", "/rewards", "/reels",
-        "/stories", "/tracking", "/location", "/device", "/logout"
+        "/broadcasting", "/presence", "/online",
+        "/tracking", "/location", "/device", "/logout"
     ]
+
+    private static let readOnlyNonFatal401PathFragments: [String] = [
+        "/messenger", "/chat", "/notifications",
+        "/rewards", "/reels", "/stories"
+    ]
+
+    static func isNonFatal401Path(_ path: String, method: String = "GET") -> Bool {
+        let lowerPath = path.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let normPath = lowerPath.hasPrefix("/") ? lowerPath : "/\(lowerPath)"
+        if alwaysNonFatal401PathFragments.contains(where: { normPath.contains($0) }) {
+            return true
+        }
+        if normPath.hasSuffix("/notification")
+            || normPath.contains("/notification/")
+            || normPath.contains("/notification?") {
+            return true
+        }
+        if method.uppercased() == "GET" {
+            return readOnlyNonFatal401PathFragments.contains(where: { normPath.contains($0) })
+        }
+        return false
+    }
 
     func safeBuildURL(_ path: String, root: String) throws -> URL {
         let trimmedPath = path.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1256,7 +1303,8 @@ final class DriverApiClient: @unchecked Sendable {
         path: String,
         body: [String: Any]? = nil,
         withAuth: Bool = true,
-        customRoot: String? = nil
+        customRoot: String? = nil,
+        timeoutInterval: TimeInterval? = nil
     ) async throws -> DriverJSON {
         let token = await MainActor.run { DriverSessionStore.shared.token }
         let savedRoot = await MainActor.run { DriverSessionStore.shared.apiBase }
@@ -1265,6 +1313,9 @@ final class DriverApiClient: @unchecked Sendable {
 
         var req = URLRequest(url: url)
         req.httpMethod = method
+        if let timeoutInterval {
+            req.timeoutInterval = timeoutInterval
+        }
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         req.setValue("ios-driver", forHTTPHeaderField: "X-App-Platform")
         req.setValue("driver", forHTTPHeaderField: "X-Lipslay-App")
@@ -1289,9 +1340,7 @@ final class DriverApiClient: @unchecked Sendable {
         let code = (response as? HTTPURLResponse)?.statusCode ?? 500
 
         // LOCK-171 Critical 401/403 Guard: Do NOT clear session during 1-hour keep-alive OR background/non-critical paths
-        let lowerPath = path.lowercased()
-        let normPath = lowerPath.hasPrefix("/") ? lowerPath : "/\(lowerPath)"
-        let isBackgroundPath = Self.nonFatal401PathFragments.contains { normPath.contains($0) }
+        let isBackgroundPath = Self.isNonFatal401Path(path, method: method)
         if (code == 401 || code == 403) && withAuth && !token.isEmpty && !isBackgroundPath && !DriverBiometricAuth.isWithinOneHourKeepAlive() {
             await MainActor.run {
                 DriverSessionStore.shared.clear()
@@ -2004,6 +2053,14 @@ final class DriverAPIClient {
         }
 
         let code = (response as? HTTPURLResponse)?.statusCode ?? 500
+        if (code == 401 || code == 403)
+            && !token.isEmpty
+            && !DriverApiClient.isNonFatal401Path(path, method: "POST")
+            && !DriverBiometricAuth.isWithinOneHourKeepAlive() {
+            await MainActor.run {
+                DriverSessionStore.shared.clear()
+            }
+        }
         let dict = (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
         guard (200...299).contains(code) else {
             if let errs = dict["errors"] as? [String: Any] {

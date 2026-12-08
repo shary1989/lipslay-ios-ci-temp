@@ -63,6 +63,8 @@ final class RealtimeChatClient: NSObject, ObservableObject {
     private var authCancellable: AnyCancellable?
     private var connectedUserId: Int = 0
     private var hasFetchedRemoteConfig = false
+    private var recentEventKeys: Set<String> = []
+    private var recentEventKeysOrder: [String] = []
 
     private override init() {
         super.init()
@@ -218,6 +220,8 @@ final class RealtimeChatClient: NSObject, ObservableObject {
         subscribedChannels.removeAll()
         authorizedChannels.removeAll()
         onlineUserIds.removeAll()
+        recentEventKeys.removeAll()
+        recentEventKeysOrder.removeAll()
         connectedUserId = 0
         disconnectSocketOnly()
     }
@@ -374,6 +378,9 @@ final class RealtimeChatClient: NSObject, ObservableObject {
 
     private func dispatchChannelEvent(channel: String, event: String, payload: LipslayJSON) {
         let cleanEvent = event.hasPrefix(".") ? String(event.dropFirst()) : event
+        if shouldDropDuplicateEvent(channel: channel, event: cleanEvent, payload: payload) {
+            return
+        }
 
         // 1. Wallet live balance sync (`private-wallet.user.{id}`)
         if channel.hasPrefix("private-wallet.user.") || cleanEvent == "WalletBalanceUpdated" {
@@ -449,6 +456,107 @@ final class RealtimeChatClient: NSObject, ObservableObject {
             }
             conversationEventSubject.send(RealtimeEnvelope(channel: channel, event: cleanEvent, payload: payload))
         }
+    }
+
+    private func shouldDropDuplicateEvent(channel: String, event: String, payload: LipslayJSON) -> Bool {
+        let keys = Self.buildDedupeKeys(channel: channel, event: event, root: payload)
+        guard !keys.isEmpty else { return false }
+        if keys.contains(where: { recentEventKeys.contains($0) }) {
+            recordEventKeys(keys)
+            return true
+        }
+        recordEventKeys(keys)
+        return false
+    }
+
+    private func recordEventKeys(_ keys: [String]) {
+        for key in keys where !key.isEmpty {
+            if recentEventKeys.insert(key).inserted {
+                recentEventKeysOrder.append(key)
+                if recentEventKeysOrder.count > 300 {
+                    let evicted = recentEventKeysOrder.removeFirst()
+                    recentEventKeys.remove(evicted)
+                }
+            }
+        }
+    }
+
+    private static func buildDedupeKeys(channel: String, event: String, root: LipslayJSON) -> [String] {
+        let ch = channel.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let ev = event.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let msg: LipslayJSON = {
+            if root.json("message").object != nil { return root.json("message") }
+            if root.json("data").json("message").object != nil { return root.json("data").json("message") }
+            if root.json("data").object != nil { return root.json("data") }
+            return root
+        }()
+
+        var idTokens: [String] = []
+        let clientMsgId = [
+            msg.string("client_message_id"),
+            root.string("client_message_id"),
+            msg.string("temp_id")
+        ].first(where: { !$0.isEmpty }) ?? ""
+        if !clientMsgId.isEmpty {
+            idTokens.append("cmid:\(clientMsgId)")
+        }
+
+        let chatMsgId = msg.int("chat_message_id", default: root.int("chat_message_id"))
+        if chatMsgId > 0 {
+            idTokens.append("chat_msg:\(chatMsgId)")
+        }
+
+        let rawId = msg.int("id", default: root.int("id"))
+        if rawId > 0 {
+            idTokens.append("id:\(rawId)")
+        }
+
+        let uuid = [msg.string("uuid"), root.string("uuid")].first(where: { !$0.isEmpty }) ?? ""
+        if !uuid.isEmpty {
+            idTokens.append("uuid:\(uuid)")
+        }
+
+        let callObj = root.json("call").object != nil ? root.json("call") : root
+        let callId = [callObj.string("call_id"), root.string("call_id")].first(where: { !$0.isEmpty }) ?? ""
+        if !callId.isEmpty {
+            idTokens.append("call:\(callId)")
+        }
+
+        let sigId = root.json("signal").int("id", default: root.int("signal_id"))
+        if sigId > 0 {
+            idTokens.append("sigid:\(sigId)")
+        }
+
+        let orderId = root.json("order").int("id", default: root.int("order_id"))
+        if orderId > 0 {
+            idTokens.append("order:\(orderId)")
+        }
+
+        let isMessageEvent = ev.contains("messagesent")
+            || ev.contains("message.sent")
+            || ev.contains("newmessage")
+            || ev.contains("message.created")
+        if isMessageEvent {
+            let senderId = msg.int("sender_id", default: msg.json("sender").int("id", default: root.int("sender_id")))
+            let body = (msg.string("message").isEmpty ? msg.string("body") : msg.string("message"))
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let media = [
+                msg.string("media_url"),
+                msg.string("attachment_url"),
+                msg.string("audio_url"),
+                msg.string("video_url")
+            ].first(where: { !$0.isEmpty }) ?? ""
+            let msgType = msg.string("type", default: "text").lowercased()
+            if senderId > 0 && (!body.isEmpty || !media.isEmpty) {
+                let bucket = Int(Date().timeIntervalSince1970 / 4.0)
+                let mediaTail = (media as NSString).lastPathComponent.lowercased()
+                let sig = "\(senderId):\(msgType):\(body.prefix(80).lowercased()):\(mediaTail)"
+                idTokens.append("sig:\(bucket):\(sig)")
+                idTokens.append("sig:\(bucket - 1):\(sig)")
+            }
+        }
+
+        return idTokens.map { "\(ch)|\(ev)|\($0)" }
     }
 
     // MARK: - Channel Subscription & `/broadcasting/auth`

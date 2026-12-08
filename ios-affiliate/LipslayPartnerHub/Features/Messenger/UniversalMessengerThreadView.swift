@@ -32,6 +32,7 @@ struct UniversalMessengerThreadView: View {
     @State private var showClearChatAlert: Bool = false
     @State private var reportTargetMessage: MessengerMessage?
     @State private var showReportMessageAlert: Bool = false
+    @State private var realtimeDeltaRefreshTask: Task<Void, Never>?
     @FocusState private var isComposerFocused: Bool
 
     private var threadMessages: [MessengerMessage] {
@@ -129,6 +130,8 @@ struct UniversalMessengerThreadView: View {
                     scrollToBottom(proxy: scrollProxy, animated: false)
                 }
                 .onDisappear {
+                    realtimeDeltaRefreshTask?.cancel()
+                    realtimeDeltaRefreshTask = nil
                     if voiceRecorder.isRecording {
                         voiceRecorder.cancelRecording()
                     }
@@ -364,6 +367,71 @@ struct UniversalMessengerThreadView: View {
                 }
             }
         }
+        .onReceive(NotificationCenter.default.publisher(for: .partnerSoketiEventReceived)) { notification in
+            guard scenePhase == .active else { return }
+            let info = notification.userInfo
+            let eventName = ((info?["event"] as? String) ?? "").lowercased()
+            if eventName.contains("typing") || eventName.contains("status") || eventName.contains("story") {
+                return
+            }
+            let channel = (info?["channel"] as? String) ?? ""
+            let eventConvId = info?["conversation_id"] as? String
+            guard Self.matchesConversation(conversation, eventConversationId: eventConvId, channel: channel) else {
+                return
+            }
+            realtimeDeltaRefreshTask?.cancel()
+            realtimeDeltaRefreshTask = Task {
+                try? await Task.sleep(nanoseconds: 600_000_000)
+                guard !Task.isCancelled, scenePhase == .active else { return }
+                await viewModel.loadMessages(for: conversation, deltaOnly: true)
+            }
+        }
+    }
+
+    private static func matchesConversation(
+        _ conversation: MessengerConversation,
+        eventConversationId: String?,
+        channel: String
+    ) -> Bool {
+        var candidates: Set<String> = []
+        let cleanId = conversation.id.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if !cleanId.isEmpty {
+            candidates.insert(cleanId)
+        }
+        let cleanUuid = conversation.uuid.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if !cleanUuid.isEmpty {
+            candidates.insert(cleanUuid)
+            for prefix in ["chat.conversation.", "messenger.conversation."] {
+                if cleanUuid.hasPrefix(prefix) {
+                    candidates.insert(String(cleanUuid.dropFirst(prefix.count)))
+                }
+            }
+        }
+        if let numId = conversation.numericId, numId > 0 {
+            candidates.insert(String(numId))
+            candidates.insert("chat.conversation.\(numId)")
+        }
+
+        if let rawConvId = eventConversationId?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+           !rawConvId.isEmpty,
+           candidates.contains(rawConvId) {
+            return true
+        }
+
+        let cleanChannel = channel.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let channelPrefixes = [
+            "private-chat.conversation.",
+            "chat.conversation.",
+            "private-messenger.conversation.",
+            "messenger.conversation."
+        ]
+        for prefix in channelPrefixes where cleanChannel.hasPrefix(prefix) {
+            let tail = String(cleanChannel.dropFirst(prefix.count))
+            if candidates.contains(tail) {
+                return true
+            }
+        }
+        return false
     }
 
     private var scheduledOutboxBanner: some View {

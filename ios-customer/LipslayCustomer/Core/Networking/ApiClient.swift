@@ -271,6 +271,17 @@ class ApiClient {
                 try? await Task.sleep(nanoseconds: 300_000_000)
                 return try await request(method, path: path, body: body, attempt: attempt + 1, maxRetries: effectiveRetries)
             }
+            if Self.isOfflineTransportError(error) && Self.isSafeOfflineQueueable(method: method, path: path) {
+                let queuedBody = body ?? [:]
+                await MainActor.run {
+                    CustomerOfflineActionQueue.shared.enqueue(method: method, path: path, body: queuedBody)
+                }
+                return LipslayJSON([
+                    "ok": false,
+                    "queued_offline": true,
+                    "message": "Saved offline — will complete automatically when back online."
+                ])
+            }
             throw ApiError(message: formatNetworkError(error), code: 503)
         }
     }
@@ -342,5 +353,42 @@ class ApiClient {
             }
         }
         return "No internet connection. Please check your network and try again."
+    }
+
+    private static func isOfflineTransportError(_ error: Error) -> Bool {
+        let ns = error as NSError
+        guard ns.domain == NSURLErrorDomain else { return false }
+        switch ns.code {
+        case NSURLErrorNotConnectedToInternet,
+             NSURLErrorNetworkConnectionLost,
+             NSURLErrorTimedOut,
+             NSURLErrorCannotFindHost,
+             NSURLErrorCannotConnectToHost,
+             NSURLErrorDNSLookupFailed,
+             NSURLErrorDataNotAllowed,
+             NSURLErrorInternationalRoamingOff:
+            return true
+        default:
+            return false
+        }
+    }
+
+    private static func isSafeOfflineQueueable(method: String, path: String) -> Bool {
+        let upper = method.uppercased()
+        guard upper == "POST" || upper == "DELETE" else { return false }
+        let lower = path.lowercased()
+        let blocked = [
+            "/order", "/checkout", "/wallet", "/stripe",
+            "/auth", "/login", "/otp", "/play-billing",
+            "/apple-pay", "/tip", "/gift", "/password"
+        ]
+        if blocked.contains(where: { lower.contains($0) }) {
+            return false
+        }
+        let allowed = [
+            "/favorite", "/notifications/mark-read", "/notifications/read",
+            "/read", "/like", "/save", "/follow", "/unfollow"
+        ]
+        return allowed.contains(where: { lower.contains($0) })
     }
 }

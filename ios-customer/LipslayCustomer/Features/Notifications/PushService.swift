@@ -111,25 +111,42 @@ final class PushService: NSObject, UNUserNotificationCenterDelegate, MessagingDe
 
     /// Route an incoming FCM / APNs data payload.
     func route(userInfo: [AnyHashable: Any]) {
-        let kind = (userInfo["kind"] as? String) ?? (userInfo["type"] as? String) ?? ""
+        let nestedData: [AnyHashable: Any] = {
+            if let dict = userInfo["data"] as? [AnyHashable: Any] {
+                return dict
+            }
+            if let str = userInfo["data"] as? String,
+               let data = str.data(using: .utf8),
+               let dict = try? JSONSerialization.jsonObject(with: data) as? [AnyHashable: Any] {
+                return dict
+            }
+            return [:]
+        }()
+        var merged = userInfo
+        for (k, v) in nestedData where merged[k] == nil {
+            merged[k] = v
+        }
+
+        let kind = (merged["kind"] as? String) ?? (merged["type"] as? String) ?? ""
 
         if kind == "incoming_call" {
-            let rawCallId = (userInfo["call_id"] as? String)
-                ?? (userInfo["call_id"].map { "\($0)" })
-                ?? (userInfo["incoming_call_id"] as? String)
-                ?? (userInfo["incoming_call_id"].map { "\($0)" })
+            let rawCallId = (merged["call_id"] as? String)
+                ?? (merged["call_id"].map { "\($0)" })
+                ?? (merged["incoming_call_id"] as? String)
+                ?? (merged["incoming_call_id"].map { "\($0)" })
                 ?? ""
             let callId = rawCallId.trimmingCharacters(in: .whitespacesAndNewlines)
             if !callId.isEmpty {
-                let isVideo = (userInfo["video"] as? Bool) == true
-                    || (userInfo["video"] as? Int) == 1
-                    || (userInfo["video"] as? String) == "1"
-                    || (userInfo["incoming_call_video"] as? String) == "1"
+                let isVideo = (merged["video"] as? Bool) == true
+                    || (merged["video"] as? Int) == 1
+                    || (merged["video"] as? String) == "1"
+                    || (merged["video"] as? String)?.lowercased() == "true"
+                    || (merged["incoming_call_video"] as? String) == "1"
                 let link = IncomingCallDeepLink(
                     callId: callId,
-                    chatUuid: (userInfo["chat_uuid"] as? String) ?? "",
+                    chatUuid: (merged["chat_uuid"] as? String) ?? "",
                     video: isVideo,
-                    callerName: (userInfo["caller_name"] as? String) ?? ""
+                    callerName: (merged["caller_name"] as? String) ?? ""
                 )
                 DeepLinks.incomingCall.stash(link)
                 CallKitProvider.shared.reportIncoming(
@@ -142,7 +159,7 @@ final class PushService: NSObject, UNUserNotificationCenterDelegate, MessagingDe
             return
         }
 
-        routeDefault(userInfo)
+        routeDefault(merged)
     }
 
     private func routeDefault(_ userInfo: [AnyHashable: Any]) {

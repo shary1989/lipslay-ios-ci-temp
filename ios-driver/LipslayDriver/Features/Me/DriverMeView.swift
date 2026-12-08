@@ -587,6 +587,7 @@ struct DriverMeView: View {
 
     private func performLogout() {
         Task {
+            await session.unbindPushTokensBeforeLogout()
             _ = try? await DriverApiClient.shared.post("/v1/presence/heartbeat", body: [
                 "status": "offline",
                 "is_foreground": false
