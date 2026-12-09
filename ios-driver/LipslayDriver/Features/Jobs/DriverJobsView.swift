@@ -171,6 +171,7 @@ struct DriverJobsView: View {
     @EnvironmentObject private var locationTracker: DriverLocationTracker
     @ObservedObject private var bookingStore = DriverBookingStore.shared
     @ObservedObject private var realtime = DriverQueueRealtime.shared
+    @ObservedObject private var theme = DriverThemeManager.shared
 
     @State private var selectedTab: Int = 0 // 0 = Active, 1 = Dropped
     @State private var showAllPastTrips: Bool = false
@@ -240,39 +241,46 @@ struct DriverJobsView: View {
                         .buttonStyle(.plain)
                     }
 
-                    HStack(alignment: .center) {
+                    HStack(alignment: .center, spacing: 6) {
                         VStack(alignment: .leading, spacing: 3) {
-                            HStack(spacing: 8) {
+                            HStack(spacing: 6) {
                                 Text("Jobs & Dispatch")
-                                    .font(.title2.bold())
-                                HStack(spacing: 4) {
+                                    .font(.title3.bold())
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.72)
+                                HStack(spacing: 3) {
                                     Circle()
                                         .fill(realtime.isConnected ? DriverPalette.emerald : DriverPalette.amber)
-                                        .frame(width: 6, height: 6)
+                                        .frame(width: 5, height: 5)
                                     Text(realtime.isConnected ? "LIVE" : "STANDBY")
-                                        .font(.system(size: 9, weight: .heavy, design: .rounded))
+                                        .font(.system(size: 8.5, weight: .heavy, design: .rounded))
                                         .foregroundStyle(realtime.isConnected ? DriverPalette.emerald : DriverPalette.amber)
+                                        .lineLimit(1)
                                 }
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 3)
+                                .fixedSize(horizontal: true, vertical: false)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2.5)
                                 .background((realtime.isConnected ? DriverPalette.emerald : DriverPalette.amber).opacity(0.12))
                                 .clipShape(Capsule())
                             }
                             Text(bookingStore.scheduleDate.isEmpty ? "Today's Jobs" : "UAE Dispatch · \(bookingStore.scheduleDate)")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
+                                .lineLimit(1)
                         }
 
-                        Spacer()
+                        Spacer(minLength: 4)
 
-                        HStack(spacing: 10) {
-                            HStack(spacing: 6) {
+                        HStack(spacing: 6) {
+                            HStack(spacing: 5) {
                                 Circle()
                                     .fill(session.dutyOn ? DriverPalette.emerald : Color.secondary.opacity(0.4))
-                                    .frame(width: 8, height: 8)
-                                Text(session.dutyOn ? "On Duty" : "Off Duty")
+                                    .frame(width: 7, height: 7)
+                                Text(session.dutyOn ? "On" : "Off")
                                     .font(.caption.weight(.bold))
                                     .foregroundStyle(session.dutyOn ? DriverPalette.emerald : .secondary)
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
                                 Toggle("", isOn: Binding(
                                     get: { session.dutyOn },
                                     set: { newValue in
@@ -281,20 +289,34 @@ struct DriverJobsView: View {
                                 ))
                                 .labelsHidden()
                                 .tint(DriverPalette.emerald)
+                                .scaleEffect(0.88)
                             }
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
                             .background(Color(.secondarySystemGroupedBackground))
                             .clipShape(Capsule())
+
+                            Button {
+                                theme.toggle()
+                            } label: {
+                                Image(systemName: theme.isDark ? "sun.max.fill" : "moon.fill")
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .foregroundStyle(.primary)
+                                    .frame(width: 34, height: 34)
+                                    .background(Color(.secondarySystemGroupedBackground))
+                                    .clipShape(Circle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Toggle Theme")
 
                             Button {
                                 showNotificationsSheet = true
                             } label: {
                                 ZStack(alignment: .topTrailing) {
                                     Image(systemName: "bell.fill")
-                                        .font(.system(size: 18, weight: .semibold))
+                                        .font(.system(size: 15, weight: .semibold))
                                         .foregroundStyle(.primary)
-                                        .frame(width: 38, height: 38)
+                                        .frame(width: 34, height: 34)
                                         .background(Color(.secondarySystemGroupedBackground))
                                         .clipShape(Circle())
 

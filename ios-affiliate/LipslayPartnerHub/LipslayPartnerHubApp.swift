@@ -153,6 +153,7 @@ final class PartnerHubAppDelegate: NSObject, UIApplicationDelegate, UNUserNotifi
 struct LipslayPartnerHubApp: App {
     @UIApplicationDelegateAdaptor(PartnerHubAppDelegate.self) private var appDelegate
     @StateObject private var viewModel = PartnerHubViewModel()
+    @StateObject private var themeManager = PartnerThemeManager.shared
 
     init() {
         PartnerVoipCallManager.shared.registerPushKit()
@@ -164,6 +165,8 @@ struct LipslayPartnerHubApp: App {
             if let tourScreen = PartnerDebugUITourHostView.requestedScreen {
                 PartnerDebugUITourHostView(screen: tourScreen)
                     .environmentObject(viewModel)
+                    .preferredColorScheme(themeManager.mode.colorScheme)
+                    .onAppear { themeManager.applyInterfaceStyle() }
             } else {
                 partnerStandardRoot
             }
@@ -176,6 +179,8 @@ struct LipslayPartnerHubApp: App {
     private var partnerStandardRoot: some View {
         ContentView()
             .environmentObject(viewModel)
+            .preferredColorScheme(themeManager.mode.colorScheme)
+            .onAppear { themeManager.applyInterfaceStyle() }
             .onOpenURL { incomingURL in
                 viewModel.handleIncomingURL(incomingURL)
             }

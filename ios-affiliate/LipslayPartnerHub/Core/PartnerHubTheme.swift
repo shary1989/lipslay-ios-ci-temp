@@ -1,5 +1,81 @@
 import SwiftUI
+import Combine
 import UIKit
+
+/// Theme mode for Partner Hub (`System`, `Light` Warm Atelier Ivory, `Dark` Deep Obsidian).
+enum PartnerThemeMode: String, CaseIterable {
+    case system
+    case light
+    case dark
+
+    var colorScheme: ColorScheme? {
+        switch self {
+        case .system: return nil
+        case .light: return .light
+        case .dark: return .dark
+        }
+    }
+
+    var uiInterfaceStyle: UIUserInterfaceStyle {
+        switch self {
+        case .system: return .unspecified
+        case .light: return .light
+        case .dark: return .dark
+        }
+    }
+}
+
+@MainActor
+final class PartnerThemeManager: ObservableObject {
+    static let shared = PartnerThemeManager()
+
+    @Published var mode: PartnerThemeMode {
+        didSet {
+            UserDefaults.standard.set(mode.rawValue, forKey: key)
+            applyInterfaceStyle()
+        }
+    }
+
+    private let key = "partnerhub_theme_mode"
+
+    private init() {
+        let raw = UserDefaults.standard.string(forKey: key) ?? PartnerThemeMode.system.rawValue
+        self.mode = PartnerThemeMode(rawValue: raw) ?? .system
+        Task { @MainActor [weak self] in
+            self?.applyInterfaceStyle()
+        }
+    }
+
+    private var activeSystemIsDark: Bool {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        if let screen = (scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first)?.screen {
+            return screen.traitCollection.userInterfaceStyle == .dark
+        }
+        return false
+    }
+
+    var isDark: Bool {
+        switch mode {
+        case .system: return activeSystemIsDark
+        case .light: return false
+        case .dark: return true
+        }
+    }
+
+    func toggle() {
+        PartnerHaptics.lightImpact()
+        mode = isDark ? .light : .dark
+    }
+
+    func applyInterfaceStyle() {
+        let style = mode.uiInterfaceStyle
+        for scene in UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }) {
+            for window in scene.windows {
+                window.overrideUserInterfaceStyle = style
+            }
+        }
+    }
+}
 
 /// Supported display currencies for Unified Wallet equivalent preview (`AED` settlement base + GCC/USD pegged equivalents).
 enum PartnerDisplayCurrency: String, CaseIterable, Codable, Identifiable, Sendable {

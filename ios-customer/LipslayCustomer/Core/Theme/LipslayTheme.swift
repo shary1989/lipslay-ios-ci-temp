@@ -17,13 +17,26 @@ enum LipslayThemeMode: String {
         case .dark: return .dark
         }
     }
+
+    var uiInterfaceStyle: UIUserInterfaceStyle {
+        switch self {
+        case .system: return .unspecified
+        case .light: return .light
+        case .dark: return .dark
+        }
+    }
 }
 
 final class ThemeManager: ObservableObject {
     static let shared = ThemeManager()
 
     @Published var mode: LipslayThemeMode {
-        didSet { UserDefaults.standard.set(mode.rawValue, forKey: key) }
+        didSet {
+            UserDefaults.standard.set(mode.rawValue, forKey: key)
+            DispatchQueue.main.async { [weak self] in
+                self?.applyInterfaceStyle()
+            }
+        }
     }
 
     private let key = "lipslay_theme_mode"
@@ -31,16 +44,13 @@ final class ThemeManager: ObservableObject {
     init() {
         let raw = UserDefaults.standard.string(forKey: key) ?? LipslayThemeMode.system.rawValue
         mode = LipslayThemeMode(rawValue: raw) ?? .system
+        DispatchQueue.main.async { [weak self] in
+            self?.applyInterfaceStyle()
+        }
     }
 
     private var activeSystemIsDark: Bool {
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-        if let keyWin = scenes.flatMap({ $0.windows }).first(where: { $0.isKeyWindow }) {
-            return keyWin.traitCollection.userInterfaceStyle == .dark
-        }
-        if let firstWin = scenes.flatMap({ $0.windows }).first {
-            return firstWin.traitCollection.userInterfaceStyle == .dark
-        }
         if let screen = (scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first)?.screen {
             return screen.traitCollection.userInterfaceStyle == .dark
         }
@@ -63,6 +73,16 @@ final class ThemeManager: ObservableObject {
         case .dark: mode = .light
         }
     }
+
+    @MainActor
+    func applyInterfaceStyle() {
+        let style = mode.uiInterfaceStyle
+        for scene in UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }) {
+            for window in scene.windows {
+                window.overrideUserInterfaceStyle = style
+            }
+        }
+    }
 }
 
 /// Convenience modifier that applies the manual theme to a SwiftUI view.
@@ -73,6 +93,9 @@ struct LipslayThemeModifier: ViewModifier {
         content
             .preferredColorScheme(manager.mode.colorScheme)
             .environmentObject(manager)
+            .onAppear {
+                manager.applyInterfaceStyle()
+            }
     }
 }
 

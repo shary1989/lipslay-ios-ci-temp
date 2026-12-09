@@ -8,6 +8,7 @@ struct StaffRingingBookingOffer: Identifiable {
 struct StaffHomeView: View {
     @Environment(StaffAuthStore.self) private var auth
     @ObservedObject private var session = StaffSessionStore.shared
+    @ObservedObject private var theme = StaffThemeManager.shared
     var onSwitchTab: ((Int) -> Void)? = nil
     @State private var isOnline = StaffSessionStore.shared.isOnline
     @State private var isLoading = true
@@ -516,39 +517,55 @@ struct StaffHomeView: View {
 
     // MARK: - 1. Executive Header Card
     private var headerCard: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 8) {
             ZStack(alignment: .bottomTrailing) {
-                StaffAvatarView(url: auth.user?.avatar, name: auth.user?.name ?? "Staff", size: 54)
+                StaffAvatarView(url: auth.user?.avatar, name: auth.user?.name ?? "Staff", size: 48)
                 Circle()
                     .fill(isOnline ? StaffTheme.emerald : Color.gray)
-                    .frame(width: 14, height: 14)
+                    .frame(width: 13, height: 13)
                     .overlay(Circle().stroke(StaffTheme.background, lineWidth: 2))
             }
 
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: 2) {
                 Text("SALON & SPA EXECUTIVE")
-                    .font(.system(size: 10, weight: .heavy))
-                    .tracking(1.1)
+                    .font(.system(size: 9.5, weight: .heavy))
+                    .tracking(0.9)
                     .foregroundStyle(StaffTheme.gold)
+                    .lineLimit(1)
                 Text("\(greetingText), \(auth.user?.name.components(separatedBy: " ").first ?? "Specialist")")
-                    .font(.headline.weight(.heavy))
+                    .font(.subheadline.weight(.heavy))
                     .foregroundStyle(StaffTheme.ink)
                     .lineLimit(1)
+                    .minimumScaleFactor(0.72)
                 Text(auth.user?.designation ?? "Beauty Specialist")
                     .font(.caption)
                     .foregroundStyle(StaffTheme.textMuted)
+                    .lineLimit(1)
             }
 
-            Spacer()
+            Spacer(minLength: 4)
+
+            Button {
+                theme.toggle()
+            } label: {
+                Image(systemName: theme.isDark ? "sun.max.fill" : "moon.fill")
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(StaffTheme.ink)
+                    .frame(width: 34, height: 34)
+                    .background(StaffTheme.surfaceElevated)
+                    .clipShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Toggle Theme")
 
             Button {
                 showNotificationsSheet = true
             } label: {
                 ZStack(alignment: .topTrailing) {
                     Image(systemName: "bell.fill")
-                        .font(.subheadline.weight(.bold))
+                        .font(.system(size: 13, weight: .bold))
                         .foregroundStyle(StaffTheme.ink)
-                        .frame(width: 38, height: 38)
+                        .frame(width: 34, height: 34)
                         .background(StaffTheme.surfaceElevated)
                         .clipShape(Circle())
                     if unreadNotificationsCount > 0 {

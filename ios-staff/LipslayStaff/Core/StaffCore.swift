@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import Foundation
 import Combine
 import Security
@@ -567,6 +568,14 @@ enum StaffThemeMode: String {
         case .dark: return .dark
         }
     }
+
+    var uiInterfaceStyle: UIUserInterfaceStyle {
+        switch self {
+        case .system: return .unspecified
+        case .light: return .light
+        case .dark: return .dark
+        }
+    }
 }
 
 final class StaffThemeManager: ObservableObject {
@@ -574,11 +583,47 @@ final class StaffThemeManager: ObservableObject {
     @Published var mode: StaffThemeMode = StaffThemeMode(rawValue: UserDefaults.standard.string(forKey: "staff_theme_mode") ?? "system") ?? .system {
         didSet {
             UserDefaults.standard.set(mode.rawValue, forKey: "staff_theme_mode")
+            DispatchQueue.main.async { [weak self] in
+                self?.applyInterfaceStyle()
+            }
+        }
+    }
+
+    init() {
+        DispatchQueue.main.async { [weak self] in
+            self?.applyInterfaceStyle()
+        }
+    }
+
+    private var activeSystemIsDark: Bool {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        if let screen = (scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first)?.screen {
+            return screen.traitCollection.userInterfaceStyle == .dark
+        }
+        return false
+    }
+
+    var isDark: Bool {
+        switch mode {
+        case .system: return activeSystemIsDark
+        case .light: return false
+        case .dark: return true
         }
     }
 
     func toggle() {
-        mode = (mode == .dark) ? .light : .dark
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        mode = isDark ? .light : .dark
+    }
+
+    @MainActor
+    func applyInterfaceStyle() {
+        let style = mode.uiInterfaceStyle
+        for scene in UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }) {
+            for window in scene.windows {
+                window.overrideUserInterfaceStyle = style
+            }
+        }
     }
 }
 

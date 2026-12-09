@@ -14,6 +14,7 @@ struct MessengerCallsAndHubView: View {
     @ObservedObject private var session = SessionStore.shared
     @ObservedObject private var walletVm = AppEnvironment.shared.wallet
     @ObservedObject private var bookingsVm = AppEnvironment.shared.bookings
+    @ObservedObject private var theme = ThemeManager.shared
 
     @State private var calls: [CallHistoryRowItem] = []
     @State private var isLoadingCalls = false
@@ -103,7 +104,7 @@ struct MessengerCallsAndHubView: View {
             && !cleanAvatar.lowercased().contains("default.png")
             && !cleanAvatar.lowercased().contains("logo.svg")
 
-        return HStack(spacing: 12) {
+        return HStack(spacing: 8) {
             NavigationLink {
                 CallsHubPushedScreen(title: "Account & Profile") {
                     ProfileView(embeddedInNavigationStack: true)
@@ -154,7 +155,7 @@ struct MessengerCallsAndHubView: View {
                     Text("Sign In")
                         .font(.system(size: 12, weight: .bold))
                         .foregroundColor(.white)
-                        .padding(.horizontal, 12)
+                        .padding(.horizontal, 10)
                         .padding(.vertical, 8)
                         .background(LipslayPalette.coral)
                         .clipShape(Capsule())
@@ -162,15 +163,29 @@ struct MessengerCallsAndHubView: View {
                 .buttonStyle(.plain)
             }
 
+            Button {
+                theme.toggle()
+            } label: {
+                Image(systemName: theme.isDark ? "sun.max.fill" : "moon.fill")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundColor(LipslayPalette.ink)
+                    .frame(width: 38, height: 38)
+                    .background(LipslayPalette.surface2)
+                    .clipShape(Circle())
+                    .overlay(Circle().stroke(LipslayPalette.border, lineWidth: 1))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Toggle Theme")
+
             NavigationLink {
                 CallsHubPushedScreen(title: "Profile & Settings") {
                     ProfileView(embeddedInNavigationStack: true)
                 }
             } label: {
                 Image(systemName: "gearshape.fill")
-                    .font(.system(size: 17, weight: .semibold))
+                    .font(.system(size: 16, weight: .semibold))
                     .foregroundColor(LipslayPalette.ink)
-                    .frame(width: 40, height: 40)
+                    .frame(width: 38, height: 38)
                     .background(LipslayPalette.surface2)
                     .clipShape(Circle())
                     .overlay(Circle().stroke(LipslayPalette.border, lineWidth: 1))

@@ -142,9 +142,12 @@ struct LipslayStaffApp: App {
             #if DEBUG
             if let tourScreen = StaffDebugUITourHostView.requestedScreen {
                 StaffDebugUITourHostView(screen: tourScreen)
+                    .toolbarColorScheme(theme.mode.colorScheme, for: .navigationBar, .tabBar)
+                    .preferredColorScheme(theme.mode.colorScheme)
                     .environmentObject(session)
                     .environmentObject(theme)
                     .environment(StaffAuthStore.shared)
+                    .onAppear { theme.applyInterfaceStyle() }
             } else {
                 staffStandardRoot
             }
@@ -161,6 +164,7 @@ struct LipslayStaffApp: App {
             .environmentObject(session)
             .environmentObject(theme)
             .environment(StaffAuthStore.shared)
+            .onAppear { theme.applyInterfaceStyle() }
             .onOpenURL { incomingURL in
                 #if canImport(Stripe)
                 _ = StripeAPI.handleURLCallback(with: incomingURL)

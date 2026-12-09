@@ -13,6 +13,7 @@ struct ProfileView: View {
 
     @ObservedObject private var session = SessionStore.shared
     @ObservedObject private var biometric = BiometricService.shared
+    @ObservedObject private var theme = ThemeManager.shared
 
     @State private var walletBalance: String = ""
     @State private var postsCount: Int = 0
@@ -462,6 +463,29 @@ struct ProfileView: View {
                             }.buttonStyle(.plain)
                         }
                     }
+                    .background(LipslayPalette.surface2)
+                    .clipShape(RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
+                    .padding(.horizontal, 20)
+
+                    // Appearance Mode (System / Light / Dark — visible to guests too)
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(spacing: 10) {
+                            Image(systemName: theme.isDark ? "moon.stars.fill" : "sun.max.fill")
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundColor(LipslayPalette.coral)
+                            Text("Appearance")
+                                .font(.labelLarge)
+                                .foregroundColor(LipslayPalette.ink)
+                            Spacer()
+                        }
+                        Picker("Appearance", selection: $theme.mode) {
+                            Text("System").tag(LipslayThemeMode.system)
+                            Text("Light").tag(LipslayThemeMode.light)
+                            Text("Dark").tag(LipslayThemeMode.dark)
+                        }
+                        .pickerStyle(.segmented)
+                    }
+                    .padding(16)
                     .background(LipslayPalette.surface2)
                     .clipShape(RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
                     .padding(.horizontal, 20)

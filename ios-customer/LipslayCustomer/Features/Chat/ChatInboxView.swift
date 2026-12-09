@@ -18,6 +18,7 @@ import AVKit
 struct ChatInboxView: View {
     @ObservedObject private var session = SessionStore.shared
     @ObservedObject private var vaultStore = CustomerChatVaultStore.shared
+    @ObservedObject private var theme = ThemeManager.shared
     @State private var conversations: [LipslayJSON] = []
     @State private var stories: [LipslayJSON] = []
     @State private var viewedStatusIds: Set<String> = Set(UserDefaults.standard.stringArray(forKey: "viewed_status_ids") ?? [])
@@ -586,6 +587,18 @@ struct ChatInboxView: View {
             Spacer()
 
             if !session.isLoggedIn {
+                Button {
+                    theme.toggle()
+                } label: {
+                    Image(systemName: theme.isDark ? "sun.max.fill" : "moon.fill")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundColor(LipslayPalette.ink)
+                        .frame(width: 34, height: 34)
+                        .background(LipslayPalette.surface2)
+                        .clipShape(Circle())
+                }
+                .accessibilityLabel("Toggle Theme")
+
                 NavigationLink {
                     HomeView(isPushed: true)
                 } label: {
@@ -596,7 +609,7 @@ struct ChatInboxView: View {
                             .font(.system(size: 12, weight: .bold))
                     }
                     .foregroundColor(LipslayPalette.coral)
-                    .padding(.horizontal, 12)
+                    .padding(.horizontal, 10)
                     .padding(.vertical, 8)
                     .background(LipslayPalette.surface2)
                     .clipShape(Capsule())
@@ -607,19 +620,31 @@ struct ChatInboxView: View {
                     Text("⚡ Quick Login")
                         .font(.system(size: 12, weight: .bold))
                         .foregroundColor(.white)
-                        .padding(.horizontal, 14)
+                        .padding(.horizontal, 11)
                         .padding(.vertical, 8)
                         .background(Color(hex: 0xE11D48))
                         .clipShape(Capsule())
                 }
             } else {
                 Button {
+                    theme.toggle()
+                } label: {
+                    Image(systemName: theme.isDark ? "sun.max.fill" : "moon.fill")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundColor(LipslayPalette.ink)
+                        .frame(width: 34, height: 34)
+                        .background(LipslayPalette.surface2)
+                        .clipShape(Circle())
+                }
+                .accessibilityLabel("Toggle Theme")
+
+                Button {
                     showAiConciergeSheet = true
                 } label: {
                     Image(systemName: "wand.and.stars")
-                        .font(.system(size: 15, weight: .semibold))
+                        .font(.system(size: 14, weight: .semibold))
                         .foregroundColor(Color(hex: 0x7C3AED))
-                        .frame(width: 36, height: 36)
+                        .frame(width: 34, height: 34)
                         .background(LipslayPalette.surface2)
                         .clipShape(Circle())
                 }
@@ -631,9 +656,9 @@ struct ChatInboxView: View {
                     HomeView(isPushed: true)
                 } label: {
                     Image(systemName: "sparkles")
-                        .font(.system(size: 15, weight: .semibold))
+                        .font(.system(size: 14, weight: .semibold))
                         .foregroundColor(LipslayPalette.coral)
-                        .frame(width: 36, height: 36)
+                        .frame(width: 34, height: 34)
                         .background(LipslayPalette.surface2)
                         .clipShape(Circle())
                 }
@@ -642,9 +667,9 @@ struct ChatInboxView: View {
                     showCallHistorySheet = true
                 } label: {
                     Image(systemName: "phone.arrow.up.right")
-                        .font(.system(size: 15, weight: .semibold))
+                        .font(.system(size: 14, weight: .semibold))
                         .foregroundColor(LipslayPalette.navBlue)
-                        .frame(width: 36, height: 36)
+                        .frame(width: 34, height: 34)
                         .background(LipslayPalette.surface2)
                         .clipShape(Circle())
                 }

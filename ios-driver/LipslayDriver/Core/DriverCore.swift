@@ -20,7 +20,7 @@ enum DriverConfig {
     static let webOrigin = "https://lipslay.ae"
     static let supportEmail = "support@lipslay.com"
     static let appVersion = "1.0.18"
-    static let buildNumber = 27
+    static let buildNumber = 28
     static let versionCode = 26
 
     // Soketi / Pusher v7 Realtime Queue Constants (LOCK-171)
@@ -1565,6 +1565,27 @@ final class DriverThemeManager: ObservableObject {
         case 2: return .dark
         default: return .unspecified
         }
+    }
+
+    private var activeSystemIsDark: Bool {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        if let screen = (scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first)?.screen {
+            return screen.traitCollection.userInterfaceStyle == .dark
+        }
+        return false
+    }
+
+    var isDark: Bool {
+        switch mode {
+        case 1: return false
+        case 2: return true
+        default: return activeSystemIsDark
+        }
+    }
+
+    func toggle() {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        mode = isDark ? 1 : 2
     }
 
     func applyInterfaceStyle() {

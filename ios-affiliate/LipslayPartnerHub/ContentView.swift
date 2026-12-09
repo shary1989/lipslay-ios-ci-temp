@@ -231,6 +231,7 @@ struct ContentView: View {
 
 struct CreatorStoryHeaderBar: View {
     @EnvironmentObject private var viewModel: PartnerHubViewModel
+    @ObservedObject private var themeManager = PartnerThemeManager.shared
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
@@ -388,6 +389,20 @@ struct CreatorStoryHeaderBar: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("View Plans & Quotas")
+
+                Button {
+                    themeManager.toggle()
+                } label: {
+                    Image(systemName: themeManager.isDark ? "sun.max.fill" : "moon.fill")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(PartnerHubTheme.champagneGold)
+                        .frame(width: 28, height: 28)
+                        .background(PartnerHubTheme.cardSurface)
+                        .clipShape(Circle())
+                        .overlay(Circle().strokeBorder(PartnerHubTheme.cardBorder, lineWidth: 0.9))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Toggle Theme")
 
                 Button {
                     viewModel.copyBioShopLinkToClipboard()

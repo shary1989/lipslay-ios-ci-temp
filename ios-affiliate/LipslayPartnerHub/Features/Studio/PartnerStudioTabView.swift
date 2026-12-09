@@ -6,6 +6,7 @@ typealias PartnerStudioView = PartnerStudioTabView
 /// Tab 3: Creator Bento Studio — Editorial Serif `"Creator Studio"` Hub (`2x2` Luxury Bento Grid + Live Miniature iPhone Frame `@handle` Bio Mini-Shop Preview + Creator Arsenal Pills) with smooth drill-down & `"← Studio Hub"` back pill into every native Studio tool (`Quick Lead`, `Multi-Live`, `Comment-DM`, `Auto-Post`, `Campaigns`, `Toolkit`, `Academy`, `Link Studio`, `Expert`, `Brands`).
 struct PartnerStudioTabView: View {
     @EnvironmentObject private var viewModel: PartnerHubViewModel
+    @ObservedObject private var themeManager = PartnerThemeManager.shared
     @State private var showBioQrStandeeSheet: Bool = false
     @State private var isQuotaDetailsExpanded: Bool = false
 
@@ -131,6 +132,32 @@ struct PartnerStudioTabView: View {
 
                 // Find People You Know & Referral Hub Card
                 smartContactsHubBannerCard
+
+                // Appearance Mode (`System | Light | Dark`)
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 8) {
+                        Image(systemName: themeManager.isDark ? "moon.stars.fill" : "sun.max.fill")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(PartnerHubTheme.champagneGold)
+                        Text("Appearance")
+                            .font(.system(size: 13, weight: .bold))
+                            .foregroundStyle(PartnerHubTheme.textPrimary)
+                        Spacer()
+                    }
+                    Picker("Appearance", selection: $themeManager.mode) {
+                        Text("System").tag(PartnerThemeMode.system)
+                        Text("Light").tag(PartnerThemeMode.light)
+                        Text("Dark").tag(PartnerThemeMode.dark)
+                    }
+                    .pickerStyle(.segmented)
+                }
+                .padding(14)
+                .background(PartnerHubTheme.cardSurface)
+                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .strokeBorder(PartnerHubTheme.cardBorder, lineWidth: 1)
+                )
 
                 // Compact Collapsible Cloud Plan & Quotas Strip
                 studioCloudQuotaAndPlanCard
