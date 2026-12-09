@@ -396,7 +396,9 @@ struct RootView: View {
             )
         }
         BiometricService.shared.recordLoginOrActivity()
-        showLoginSheet = false
+        if case .login = activeRootSheet {
+            activeRootSheet = nil
+        }
     }
 
     @ViewBuilder
