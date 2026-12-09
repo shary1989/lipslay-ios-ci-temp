@@ -153,7 +153,7 @@ struct CustomerDebugUITourHostView: View {
     var body: some View {
         switch screen {
         case "chats", "ai", "reels", "calls_me":
-            MainTabView()
+            RootView()
         case "home":
             HomeView()
         case "agencies":

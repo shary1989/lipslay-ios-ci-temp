@@ -181,10 +181,15 @@ final class CustomerExplorerUITests: XCTestCase {
         // View All Experts
         XCTAssertTrue(openTab("Chats"))
         if tapButton(containing: "View All Experts", timeout: 3) {
-            sleep(3)
+            let loadedExperts = app.staticTexts["Verified Experts"].firstMatch.waitForExistence(timeout: 5)
             capture("experts_directory")
-            record("Chats -> View All Experts", status: "PASS", note: "Experts screen opened")
-            dismissAnything()
+            record(
+                "Chats -> View All Experts",
+                status: loadedExperts ? "PASS" : "FAIL",
+                note: loadedExperts ? "Experts screen opened" : "Experts sheet did not appear"
+            )
+            XCTAssertTrue(loadedExperts, "View All Experts should present ExpertsView")
+            dismissModalOnly()
         }
 
         // Quick-Offer pill
@@ -221,7 +226,7 @@ final class CustomerExplorerUITests: XCTestCase {
                 Thread.sleep(forTimeInterval: 1.5)
                 capture("home_uae_zones_city_picker")
                 record("Home -> City & Zones Picker", status: "PASS", note: "GeoCityStore zones sheet opened")
-                dismissAnything()
+                dismissModalOnly()
             }
 
             if tapButton(exact: "Notifications", timeout: 2.5) {
@@ -230,14 +235,21 @@ final class CustomerExplorerUITests: XCTestCase {
                 sleep(1)
                 capture("home_notifications_filtered")
                 record("Home -> Notifications + Filter Chips", status: "PASS", note: "Notifications sheet + filter chips")
-                dismissAnything()
+                dismissModalOnly()
             }
 
-            if tapButton(containing: "See All", timeout: 2.5) || tapButton(containing: "All Services", timeout: 2.5) {
-                sleep(3)
+            if tapButton(exact: "All Services", timeout: 2.5) || tapButton(exact: "See All", timeout: 2.5) {
+                let openedServices = app.staticTexts["Services"].firstMatch.waitForExistence(timeout: 5)
+                sleep(1)
                 capture("all_services")
-                record("Home -> Services Catalog", status: "PASS", note: "ServicesView opened")
-                dismissAnything()
+                record(
+                    "Home -> Services Catalog",
+                    status: openedServices ? "PASS" : "FAIL",
+                    note: openedServices ? "ServicesView opened" : "ServicesView did not open"
+                )
+                XCTAssertTrue(openedServices, "All Services / See All should open ServicesView")
+                _ = tapButton(exact: "Back", timeout: 2)
+                sleep(1)
             }
             dismissAnything()
         } else {
@@ -308,9 +320,16 @@ final class CustomerExplorerUITests: XCTestCase {
             dismissAnything()
         } else if let chat = findButton(containing: "Chat", timeout: 2.5) {
             safeTap(chat)
-            Thread.sleep(forTimeInterval: 1.5)
+            let openedGateOrInbox = app.buttons["Continue Browsing as Guest"].firstMatch.waitForExistence(timeout: 4)
+                || app.staticTexts["Messages"].firstMatch.exists
+            Thread.sleep(forTimeInterval: 1.0)
             capture("reels_chat_opened")
-            record("Reels -> Tap Chat CTA", status: "PASS", note: "Opened Chat / Login gate from Reel")
+            record(
+                "Reels -> Tap Chat CTA",
+                status: openedGateOrInbox ? "PASS" : "FAIL",
+                note: openedGateOrInbox ? "Opened Chat / Login gate from Reel" : "Chat CTA did not open Login gate or Inbox"
+            )
+            XCTAssertTrue(openedGateOrInbox, "Reels Chat CTA should open Login gate or Chat Inbox")
             dismissAnything()
         }
 
@@ -418,15 +437,15 @@ final class CustomerExplorerUITests: XCTestCase {
 
     private func openTab(_ tab: String) -> Bool {
         dismissAnything()
-        for el in [app.buttons[tab], app.staticTexts[tab], app.otherElements[tab]] {
+        for el in [app.buttons[tab].firstMatch, app.staticTexts[tab].firstMatch, app.otherElements[tab].firstMatch] {
             if isInWindow(el) && el.isHittable {
                 safeTap(el)
-                if tab == "Chats" && !app.staticTexts["Messages"].exists {
+                if tab == "Chats" && !app.staticTexts["Messages"].firstMatch.exists {
                     Thread.sleep(forTimeInterval: 0.35)
                     if isInWindow(el) {
                         safeTap(el)
                     }
-                } else if tab == "Calls & Me" && !app.staticTexts["Recent HD Calls"].exists {
+                } else if tab == "Calls & Me" && !app.staticTexts["Recent HD Calls"].firstMatch.exists {
                     Thread.sleep(forTimeInterval: 0.35)
                     if isInWindow(el) {
                         safeTap(el)
@@ -437,7 +456,7 @@ final class CustomerExplorerUITests: XCTestCase {
             }
         }
         relaunch()
-        for el in [app.buttons[tab], app.staticTexts[tab], app.otherElements[tab]] {
+        for el in [app.buttons[tab].firstMatch, app.staticTexts[tab].firstMatch, app.otherElements[tab].firstMatch] {
             if isInWindow(el) && el.isHittable {
                 safeTap(el)
                 sleep(1)
@@ -512,14 +531,30 @@ final class CustomerExplorerUITests: XCTestCase {
         return labels
     }
 
+    private func dismissModalOnly() {
+        let modalLabels = ["Continue Browsing as Guest", "Done", "Close", "Cancel", "Dismiss"]
+        for label in modalLabels {
+            let button = app.buttons.matching(NSPredicate(format: "label == %@", label)).firstMatch
+            if isInWindow(button) && button.isHittable {
+                safeTap(button)
+                sleep(1)
+                return
+            }
+        }
+        if !dockVisible() {
+            app.swipeDown(velocity: .fast)
+            sleep(1)
+        }
+    }
+
     private func dismissAnything() {
         for _ in 0..<4 {
             if dockVisible()
                 && app.navigationBars.buttons.count == 0
-                && !app.buttons["Back"].exists
-                && !app.buttons["Close"].exists
-                && !app.buttons["Close Hamsafar"].exists
-                && !app.buttons["Continue Browsing as Guest"].exists {
+                && !app.buttons["Back"].firstMatch.exists
+                && !app.buttons["Close"].firstMatch.exists
+                && !app.buttons["Close Hamsafar"].firstMatch.exists
+                && !app.buttons["Continue Browsing as Guest"].firstMatch.exists {
                 return
             }
             var dismissed = false
@@ -550,7 +585,7 @@ final class CustomerExplorerUITests: XCTestCase {
     }
 
     private func dockVisible() -> Bool {
-        let ai = app.buttons["Lipslay AI"]
+        let ai = app.buttons["Lipslay AI"].firstMatch
         return ai.exists && ai.isHittable
     }
 

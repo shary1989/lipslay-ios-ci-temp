@@ -64,6 +64,7 @@ struct ServicesView: View {
                                     .background(LipslayPalette.surface2)
                                     .clipShape(Circle())
                             }
+                            .accessibilityLabel("Back")
                         }
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Services").font(.headlineLarge).foregroundColor(LipslayPalette.ink)

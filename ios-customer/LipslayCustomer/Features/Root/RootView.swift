@@ -38,13 +38,28 @@ struct RootView: View {
     @StateObject private var biometric = BiometricService.shared
     @StateObject private var realtime = RealtimeChatClient.shared
 
-    @State private var showLoginSheet = false
-    @State private var showOrderBookingsSheet = false
+    private enum ActiveRootSheet: Identifiable {
+        case login
+        case orderBookings
+        case hamsafar
+        case wallet
+        case rewards
+        case experts
+
+        var id: String {
+            switch self {
+            case .login: return "login"
+            case .orderBookings: return "orderBookings"
+            case .hamsafar: return "hamsafar"
+            case .wallet: return "wallet"
+            case .rewards: return "rewards"
+            case .experts: return "experts"
+            }
+        }
+    }
+
+    @State private var activeRootSheet: ActiveRootSheet?
     @State private var deepLinkOrderId: Int? = nil
-    @State private var showHamsafarSheet = false
-    @State private var showWalletSheet = false
-    @State private var showRewardsSheet = false
-    @State private var showExpertsDeepLinkSheet = false
     @State private var inAppBanner: (sender: String, preview: String, chatUuid: String)?
     @State private var miniPipOffset: CGSize = .zero
     @State private var savedMiniPipOffset: CGSize = .zero
@@ -195,33 +210,33 @@ struct RootView: View {
         }
         .animation(.easeInOut(duration: 0.2), value: callCenter.incomingSession != nil)
         .animation(.easeInOut(duration: 0.2), value: callCenter.activeSession != nil)
-        .sheet(isPresented: $showLoginSheet) {
-            LoginView(vm: environment.auth) {
-                showLoginSheet = false
+        .sheet(item: $activeRootSheet) { sheet in
+            switch sheet {
+            case .login:
+                LoginView(vm: environment.auth) {
+                    activeRootSheet = nil
+                }
+            case .orderBookings:
+                NavigationStack {
+                    BookingsView(initialOrderId: deepLinkOrderId)
+                }
+            case .hamsafar:
+                HamsafarView()
+            case .wallet:
+                NavigationStack {
+                    WalletView()
+                }
+            case .rewards:
+                RewardsHubView()
+            case .experts:
+                ExpertsView()
             }
-        }
-        .sheet(isPresented: $showOrderBookingsSheet) {
-            NavigationStack {
-                BookingsView(initialOrderId: deepLinkOrderId)
-            }
-        }
-        .sheet(isPresented: $showHamsafarSheet) {
-            HamsafarView()
-        }
-        .sheet(isPresented: $showWalletSheet) {
-            NavigationStack {
-                WalletView()
-            }
-        }
-        .sheet(isPresented: $showRewardsSheet) {
-            RewardsHubView()
-        }
-        .sheet(isPresented: $showExpertsDeepLinkSheet) {
-            ExpertsView()
         }
         .onChange(of: session.isLoggedIn) { _, loggedIn in
             if loggedIn {
-                showLoginSheet = false
+                if case .login = activeRootSheet {
+                    activeRootSheet = nil
+                }
             } else {
                 realtime.unreadInboxCount = 0
             }
@@ -235,7 +250,7 @@ struct RootView: View {
         .onReceive(DeepLinks.loginGate.$tick) { _ in
             if let _ = DeepLinks.loginGate.consume() {
                 if !session.isLoggedIn {
-                    showLoginSheet = true
+                    activeRootSheet = .login
                 }
             }
         }
@@ -250,27 +265,27 @@ struct RootView: View {
             if let ord = DeepLinks.order.consume() {
                 deepLinkOrderId = ord.orderId > 0 ? ord.orderId : nil
                 DeepLinks.tabSelection.stash(CustomerRootTab.callsAndMe.rawValue)
-                showOrderBookingsSheet = true
+                activeRootSheet = .orderBookings
                 Task { await environment.bookings.load() }
             }
         }
         .onReceive(DeepLinks.hamsafar.$tick) { _ in
             if DeepLinks.hamsafar.consume() != nil {
-                showHamsafarSheet = true
+                activeRootSheet = .hamsafar
             }
         }
         .onReceive(DeepLinks.wallet.$tick) { _ in
             if let w = DeepLinks.wallet.consume() {
                 if w.openRewards {
-                    showRewardsSheet = true
+                    activeRootSheet = .rewards
                 } else {
-                    showWalletSheet = true
+                    activeRootSheet = .wallet
                 }
             }
         }
         .onReceive(DeepLinks.experts.$tick) { tick in
             if tick > 0 {
-                showExpertsDeepLinkSheet = true
+                activeRootSheet = .experts
             }
         }
         .onReceive(DeepLinks.incomingCall.$tick) { _ in
