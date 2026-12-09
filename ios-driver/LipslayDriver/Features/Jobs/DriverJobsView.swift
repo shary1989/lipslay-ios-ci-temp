@@ -243,11 +243,17 @@ struct DriverJobsView: View {
 
                     HStack(alignment: .center, spacing: 6) {
                         VStack(alignment: .leading, spacing: 3) {
+                            Text("Jobs & Dispatch")
+                                .font(.title3.bold())
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.80)
+                                .layoutPriority(1)
                             HStack(spacing: 6) {
-                                Text("Jobs & Dispatch")
-                                    .font(.title3.bold())
+                                Text(bookingStore.scheduleDate.isEmpty ? "Today's Jobs" : "UAE Dispatch · \(bookingStore.scheduleDate)")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
                                     .lineLimit(1)
-                                    .minimumScaleFactor(0.72)
+                                    .minimumScaleFactor(0.80)
                                 HStack(spacing: 3) {
                                     Circle()
                                         .fill(realtime.isConnected ? DriverPalette.emerald : DriverPalette.amber)
@@ -263,15 +269,11 @@ struct DriverJobsView: View {
                                 .background((realtime.isConnected ? DriverPalette.emerald : DriverPalette.amber).opacity(0.12))
                                 .clipShape(Capsule())
                             }
-                            Text(bookingStore.scheduleDate.isEmpty ? "Today's Jobs" : "UAE Dispatch · \(bookingStore.scheduleDate)")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
                         }
 
                         Spacer(minLength: 4)
 
-                        HStack(spacing: 6) {
+                        HStack(spacing: 5) {
                             HStack(spacing: 5) {
                                 Circle()
                                     .fill(session.dutyOn ? DriverPalette.emerald : Color.secondary.opacity(0.4))
@@ -295,14 +297,15 @@ struct DriverJobsView: View {
                             .padding(.vertical, 4)
                             .background(Color(.secondarySystemGroupedBackground))
                             .clipShape(Capsule())
+                            .fixedSize(horizontal: true, vertical: false)
 
                             Button {
                                 theme.toggle()
                             } label: {
                                 Image(systemName: theme.isDark ? "sun.max.fill" : "moon.fill")
-                                    .font(.system(size: 14, weight: .semibold))
+                                    .font(.system(size: 13, weight: .semibold))
                                     .foregroundStyle(.primary)
-                                    .frame(width: 34, height: 34)
+                                    .frame(width: 32, height: 32)
                                     .background(Color(.secondarySystemGroupedBackground))
                                     .clipShape(Circle())
                             }
@@ -314,9 +317,9 @@ struct DriverJobsView: View {
                             } label: {
                                 ZStack(alignment: .topTrailing) {
                                     Image(systemName: "bell.fill")
-                                        .font(.system(size: 15, weight: .semibold))
+                                        .font(.system(size: 14, weight: .semibold))
                                         .foregroundStyle(.primary)
-                                        .frame(width: 34, height: 34)
+                                        .frame(width: 32, height: 32)
                                         .background(Color(.secondarySystemGroupedBackground))
                                         .clipShape(Circle())
 

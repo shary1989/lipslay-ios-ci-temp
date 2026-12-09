@@ -569,121 +569,135 @@ struct ChatInboxView: View {
     // MARK: - Top Header Bar (Guest `⚡ Quick Login` vs Authenticated Actions + `Mark all as read`)
 
     private var headerBar: some View {
-        HStack(spacing: 10) {
+        HStack(alignment: .center, spacing: 6) {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Messages")
-                    .font(.headlineLarge)
+                    .font(.system(size: 25, weight: .bold))
                     .foregroundColor(LipslayPalette.ink)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.72)
+                    .layoutPriority(1)
                 if session.isLoggedIn {
                     Text(totalUnread > 0 ? "\(totalUnread) unread chat\(totalUnread == 1 ? "" : "s")" : "Lipslay Secure Messenger")
                         .font(.labelSmall)
                         .foregroundColor(totalUnread > 0 ? Color(hex: 0x059669) : LipslayPalette.mute)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.80)
                 } else {
                     Text("Verified Home Salon, Spa & Hamsafar")
                         .font(.labelSmall)
                         .foregroundColor(LipslayPalette.mute)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.80)
                 }
             }
-            Spacer()
+            Spacer(minLength: 4)
 
             if !session.isLoggedIn {
-                Button {
-                    theme.toggle()
-                } label: {
-                    Image(systemName: theme.isDark ? "sun.max.fill" : "moon.fill")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundColor(LipslayPalette.ink)
-                        .frame(width: 34, height: 34)
-                        .background(LipslayPalette.surface2)
-                        .clipShape(Circle())
-                }
-                .accessibilityLabel("Toggle Theme")
-
-                NavigationLink {
-                    HomeView(isPushed: true)
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "sparkles")
-                            .font(.system(size: 12, weight: .bold))
-                        Text("Discover")
-                            .font(.system(size: 12, weight: .bold))
+                HStack(spacing: 6) {
+                    Button {
+                        theme.toggle()
+                    } label: {
+                        Image(systemName: theme.isDark ? "sun.max.fill" : "moon.fill")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundColor(LipslayPalette.ink)
+                            .frame(width: 32, height: 32)
+                            .background(LipslayPalette.surface2)
+                            .clipShape(Circle())
                     }
-                    .foregroundColor(LipslayPalette.coral)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 8)
-                    .background(LipslayPalette.surface2)
-                    .clipShape(Capsule())
-                }
-                Button {
-                    showFullLoginSheet = true
-                } label: {
-                    Text("⚡ Quick Login")
-                        .font(.system(size: 12, weight: .bold))
-                        .foregroundColor(.white)
-                        .padding(.horizontal, 11)
-                        .padding(.vertical, 8)
-                        .background(Color(hex: 0xE11D48))
+                    .accessibilityLabel("Toggle Theme")
+
+                    NavigationLink {
+                        HomeView(isPushed: true)
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "sparkles")
+                                .font(.system(size: 12, weight: .bold))
+                            Text("Discover")
+                                .font(.system(size: 12, weight: .bold))
+                                .lineLimit(1)
+                        }
+                        .foregroundColor(LipslayPalette.coral)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 7)
+                        .background(LipslayPalette.surface2)
                         .clipShape(Capsule())
+                        .fixedSize(horizontal: true, vertical: false)
+                    }
+                    Button {
+                        showFullLoginSheet = true
+                    } label: {
+                        Text("⚡ Quick Login")
+                            .font(.system(size: 12, weight: .bold))
+                            .lineLimit(1)
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 7)
+                            .background(Color(hex: 0xE11D48))
+                            .clipShape(Capsule())
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
                 }
             } else {
-                Button {
-                    theme.toggle()
-                } label: {
-                    Image(systemName: theme.isDark ? "sun.max.fill" : "moon.fill")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundColor(LipslayPalette.ink)
-                        .frame(width: 34, height: 34)
-                        .background(LipslayPalette.surface2)
-                        .clipShape(Circle())
-                }
-                .accessibilityLabel("Toggle Theme")
+                HStack(spacing: 5) {
+                    Button {
+                        theme.toggle()
+                    } label: {
+                        Image(systemName: theme.isDark ? "sun.max.fill" : "moon.fill")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundColor(LipslayPalette.ink)
+                            .frame(width: 32, height: 32)
+                            .background(LipslayPalette.surface2)
+                            .clipShape(Circle())
+                    }
+                    .accessibilityLabel("Toggle Theme")
 
-                Button {
-                    showAiConciergeSheet = true
-                } label: {
-                    Image(systemName: "wand.and.stars")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundColor(Color(hex: 0x7C3AED))
-                        .frame(width: 34, height: 34)
-                        .background(LipslayPalette.surface2)
-                        .clipShape(Circle())
-                }
-                .sheet(isPresented: $showAiConciergeSheet) {
-                    LipslayAiConciergeSheet()
-                }
+                    Button {
+                        showAiConciergeSheet = true
+                    } label: {
+                        Image(systemName: "wand.and.stars")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundColor(Color(hex: 0x7C3AED))
+                            .frame(width: 32, height: 32)
+                            .background(LipslayPalette.surface2)
+                            .clipShape(Circle())
+                    }
+                    .sheet(isPresented: $showAiConciergeSheet) {
+                        LipslayAiConciergeSheet()
+                    }
 
-                NavigationLink {
-                    HomeView(isPushed: true)
-                } label: {
-                    Image(systemName: "sparkles")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundColor(LipslayPalette.coral)
-                        .frame(width: 34, height: 34)
-                        .background(LipslayPalette.surface2)
-                        .clipShape(Circle())
-                }
-                Button {
-                    Task { await loadCallHistory() }
-                    showCallHistorySheet = true
-                } label: {
-                    Image(systemName: "phone.arrow.up.right")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundColor(LipslayPalette.navBlue)
-                        .frame(width: 34, height: 34)
-                        .background(LipslayPalette.surface2)
-                        .clipShape(Circle())
-                }
+                    NavigationLink {
+                        HomeView(isPushed: true)
+                    } label: {
+                        Image(systemName: "sparkles")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundColor(LipslayPalette.coral)
+                            .frame(width: 32, height: 32)
+                            .background(LipslayPalette.surface2)
+                            .clipShape(Circle())
+                    }
+                    Button {
+                        Task { await loadCallHistory() }
+                        showCallHistorySheet = true
+                    } label: {
+                        Image(systemName: "phone.arrow.up.right")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundColor(LipslayPalette.navBlue)
+                            .frame(width: 32, height: 32)
+                            .background(LipslayPalette.surface2)
+                            .clipShape(Circle())
+                    }
 
-                Button {
-                    showNewChatSheet = true
-                } label: {
-                    Image(systemName: "square.and.pencil")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundColor(.white)
-                        .frame(width: 36, height: 36)
-                        .background(LipslayPalette.coral)
-                        .clipShape(Circle())
-                }
+                    Button {
+                        showNewChatSheet = true
+                    } label: {
+                        Image(systemName: "square.and.pencil")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundColor(.white)
+                            .frame(width: 34, height: 34)
+                            .background(LipslayPalette.coral)
+                            .clipShape(Circle())
+                    }
 
                 // 3-Dot (`⋮`) Overflow Menu (LOCK-147 Pillar 3: Mark all as read)
                 Menu {
@@ -743,11 +757,12 @@ struct ChatInboxView: View {
                 } label: {
                     Image(systemName: "ellipsis")
                         .rotationEffect(.degrees(90))
-                        .font(.system(size: 15, weight: .bold))
+                        .font(.system(size: 14, weight: .bold))
                         .foregroundColor(LipslayPalette.ink)
-                        .frame(width: 36, height: 36)
+                        .frame(width: 34, height: 34)
                         .background(LipslayPalette.surface2)
                         .clipShape(Circle())
+                }
                 }
             }
         }

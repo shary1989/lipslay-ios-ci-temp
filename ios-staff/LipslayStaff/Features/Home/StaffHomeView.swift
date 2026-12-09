@@ -517,9 +517,9 @@ struct StaffHomeView: View {
 
     // MARK: - 1. Executive Header Card
     private var headerCard: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 6) {
             ZStack(alignment: .bottomTrailing) {
-                StaffAvatarView(url: auth.user?.avatar, name: auth.user?.name ?? "Staff", size: 48)
+                StaffAvatarView(url: auth.user?.avatar, name: auth.user?.name ?? "Staff", size: 44)
                 Circle()
                     .fill(isOnline ? StaffTheme.emerald : Color.gray)
                     .frame(width: 13, height: 13)
@@ -532,15 +532,17 @@ struct StaffHomeView: View {
                     .tracking(0.9)
                     .foregroundStyle(StaffTheme.gold)
                     .lineLimit(1)
+                    .minimumScaleFactor(0.68)
                 Text("\(greetingText), \(auth.user?.name.components(separatedBy: " ").first ?? "Specialist")")
                     .font(.subheadline.weight(.heavy))
                     .foregroundStyle(StaffTheme.ink)
                     .lineLimit(1)
-                    .minimumScaleFactor(0.72)
+                    .minimumScaleFactor(0.62)
                 Text(auth.user?.designation ?? "Beauty Specialist")
                     .font(.caption)
                     .foregroundStyle(StaffTheme.textMuted)
                     .lineLimit(1)
+                    .minimumScaleFactor(0.75)
             }
 
             Spacer(minLength: 4)
@@ -551,7 +553,7 @@ struct StaffHomeView: View {
                 Image(systemName: theme.isDark ? "sun.max.fill" : "moon.fill")
                     .font(.system(size: 13, weight: .bold))
                     .foregroundStyle(StaffTheme.ink)
-                    .frame(width: 34, height: 34)
+                    .frame(width: 32, height: 32)
                     .background(StaffTheme.surfaceElevated)
                     .clipShape(Circle())
             }
@@ -565,7 +567,7 @@ struct StaffHomeView: View {
                     Image(systemName: "bell.fill")
                         .font(.system(size: 13, weight: .bold))
                         .foregroundStyle(StaffTheme.ink)
-                        .frame(width: 34, height: 34)
+                        .frame(width: 32, height: 32)
                         .background(StaffTheme.surfaceElevated)
                         .clipShape(Circle())
                     if unreadNotificationsCount > 0 {
@@ -584,7 +586,7 @@ struct StaffHomeView: View {
             Button {
                 Task { await toggleOnlineStatus() }
             } label: {
-                HStack(spacing: 6) {
+                HStack(spacing: 5) {
                     Circle()
                         .fill(isOnline ? StaffTheme.emerald : Color.gray)
                         .frame(width: 8, height: 8)
@@ -592,13 +594,14 @@ struct StaffHomeView: View {
                         .font(.caption2.weight(.heavy))
                         .foregroundStyle(StaffTheme.ink)
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 9)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 8)
                 .background(isOnline ? StaffTheme.emerald.opacity(0.22) : StaffTheme.surfaceElevated)
                 .clipShape(Capsule())
                 .overlay(
                     Capsule().stroke(isOnline ? StaffTheme.emerald : StaffTheme.border, lineWidth: 1)
                 )
+                .fixedSize(horizontal: true, vertical: false)
             }
         }
         .padding(16)
