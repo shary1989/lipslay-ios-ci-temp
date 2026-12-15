@@ -523,17 +523,17 @@ struct UserSocialProfileView: View {
         if let res = try? await api.post("/messenger/open-user", ["user_id": userId]) {
             let conv = res.json("conversation").object != nil ? res.json("conversation") : res
             let cid = conv.int("id", default: conv.int("conversation_id"))
-            let uuid = conv.string("uuid", default: "\(cid)")
+            let uuid = conv.string("uuid", default: cid > 0 ? "\(cid)" : "")
             let peerName = name.isEmpty ? (initialName.isEmpty ? "Lipslay Member" : initialName) : name
-            if cid > 0, let callRes = try? await api.post("/v1/chat/conversations/\(cid)/call", ["call_type": "audio"]) {
-                let data = callRes.json("data").raw != nil ? callRes.json("data") : callRes
-                let cs = CallSession.from(data, fallbackChatUuid: uuid, fallbackPeerName: peerName, currentUserId: SessionStore.shared.userId)
-                CallCenter.shared.activeSession = cs
-                return
-            }
-            if let callRes = try? await api.post("/messenger/calls", ["uuid": uuid, "video": false]) {
-                let cs = CallSession.from(callRes, fallbackChatUuid: uuid, fallbackPeerName: peerName, currentUserId: SessionStore.shared.userId)
-                CallCenter.shared.activeSession = cs
+            if !uuid.isEmpty {
+                await MainActor.run {
+                    CallCenter.shared.startOutgoingCall(
+                        chatUuid: uuid,
+                        peerName: peerName,
+                        peerAvatar: photo,
+                        video: false
+                    )
+                }
             }
         }
     }

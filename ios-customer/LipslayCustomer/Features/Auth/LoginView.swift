@@ -49,6 +49,57 @@ struct LoginView: View {
                 }
                 .padding(.top, 24)
 
+                // 1-Tap Social Sign-In at Top (v1.4.92 Parity: Continue with Google + Sign in with Apple)
+                if !vm.forgot {
+                    VStack(spacing: 10) {
+                        Text("1-tap instant Sign In & New Account • No password needed")
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(LipslayPalette.mute)
+                            .multilineTextAlignment(.center)
+
+                        Button {
+                            Task { await signInWithGoogle() }
+                        } label: {
+                            HStack(spacing: 10) {
+                                Image(systemName: "globe")
+                                    .font(.system(size: 16, weight: .bold))
+                                    .foregroundColor(LipslayPalette.navBlue)
+                                Text("Continue with Google")
+                                    .font(.system(size: 15, weight: .bold))
+                                    .foregroundColor(LipslayPalette.ink)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 48)
+                            .background(LipslayPalette.surface2)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: Radius.sm, style: .continuous)
+                                    .stroke(LipslayPalette.border, lineWidth: 1)
+                            )
+                            .clipShape(RoundedRectangle(cornerRadius: Radius.sm, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(vm.isBusy)
+
+                        SignInWithAppleButton(.continue) { request in
+                            request.requestedScopes = [.fullName, .email]
+                        } onCompletion: { result in
+                            handleAppleSignInResult(result)
+                        }
+                        .signInWithAppleButtonStyle(.black)
+                        .frame(height: 48)
+                        .clipShape(RoundedRectangle(cornerRadius: Radius.sm, style: .continuous))
+                    }
+
+                    HStack {
+                        Rectangle().fill(LipslayPalette.border).frame(height: 1)
+                        Text("OR")
+                            .font(.caption2.weight(.bold))
+                            .foregroundColor(LipslayPalette.mute)
+                        Rectangle().fill(LipslayPalette.border).frame(height: 1)
+                    }
+                    .padding(.vertical, 2)
+                }
+
                 // Segmented Email vs Mobile Password vs Phone OTP switcher
                 if !vm.forgot && !vm.isRegister {
                     HStack(spacing: 0) {
@@ -108,50 +159,6 @@ struct LoginView: View {
                 }
 
                 LipslayPrimaryButton(title: primaryTitle, enabled: !vm.isBusy, busy: vm.isBusy, action: submit)
-
-                // Social Sign-In Buttons: Sign in with Apple + Continue with Google
-                if !vm.forgot {
-                    HStack {
-                        Rectangle().fill(LipslayPalette.border).frame(height: 1)
-                        Text("OR")
-                            .font(.caption2.weight(.bold))
-                            .foregroundColor(LipslayPalette.mute)
-                        Rectangle().fill(LipslayPalette.border).frame(height: 1)
-                    }
-                    .padding(.vertical, 2)
-
-                    SignInWithAppleButton(.continue) { request in
-                        request.requestedScopes = [.fullName, .email]
-                    } onCompletion: { result in
-                        handleAppleSignInResult(result)
-                    }
-                    .signInWithAppleButtonStyle(.black)
-                    .frame(height: 48)
-                    .clipShape(RoundedRectangle(cornerRadius: Radius.sm, style: .continuous))
-
-                    Button {
-                        Task { await signInWithGoogle() }
-                    } label: {
-                        HStack(spacing: 10) {
-                            Image(systemName: "globe")
-                                .font(.system(size: 16, weight: .bold))
-                                .foregroundColor(LipslayPalette.navBlue)
-                            Text("Continue with Google")
-                                .font(.system(size: 15, weight: .bold))
-                                .foregroundColor(LipslayPalette.ink)
-                        }
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 48)
-                        .background(LipslayPalette.surface2)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: Radius.sm, style: .continuous)
-                                .stroke(LipslayPalette.border, lineWidth: 1)
-                        )
-                        .clipShape(RoundedRectangle(cornerRadius: Radius.sm, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(vm.isBusy)
-                }
 
                 if !vm.forgot && !vm.isRegister && BiometricService.shared.hasSavedBiometricLogin {
                     Button {

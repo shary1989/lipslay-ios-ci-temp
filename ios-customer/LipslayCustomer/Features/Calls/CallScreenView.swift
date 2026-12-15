@@ -182,11 +182,18 @@ struct IncomingCallView: View {
                 .padding(.bottom, 48)
             }
         }
+        .onAppear {
+            CallCenter.shared.updateScreenWakeAndProximityPolicy()
+        }
+        .onDisappear {
+            CallCenter.shared.updateScreenWakeAndProximityPolicy()
+        }
     }
 }
 
 /// Active call UI (1:1 parity with Android `CallScreen.kt` LOCK-155..LOCK-159:
-///  - Real full-screen remote WebRTC video (`RTCMTLVideoView`) + draggable local PiP preview
+///  - Real full-screen remote WebRTC video (`RTCMTLVideoView`) + draggable 4-corner magnetic PiP preview
+///  - Tap-to-swap local <-> remote video, pinch-to-zoom, auto-hiding immersive controls, front soft-light/torch & emoji reactions
 ///  - Deterministic SHA-256 E2E security verification code matching `:core-chat` `computeSecurityCode`
 ///  - Native `AVRoutePickerView` Bluetooth/AirPods/Speaker/Earpiece selector + quick route dialog
 ///  - Live `callCenter.elapsedSeconds` preserved across Minimize/Restore).
@@ -196,8 +203,14 @@ struct ActiveCallView: View {
     @State private var showAudioRouteSheet = false
     @State private var showE2EDialog = false
     @State private var showVoiceMsgRecorder = false
-    @State private var pipOffset: CGSize = .zero
-    @State private var savedPipOffset: CGSize = .zero
+    @State private var showReactionBar = false
+    @State private var isLocalSwappedToFullscreen = false
+    @State private var pipCorner: Int = 1 // 0=topLeading, 1=topTrailing, 2=bottomLeading, 3=bottomTrailing
+    @State private var pipDragOffset: CGSize = .zero
+    @State private var videoZoomScale: CGFloat = 1.0
+    @State private var lastVideoZoomScale: CGFloat = 1.0
+    @State private var controlsVisible = true
+    @State private var hideControlsTask: Task<Void, Never>? = nil
 
     /// Deterministic SHA-256 E2E code matching Android `MessengerCallEngine.computeSecurityCode`.
     private var securityCode: String {
@@ -240,284 +253,414 @@ struct ActiveCallView: View {
     }
 
     var body: some View {
-        ZStack {
-            Color(hex: 0x0B0F17).ignoresSafeArea()
+        GeometryReader { geo in
+            ZStack {
+                Color(hex: 0x0B0F17).ignoresSafeArea()
 
-            // Full-screen Remote Video Layer
-            #if canImport(WebRTC)
-            if hasRemoteVideoActive {
-                WebRTCVideoView(track: callCenter.remoteVideoTrack, mirror: false, contentMode: .scaleAspectFill)
-                    .ignoresSafeArea()
-                    .overlay(
-                        LinearGradient(
-                            colors: [Color.black.opacity(0.55), .clear, Color.black.opacity(0.68)],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
+                // Full-screen Video Layer (Remote by default; swapped to Local when user taps PiP)
+                #if canImport(WebRTC)
+                let primaryTrack: RTCVideoTrack? = isLocalSwappedToFullscreen
+                    ? (hasLocalVideoActive ? callCenter.localVideoTrack : nil)
+                    : (hasRemoteVideoActive ? callCenter.remoteVideoTrack : nil)
+                let primaryMirror = isLocalSwappedToFullscreen && callCenter.isFrontCamera
+                if let primaryTrack {
+                    WebRTCVideoView(track: primaryTrack, mirror: primaryMirror, contentMode: .scaleAspectFill)
+                        .scaleEffect(videoZoomScale)
                         .ignoresSafeArea()
-                    )
-            }
-            #endif
-
-            VStack(spacing: 18) {
-                // Top Bar: Minimize (`⌄`) + E2E Encryption Pill + Hardware Route Picker + Camera Flip
-                HStack(spacing: 6) {
-                    Button {
-                        withAnimation(.easeInOut(duration: 0.2)) {
-                            callCenter.isMinimized = true
-                        }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "chevron.down")
-                                .font(.system(size: 14, weight: .bold))
-                            Text("Minimize")
-                                .font(.system(size: 11, weight: .bold))
-                                .lineLimit(1)
-                        }
-                        .foregroundColor(.white)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 8)
-                        .background(Color.white.opacity(0.16))
-                        .clipShape(Capsule())
-                    }
-                    .fixedSize(horizontal: true, vertical: false)
-
-                    Spacer(minLength: 4)
-
-                    Button {
-                        showE2EDialog = true
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "lock.shield.fill")
-                                .font(.system(size: 11))
-                                .foregroundColor(Color(hex: 0x10B981))
-                            ViewThatFits(in: .horizontal) {
-                                Text("End-to-End Encrypted • Tap to verify")
-                                    .font(.system(size: 10.5, weight: .semibold))
-                                    .lineLimit(1)
-                                    .fixedSize(horizontal: true, vertical: false)
-                                Text("E2E Encrypted • Verify")
-                                    .font(.system(size: 10.5, weight: .semibold))
-                                    .lineLimit(1)
-                                    .fixedSize(horizontal: true, vertical: false)
-                                Text("E2E Encrypted")
-                                    .font(.system(size: 10.5, weight: .semibold))
-                                    .lineLimit(1)
-                                    .minimumScaleFactor(0.75)
+                        .gesture(
+                            MagnificationGesture()
+                                .onChanged { value in
+                                    videoZoomScale = min(3.0, max(1.0, lastVideoZoomScale * value))
+                                }
+                                .onEnded { _ in
+                                    lastVideoZoomScale = videoZoomScale
+                                }
+                        )
+                        .overlay(
+                            LinearGradient(
+                                colors: [Color.black.opacity(0.55), .clear, Color.black.opacity(0.68)],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                            .ignoresSafeArea()
+                        )
+                        .onTapGesture {
+                            if hasRemoteVideoActive && callCenter.isRemoteConnected {
+                                withAnimation(.easeInOut(duration: 0.2)) {
+                                    controlsVisible.toggle()
+                                }
+                                bumpControlsAutoHide()
+                            } else {
+                                controlsVisible = true
                             }
-                            .foregroundColor(.white.opacity(0.9))
                         }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(Color.black.opacity(0.35))
-                        .clipShape(Capsule())
-                    }
-
-                    Spacer(minLength: 4)
-
-                    SystemAudioRoutePickerButton()
-                        .frame(width: 34, height: 34)
-                        .background(Color.white.opacity(0.14))
-                        .clipShape(Circle())
-                        .fixedSize()
-
-                    if session.video || callCenter.cameraOn {
-                        Button {
-                            callCenter.isFrontCamera.toggle()
-                        } label: {
-                            Image(systemName: "camera.rotate.fill")
-                                .font(.system(size: 15, weight: .semibold))
-                                .foregroundColor(.white)
-                                .frame(width: 34, height: 34)
-                                .background(Color.white.opacity(0.16))
-                                .clipShape(Circle())
-                        }
-                        .fixedSize()
-                    }
                 }
-                .padding(.horizontal, 14)
-                .padding(.top, 12)
+                #endif
 
-                Spacer()
-
-                if !hasRemoteVideoActive {
-                    ZStack {
-                        Circle()
-                            .fill(LipslayPalette.coral.opacity(0.22))
-                            .frame(width: 112, height: 112)
-                        if !session.peerAvatar.isEmpty {
-                            LipslayAsyncImage(path: session.peerAvatar)
-                                .frame(width: 96, height: 96)
-                                .clipShape(Circle())
-                        } else {
-                            Circle()
-                                .fill(LipslayPalette.coral)
-                                .frame(width: 96, height: 96)
-                                .overlay(
-                                    Text(String((session.callerName.isEmpty ? "L" : session.callerName).prefix(1)).uppercased())
-                                        .font(.system(size: 36, weight: .heavy))
-                                        .foregroundColor(.white)
-                                )
-                        }
-                    }
-
-                    Text(session.callerName.isEmpty ? "Lipslay Specialist" : session.callerName)
-                        .font(.headlineMedium)
-                        .foregroundColor(.white)
-                } else {
-                    HStack {
-                        Text(session.callerName.isEmpty ? "Lipslay Specialist" : session.callerName)
-                            .font(.titleMedium)
-                            .foregroundColor(.white)
-                            .shadow(radius: 4)
-                        Spacer()
-                    }
-                    .padding(.horizontal, 20)
+                if callCenter.isFrontSoftLightOn && callCenter.cameraOn {
+                    RoundedRectangle(cornerRadius: 28, style: .continuous)
+                        .stroke(Color(hex: 0xFFF7ED).opacity(0.92), lineWidth: 16)
+                        .ignoresSafeArea()
+                        .allowsHitTesting(false)
                 }
 
-                statusChipsAndConnectionRow
-
-                // 25s Unanswered / Quick Voice Message Fallback Card
-                if showVoiceMsgRecorder || (session.isCaller && !callCenter.isRemoteConnected && callCenter.elapsedSeconds >= 25) {
-                    VStack(spacing: 8) {
-                        Text(callCenter.voiceFallbackSent ? "✅ Voice message sent to chat!" : "No answer yet? Send a 1-Tap Voice Message")
-                            .font(.system(size: 12, weight: .bold))
-                            .foregroundColor(.white)
-                        if !callCenter.voiceFallbackSent {
+                VStack(spacing: 18) {
+                    if controlsVisible || !hasRemoteVideoActive {
+                        // Top Bar: Minimize (`⌄`) + E2E Encryption Pill + Hardware Route Picker + Torch/Soft-Light + Camera Flip
+                        HStack(spacing: 6) {
                             Button {
-                                callCenter.sendQuickVoiceMessageFallback()
+                                bumpControlsAutoHide()
+                                withAnimation(.easeInOut(duration: 0.2)) {
+                                    callCenter.isMinimized = true
+                                }
                             } label: {
-                                Label("🎤 Record & Send Voice Note", systemImage: "waveform.circle.fill")
-                                    .font(.system(size: 12, weight: .bold))
-                                    .foregroundColor(.white)
-                                    .padding(.horizontal, 14)
-                                    .padding(.vertical, 8)
-                                    .background(LipslayPalette.coral)
-                                    .clipShape(Capsule())
+                                HStack(spacing: 4) {
+                                    Image(systemName: "chevron.down")
+                                        .font(.system(size: 14, weight: .bold))
+                                    Text("Minimize")
+                                        .font(.system(size: 11, weight: .bold))
+                                        .lineLimit(1)
+                                }
+                                .foregroundColor(.white)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 8)
+                                .background(Color.white.opacity(0.16))
+                                .clipShape(Capsule())
                             }
-                        }
-                    }
-                    .padding(12)
-                    .background(Color.black.opacity(0.45))
-                    .clipShape(RoundedRectangle(cornerRadius: 14))
-                    .padding(.horizontal, 28)
-                }
+                            .fixedSize(horizontal: true, vertical: false)
 
-                Spacer()
+                            Spacer(minLength: 4)
 
-                // Secondary Telecom Controls Row: Hold, Low Data, Voice Msg, Video Toggle
-                HStack(spacing: 8) {
-                    miniControlPill(
-                        icon: callCenter.isOnHold ? "play.fill" : "pause.fill",
-                        label: callCenter.isOnHold ? "Resume" : "Hold",
-                        active: callCenter.isOnHold
-                    ) {
-                        callCenter.toggleHold()
-                    }
-
-                    miniControlPill(
-                        icon: "antenna.radiowaves.left.and.right",
-                        label: "Low Data",
-                        active: callCenter.isLowDataMode
-                    ) {
-                        callCenter.isLowDataMode.toggle()
-                    }
-
-                    miniControlPill(
-                        icon: "waveform",
-                        label: "Voice Msg",
-                        active: showVoiceMsgRecorder
-                    ) {
-                        showVoiceMsgRecorder.toggle()
-                    }
-
-                    if session.video || callCenter.cameraOn {
-                        ZStack {
-                            miniControlPill(
-                                icon: "rectangle.on.rectangle.angled",
-                                label: callCenter.isScreenSharing ? "Sharing" : "Share",
-                                active: callCenter.isScreenSharing
-                            ) {
-                                callCenter.toggleScreenShare()
-                            }
-                            CustomerScreenBroadcastPickerRepresentable {
-                                callCenter.toggleScreenShare()
-                            }
-                            .frame(width: 74, height: 30)
-                            .opacity(0.02)
-                        }
-                    }
-                }
-                .padding(.horizontal, 12)
-
-                // Primary Call Controls Row
-                HStack(spacing: 26) {
-                    callButton("mic.slash.fill", off: "mic.fill", active: callCenter.isMuted, label: callCenter.isMuted ? "Muted" : "Mute") {
-                        callCenter.isMuted.toggle()
-                    }
-
-                    let audioLabel = callCenter.isSpeaker
-                        ? "Speaker"
-                        : (callCenter.selectedAudioRoute == "Phone / Earpiece" ? "Earpiece" : callCenter.selectedAudioRoute)
-                    callButton("speaker.wave.3.fill", off: "speaker.wave.2.fill", active: callCenter.isSpeaker, label: audioLabel) {
-                        showAudioRouteSheet = true
-                    }
-
-                    callButton("video.slash.fill", off: "video.fill", active: !callCenter.cameraOn, label: callCenter.cameraOn ? "Camera On" : "Camera Off") {
-                        callCenter.cameraOn.toggle()
-                    }
-
-                    Button(action: { callCenter.end() }) {
-                        VStack(spacing: 4) {
-                            Circle().fill(Color.red).frame(width: 64, height: 64)
-                                .overlay(Image(systemName: "phone.down.fill").font(.system(size: 26)).foregroundColor(.white))
-                            Text("End")
-                                .font(.system(size: 10, weight: .semibold))
-                                .foregroundColor(.white.opacity(0.85))
-                        }
-                    }
-                }
-                .padding(.bottom, 36)
-            }
-
-            // Local Camera PiP Floating Preview
-            #if canImport(WebRTC)
-            if hasLocalVideoActive {
-                VStack {
-                    HStack {
-                        Spacer()
-                        WebRTCVideoView(track: callCenter.localVideoTrack, mirror: callCenter.isFrontCamera, contentMode: .scaleAspectFill)
-                            .frame(width: 108, height: 152)
-                            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                    .stroke(Color.white.opacity(0.65), lineWidth: 1.5)
-                            )
-                            .shadow(color: .black.opacity(0.45), radius: 10, y: 4)
-                            .offset(pipOffset)
-                            .gesture(
-                                DragGesture()
-                                    .onChanged { value in
-                                        pipOffset = CGSize(
-                                            width: savedPipOffset.width + value.translation.width,
-                                            height: savedPipOffset.height + value.translation.height
-                                        )
+                            Button {
+                                bumpControlsAutoHide()
+                                showE2EDialog = true
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "lock.shield.fill")
+                                        .font(.system(size: 11))
+                                        .foregroundColor(Color(hex: 0x10B981))
+                                    ViewThatFits(in: .horizontal) {
+                                        Text("End-to-End Encrypted • Tap to verify")
+                                            .font(.system(size: 10.5, weight: .semibold))
+                                            .lineLimit(1)
+                                            .fixedSize(horizontal: true, vertical: false)
+                                        Text("E2E Encrypted • Verify")
+                                            .font(.system(size: 10.5, weight: .semibold))
+                                            .lineLimit(1)
+                                            .fixedSize(horizontal: true, vertical: false)
+                                        Text("E2E Encrypted")
+                                            .font(.system(size: 10.5, weight: .semibold))
+                                            .lineLimit(1)
+                                            .minimumScaleFactor(0.75)
                                     }
-                                    .onEnded { value in
-                                        pipOffset = CGSize(
-                                            width: savedPipOffset.width + value.translation.width,
-                                            height: savedPipOffset.height + value.translation.height
-                                        )
-                                        savedPipOffset = pipOffset
-                                    }
-                            )
-                            .padding(.top, 66)
-                            .padding(.trailing, 16)
+                                    .foregroundColor(.white.opacity(0.9))
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(Color.black.opacity(0.35))
+                                .clipShape(Capsule())
+                            }
+
+                            Spacer(minLength: 4)
+
+                            SystemAudioRoutePickerButton()
+                                .frame(width: 34, height: 34)
+                                .background(Color.white.opacity(0.14))
+                                .clipShape(Circle())
+                                .fixedSize()
+
+                            if session.video || callCenter.cameraOn {
+                                let lightActive = callCenter.isFrontCamera ? callCenter.isFrontSoftLightOn : callCenter.isRearTorchOn
+                                Button {
+                                    bumpControlsAutoHide()
+                                    callCenter.toggleTorchOrSoftLight()
+                                } label: {
+                                    Image(systemName: callCenter.isFrontCamera ? "sun.max.circle.fill" : (lightActive ? "flashlight.on.fill" : "flashlight.off.fill"))
+                                        .font(.system(size: 15, weight: .semibold))
+                                        .foregroundColor(lightActive ? Color(hex: 0xFBBF24) : .white)
+                                        .frame(width: 34, height: 34)
+                                        .background(lightActive ? Color.white.opacity(0.28) : Color.white.opacity(0.16))
+                                        .clipShape(Circle())
+                                }
+                                .fixedSize()
+
+                                Button {
+                                    bumpControlsAutoHide()
+                                    callCenter.isFrontCamera.toggle()
+                                } label: {
+                                    Image(systemName: "camera.rotate.fill")
+                                        .font(.system(size: 15, weight: .semibold))
+                                        .foregroundColor(.white)
+                                        .frame(width: 34, height: 34)
+                                        .background(Color.white.opacity(0.16))
+                                        .clipShape(Circle())
+                                }
+                                .fixedSize()
+                            }
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.top, 12)
                     }
+
                     Spacer()
+
+                    if !hasRemoteVideoActive && !isLocalSwappedToFullscreen {
+                        ZStack {
+                            Circle()
+                                .fill(LipslayPalette.coral.opacity(0.22))
+                                .frame(width: 112, height: 112)
+                            if !session.peerAvatar.isEmpty {
+                                LipslayAsyncImage(path: session.peerAvatar)
+                                    .frame(width: 96, height: 96)
+                                    .clipShape(Circle())
+                            } else {
+                                Circle()
+                                    .fill(LipslayPalette.coral)
+                                    .frame(width: 96, height: 96)
+                                    .overlay(
+                                        Text(String((session.callerName.isEmpty ? "L" : session.callerName).prefix(1)).uppercased())
+                                            .font(.system(size: 36, weight: .heavy))
+                                            .foregroundColor(.white)
+                                    )
+                            }
+                        }
+
+                        Text(session.callerName.isEmpty ? "Lipslay Specialist" : session.callerName)
+                            .font(.headlineMedium)
+                            .foregroundColor(.white)
+                    } else if controlsVisible {
+                        HStack {
+                            Text(session.callerName.isEmpty ? "Lipslay Specialist" : session.callerName)
+                                .font(.titleMedium)
+                                .foregroundColor(.white)
+                                .shadow(radius: 4)
+                            Spacer()
+                        }
+                        .padding(.horizontal, 20)
+                    }
+
+                    if controlsVisible || !hasRemoteVideoActive {
+                        statusChipsAndConnectionRow
+                    }
+
+                    if let reaction = callCenter.lastIncomingReaction, !reaction.isEmpty {
+                        Text(reaction)
+                            .font(.system(size: 46))
+                            .padding(12)
+                            .background(Color.black.opacity(0.45))
+                            .clipShape(Circle())
+                            .transition(.scale.combined(with: .opacity))
+                    }
+
+                    // 25s Unanswered / Quick Voice Message Fallback Card
+                    if showVoiceMsgRecorder || (session.isCaller && !callCenter.isRemoteConnected && callCenter.elapsedSeconds >= 25) {
+                        VStack(spacing: 8) {
+                            Text(callCenter.voiceFallbackSent ? "✅ Voice message sent to chat!" : "No answer yet? Send a 1-Tap Voice Message")
+                                .font(.system(size: 12, weight: .bold))
+                                .foregroundColor(.white)
+                            if !callCenter.voiceFallbackSent {
+                                Button {
+                                    callCenter.sendQuickVoiceMessageFallback()
+                                } label: {
+                                    Label("🎤 Record & Send Voice Note", systemImage: "waveform.circle.fill")
+                                        .font(.system(size: 12, weight: .bold))
+                                        .foregroundColor(.white)
+                                        .padding(.horizontal, 14)
+                                        .padding(.vertical, 8)
+                                        .background(LipslayPalette.coral)
+                                        .clipShape(Capsule())
+                                }
+                            }
+                        }
+                        .padding(12)
+                        .background(Color.black.opacity(0.45))
+                        .clipShape(RoundedRectangle(cornerRadius: 14))
+                        .padding(.horizontal, 28)
+                    }
+
+                    Spacer()
+
+                    if controlsVisible && showReactionBar {
+                        HStack(spacing: 14) {
+                            ForEach(["❤️", "👍", "😂", "👏", "🔥"], id: \.self) { emoji in
+                                Button {
+                                    bumpControlsAutoHide()
+                                    callCenter.sendCallReaction(emoji)
+                                    withAnimation(.easeOut(duration: 0.15)) {
+                                        showReactionBar = false
+                                    }
+                                } label: {
+                                    Text(emoji)
+                                        .font(.system(size: 24))
+                                        .padding(6)
+                                        .background(Color.white.opacity(0.14))
+                                        .clipShape(Circle())
+                                }
+                            }
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .background(Color.black.opacity(0.55))
+                        .clipShape(Capsule())
+                    }
+
+                    if controlsVisible || !hasRemoteVideoActive {
+                        // Secondary Telecom Controls Row: Hold, Low Data, Voice Msg, React, Screen Share
+                        HStack(spacing: 8) {
+                            miniControlPill(
+                                icon: callCenter.isOnHold ? "play.fill" : "pause.fill",
+                                label: callCenter.isOnHold ? "Resume" : "Hold",
+                                active: callCenter.isOnHold
+                            ) {
+                                bumpControlsAutoHide()
+                                callCenter.toggleHold()
+                            }
+
+                            miniControlPill(
+                                icon: "antenna.radiowaves.left.and.right",
+                                label: "Low Data",
+                                active: callCenter.isLowDataMode
+                            ) {
+                                bumpControlsAutoHide()
+                                callCenter.isLowDataMode.toggle()
+                            }
+
+                            miniControlPill(
+                                icon: "face.smiling",
+                                label: "React",
+                                active: showReactionBar
+                            ) {
+                                bumpControlsAutoHide()
+                                withAnimation(.spring(response: 0.25)) {
+                                    showReactionBar.toggle()
+                                }
+                            }
+
+                            miniControlPill(
+                                icon: "waveform",
+                                label: "Voice Msg",
+                                active: showVoiceMsgRecorder
+                            ) {
+                                bumpControlsAutoHide()
+                                showVoiceMsgRecorder.toggle()
+                            }
+
+                            if session.video || callCenter.cameraOn {
+                                ZStack {
+                                    miniControlPill(
+                                        icon: "rectangle.on.rectangle.angled",
+                                        label: callCenter.isScreenSharing ? "Sharing" : "Share",
+                                        active: callCenter.isScreenSharing
+                                    ) {
+                                        bumpControlsAutoHide()
+                                        callCenter.toggleScreenShare()
+                                    }
+                                    CustomerScreenBroadcastPickerRepresentable {
+                                        bumpControlsAutoHide()
+                                        callCenter.toggleScreenShare()
+                                    }
+                                    .frame(width: 74, height: 30)
+                                    .opacity(0.02)
+                                }
+                            }
+                        }
+                        .padding(.horizontal, 12)
+
+                        // Primary Call Controls Row
+                        HStack(spacing: 26) {
+                            callButton("mic.slash.fill", off: "mic.fill", active: callCenter.isMuted, label: callCenter.isMuted ? "Muted" : "Mute") {
+                                bumpControlsAutoHide()
+                                callCenter.isMuted.toggle()
+                            }
+
+                            let audioLabel = callCenter.isSpeaker
+                                ? "Speaker"
+                                : (callCenter.selectedAudioRoute == "Phone / Earpiece" ? "Earpiece" : callCenter.selectedAudioRoute)
+                            callButton("speaker.wave.3.fill", off: "speaker.wave.2.fill", active: callCenter.isSpeaker, label: audioLabel) {
+                                bumpControlsAutoHide()
+                                showAudioRouteSheet = true
+                            }
+
+                            callButton("video.slash.fill", off: "video.fill", active: !callCenter.cameraOn, label: callCenter.cameraOn ? "Camera On" : "Camera Off") {
+                                bumpControlsAutoHide()
+                                callCenter.cameraOn.toggle()
+                            }
+
+                            Button(action: { callCenter.end() }) {
+                                VStack(spacing: 4) {
+                                    Circle().fill(Color.red).frame(width: 64, height: 64)
+                                        .overlay(Image(systemName: "phone.down.fill").font(.system(size: 26)).foregroundColor(.white))
+                                    Text("End")
+                                        .font(.system(size: 10, weight: .semibold))
+                                        .foregroundColor(.white.opacity(0.85))
+                                }
+                            }
+                        }
+                        .padding(.bottom, 36)
+                    }
                 }
+
+                // Floating PiP Preview (4-corner magnetic snap + tap-to-swap local <-> remote video)
+                #if canImport(WebRTC)
+                let pipTrack: RTCVideoTrack? = isLocalSwappedToFullscreen
+                    ? (hasRemoteVideoActive ? callCenter.remoteVideoTrack : nil)
+                    : (hasLocalVideoActive ? callCenter.localVideoTrack : nil)
+                let pipMirror = !isLocalSwappedToFullscreen && callCenter.isFrontCamera
+                if let pipTrack {
+                    let pipSize = CGSize(width: 108, height: 152)
+                    let basePos = cornerPoint(for: pipCorner, in: geo.size, pipSize: pipSize)
+                    WebRTCVideoView(track: pipTrack, mirror: pipMirror, contentMode: .scaleAspectFill)
+                        .frame(width: pipSize.width, height: pipSize.height)
+                        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                .stroke(Color.white.opacity(0.65), lineWidth: 1.5)
+                        )
+                        .shadow(color: .black.opacity(0.45), radius: 10, y: 4)
+                        .position(x: basePos.x + pipDragOffset.width, y: basePos.y + pipDragOffset.height)
+                        .onTapGesture {
+                            if hasRemoteVideoActive && hasLocalVideoActive {
+                                withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
+                                    isLocalSwappedToFullscreen.toggle()
+                                }
+                            }
+                        }
+                        .gesture(
+                            DragGesture()
+                                .onChanged { value in
+                                    pipDragOffset = value.translation
+                                }
+                                .onEnded { value in
+                                    let endX = basePos.x + value.translation.width
+                                    let endY = basePos.y + value.translation.height
+                                    let isRight = endX > geo.size.width * 0.5
+                                    let isBottom = endY > geo.size.height * 0.5
+                                    let targetCorner = (isBottom ? 2 : 0) + (isRight ? 1 : 0)
+                                    withAnimation(.spring(response: 0.32, dampingFraction: 0.78)) {
+                                        pipCorner = targetCorner
+                                        pipDragOffset = .zero
+                                    }
+                                }
+                        )
+                }
+                #endif
             }
-            #endif
+        }
+        .onAppear {
+            CallCenter.shared.updateScreenWakeAndProximityPolicy()
+            bumpControlsAutoHide()
+        }
+        .onChange(of: callCenter.isRemoteConnected) { _, connected in
+            if connected {
+                bumpControlsAutoHide()
+            } else {
+                controlsVisible = true
+            }
+        }
+        .onDisappear {
+            hideControlsTask?.cancel()
+            hideControlsTask = nil
+            CallCenter.shared.updateScreenWakeAndProximityPolicy()
         }
         .confirmationDialog("Select Audio Output", isPresented: $showAudioRouteSheet, titleVisibility: .visible) {
             ForEach(CallCenter.audioRoutes, id: \.1) { title, route in
@@ -533,6 +676,39 @@ struct ActiveCallView: View {
             Text("Security Verification Code:\n\(securityCode)\n\nIf this 60-digit SHA-256 verification grid matches on \(session.callerName)'s screen, your voice and video call is 100% end-to-end encrypted.")
         }
         .sensoryFeedback(.impact(weight: .light), trigger: callCenter.isMuted)
+    }
+
+    private func cornerPoint(for corner: Int, in size: CGSize, pipSize: CGSize) -> CGPoint {
+        let padX: CGFloat = 16
+        let topY: CGFloat = 70
+        let bottomY: CGFloat = 178
+        let minX = padX + pipSize.width / 2
+        let maxX = max(minX, size.width - padX - pipSize.width / 2)
+        let minY = topY + pipSize.height / 2
+        let maxY = max(minY, size.height - bottomY - pipSize.height / 2)
+        switch corner {
+        case 0: return CGPoint(x: minX, y: minY)
+        case 1: return CGPoint(x: maxX, y: minY)
+        case 2: return CGPoint(x: minX, y: maxY)
+        default: return CGPoint(x: maxX, y: maxY)
+        }
+    }
+
+    private func bumpControlsAutoHide() {
+        controlsVisible = true
+        hideControlsTask?.cancel()
+        guard hasRemoteVideoActive && callCenter.isRemoteConnected else { return }
+        hideControlsTask = Task {
+            try? await Task.sleep(nanoseconds: 5_000_000_000)
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                if hasRemoteVideoActive && callCenter.isRemoteConnected && !showReactionBar {
+                    withAnimation(.easeInOut(duration: 0.25)) {
+                        controlsVisible = false
+                    }
+                }
+            }
+        }
     }
 
     private var hasAnyStatusChip: Bool {

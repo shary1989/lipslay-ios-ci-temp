@@ -61,6 +61,10 @@ struct ChatThreadView: View {
     @State private var showScheduleMessageSheet = false
     @State private var showScheduledOutboxSheet = false
     @State private var scheduledMessages: [ScheduledChatMessageItem] = []
+    @State private var showMediaDocsLinksSheet = false
+    @State private var disappearingTimer: String = ""
+    @State private var initialUnreadDividerMessageId: String = ""
+    @State private var initialUnreadCountSnapshot: Int = 0
 
     // LOCK-151 Hands-Free + 1-Touch Hold/Slide Voice Recording
     @StateObject private var voiceRecorder = ChatVoiceRecorderController()
@@ -178,15 +182,16 @@ struct ChatThreadView: View {
                                 .foregroundColor(LipslayPalette.ink)
                                 .lineLimit(1)
                             let isPeerOnline = realtime.isUserOnline(peerUserId)
+                            let baseSub = isGroupConversation
+                                ? "Group Chat • Tap for admin & members"
+                                : (isBroadcastConversation
+                                    ? "Broadcast Campaign"
+                                    : (isPeerOnline ? "● Online" : "Verified Lipslay Chat • Tap for info"))
                             let subtitleText = peerIsRecording
                                 ? "🎤 recording audio…"
                                 : (peerIsTyping
                                     ? "typing…"
-                                    : (isGroupConversation
-                                        ? "Group Chat • Tap for admin & members"
-                                        : (isBroadcastConversation
-                                            ? "Broadcast Campaign"
-                                            : (isPeerOnline ? "● Online" : "Verified Lipslay Chat • Tap for info"))))
+                                    : (disappearingTimer.isEmpty ? baseSub : "⏱ \(disappearingTimerLabel) • \(baseSub)"))
                             Text(subtitleText)
                                 .font(.system(size: 11, weight: (peerIsTyping || peerIsRecording || isPeerOnline) ? .semibold : .regular))
                                 .foregroundColor((peerIsTyping || peerIsRecording || isPeerOnline) ? Color(hex: 0x10B981) : LipslayPalette.mute)
@@ -227,6 +232,19 @@ struct ChatThreadView: View {
                         showSocialSlideSheet = true
                     } label: {
                         Label("Social Profile & Report", systemImage: "shield.lefthalf.filled")
+                    }
+                    Button {
+                        showMediaDocsLinksSheet = true
+                    } label: {
+                        Label("Media, Links & Docs", systemImage: "photo.on.rectangle.angled")
+                    }
+                    Menu {
+                        Button("Off") { updateDisappearingTimer("") }
+                        Button("24 Hours") { updateDisappearingTimer("24h") }
+                        Button("7 Days") { updateDisappearingTimer("7d") }
+                        Button("90 Days") { updateDisappearingTimer("90d") }
+                    } label: {
+                        Label("Disappearing Messages", systemImage: "timer")
                     }
                     Button {
                         showStarredSheet = true
@@ -320,6 +338,18 @@ struct ChatThreadView: View {
                         LazyVStack(spacing: 8) {
                             let coalesced = coalescedMessages(visibleMessages)
                             ForEach(coalesced) { entry in
+                                if !initialUnreadDividerMessageId.isEmpty,
+                                   initialUnreadCountSnapshot > 0,
+                                   messageActionIdentifier(entry.message) == initialUnreadDividerMessageId {
+                                    Text("\(initialUnreadCountSnapshot) Unread Message\(initialUnreadCountSnapshot == 1 ? "" : "s")")
+                                        .font(.system(size: 11, weight: .bold))
+                                        .foregroundColor(.white)
+                                        .padding(.horizontal, 14)
+                                        .padding(.vertical, 5)
+                                        .background(LipslayPalette.navBlue)
+                                        .clipShape(Capsule())
+                                        .padding(.vertical, 4)
+                                }
                                 if let dateHeader = entry.dateSeparator {
                                     Text(dateHeader)
                                         .font(.system(size: 11, weight: .semibold))
@@ -828,6 +858,16 @@ struct ChatThreadView: View {
                 }
             )
         }
+        .sheet(isPresented: $showMediaDocsLinksSheet) {
+            CustomerThreadMediaDocsLinksSheet(
+                messages: visibleMessages,
+                peerName: peerDisplayName,
+                onOpenMedia: { url, title in
+                    showMediaDocsLinksSheet = false
+                    lightboxItem = CustomerLightboxItem(url: url, title: title)
+                }
+            )
+        }
         .sheet(isPresented: Binding(
             get: { forwardingMessageText != nil },
             set: { if !$0 { forwardingMessageText = nil } }
@@ -877,6 +917,7 @@ struct ChatThreadView: View {
         }
         .onDisappear {
             isViewActive = false
+            NotificationCenter.default.post(name: .lipslayStopVoiceNotePlayback, object: nil)
             RealtimeChatClient.shared.unsubscribeConversation(id: convId, uuid: uuid)
             voiceRecorder.cancelRecording()
             isRecordingVoice = false
@@ -897,6 +938,15 @@ struct ChatThreadView: View {
             }
             if let savedPin = UserDefaults.standard.string(forKey: pinStorageKey), !savedPin.isEmpty {
                 pinnedMessagePreview = savedPin
+            }
+            let savedTimer = UserDefaults.standard.string(forKey: "disappearing_\(uuid)")
+                ?? conversation.string("disappearing_timer")
+            if !savedTimer.isEmpty && savedTimer != "off" {
+                disappearingTimer = savedTimer
+            }
+            let snapUnread = conversation.int("unread_count") + conversation.int("unread")
+            if snapUnread > 0 {
+                initialUnreadCountSnapshot = snapUnread
             }
             showSafetyBanner = !UserDefaults.standard.bool(forKey: safetyBannerKey)
             scheduledMessages = CustomerScheduledMessageOutbox.pending(forConversationKey: uuid)
@@ -931,6 +981,29 @@ struct ChatThreadView: View {
     private var isConversationArchived: Bool {
         let current = Set(UserDefaults.standard.stringArray(forKey: "archived_conv_ids") ?? [])
         return current.contains(uuid)
+    }
+
+    private var disappearingTimerLabel: String {
+        switch disappearingTimer {
+        case "24h": return "24h"
+        case "7d": return "7d"
+        case "90d": return "90d"
+        default: return disappearingTimer
+        }
+    }
+
+    private func updateDisappearingTimer(_ value: String) {
+        disappearingTimer = value
+        if value.isEmpty {
+            UserDefaults.standard.removeObject(forKey: "disappearing_\(uuid)")
+        } else {
+            UserDefaults.standard.set(value, forKey: "disappearing_\(uuid)")
+        }
+        Task {
+            _ = try? await api.post("/messenger/conversations/\(uuid)/disappearing", [
+                "disappearing_timer": value.isEmpty ? "off" : value
+            ])
+        }
     }
 
     private var visibleMessages: [LipslayJSON] {
@@ -1200,12 +1273,16 @@ struct ChatThreadView: View {
 
     private func markViewOnceOpened(_ messageId: String) {
         guard !messageId.isEmpty else { return }
-        if openedViewOnceIds.insert(messageId).inserted {
-            UserDefaults.standard.set(Array(openedViewOnceIds), forKey: "opened_view_once_msg_ids")
-        }
         Task {
-            _ = try? await api.post("/v1/chat/messages/\(messageId)/view-once", [:])
-            await load(deltaOnly: false)
+            do {
+                _ = try await api.post("/v1/chat/messages/\(messageId)/view-once", [:])
+                if openedViewOnceIds.insert(messageId).inserted {
+                    UserDefaults.standard.set(Array(openedViewOnceIds), forKey: "opened_view_once_msg_ids")
+                }
+                await load(deltaOnly: false)
+            } catch {
+                attachmentErrorBanner = (error as? ApiError)?.message ?? "Could not confirm view-once media state."
+            }
         }
     }
 
@@ -1270,16 +1347,41 @@ struct ChatThreadView: View {
     }
 
     private func messageDateLabel(_ m: LipslayJSON) -> String {
-        let raw = m.string("created_at", default: m.string("created_at_human"))
+        let raw = m.string("created_at", default: m.string("created_at_human")).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty else { return "Recent" }
+        let lower = raw.lowercased()
+        if lower.contains("today") || lower.contains("just now") || lower.contains("ago") { return "Today" }
+        if lower.contains("yesterday") { return "Yesterday" }
+
+        let dubaiTz = TimeZone(identifier: "Asia/Dubai") ?? .current
+        var parsedDate: Date? = nil
+        let isoFrac = ISO8601DateFormatter()
+        isoFrac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        parsedDate = isoFrac.date(from: raw)
+        if parsedDate == nil {
+            parsedDate = ISO8601DateFormatter().date(from: raw)
+        }
+        if parsedDate == nil {
+            let sql = DateFormatter()
+            sql.dateFormat = "yyyy-MM-dd HH:mm:ss"
+            sql.timeZone = dubaiTz
+            parsedDate = sql.date(from: String(raw.prefix(19)))
+        }
+        if let dt = parsedDate {
+            var cal = Calendar(identifier: .gregorian)
+            cal.timeZone = dubaiTz
+            if cal.isDateInToday(dt) { return "Today" }
+            if cal.isDateInYesterday(dt) { return "Yesterday" }
+            let dayFmt = DateFormatter()
+            dayFmt.dateFormat = "MMM d, yyyy"
+            dayFmt.timeZone = dubaiTz
+            return dayFmt.string(from: dt)
+        }
         let dayPrefix = String(raw.prefix(10))
-        let fmt = DateFormatter()
-        fmt.dateFormat = "yyyy-MM-dd"
-        let todayStr = fmt.string(from: Date())
-        let yesterdayStr = fmt.string(from: Date().addingTimeInterval(-86_400))
-        if dayPrefix == todayStr || raw.lowercased().contains("today") { return "Today" }
-        if dayPrefix == yesterdayStr || raw.lowercased().contains("yesterday") { return "Yesterday" }
-        if dayPrefix.count == 10 && dayPrefix.contains("-") { return dayPrefix }
-        return "Today"
+        if dayPrefix.count == 10 && dayPrefix.contains("-") {
+            return dayPrefix
+        }
+        return raw
     }
 
     private func coalescedMessages(_ list: [LipslayJSON]) -> [CoalescedThreadEntry] {
@@ -1351,6 +1453,7 @@ struct ChatThreadView: View {
             let arr = obj.jsonArray("data").isEmpty ? obj.jsonArray("messages") : obj.jsonArray("data")
             if !arr.isEmpty {
                 messages = arr
+                assignInitialUnreadDividerIfNeeded(arr)
                 if pinnedMessagePreview.isEmpty, let pinned = arr.first(where: { $0.bool("is_pinned") || $0.bool("pinned") }) {
                     pinnedMessagePreview = pinned.string("message").isEmpty ? pinned.string("body") : pinned.string("message")
                 }
@@ -1359,10 +1462,20 @@ struct ChatThreadView: View {
         }
         do {
             let obj = try await api.get("/messenger/conversations/\(uuid)/messages")
-            messages = obj.jsonArray("messages").isEmpty ? obj.jsonArray("data") : obj.jsonArray("messages")
+            let arr = obj.jsonArray("messages").isEmpty ? obj.jsonArray("data") : obj.jsonArray("messages")
+            messages = arr
+            assignInitialUnreadDividerIfNeeded(arr)
         } catch {
             if messages.isEmpty { messages = [] }
         }
+    }
+
+    private func assignInitialUnreadDividerIfNeeded(_ arr: [LipslayJSON]) {
+        guard initialUnreadDividerMessageId.isEmpty, initialUnreadCountSnapshot > 0 else { return }
+        let incoming = arr.filter { !isMine($0) }
+        guard !incoming.isEmpty else { return }
+        let idx = max(0, incoming.count - initialUnreadCountSnapshot)
+        initialUnreadDividerMessageId = messageActionIdentifier(incoming[idx])
     }
 
     private func send() {
@@ -2030,38 +2143,72 @@ struct MessageRow: View {
     }
 }
 
-// MARK: - LOCK-151 In-App Forward Message Picker Sheet
+// MARK: - LOCK-151 Multi-Chat Forward Message Picker Sheet (Up to 5 Chats)
 struct CustomerForwardMessagePickerSheet: View {
     let messageText: String
     let onComplete: () -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var conversations: [LipslayJSON] = []
+    @State private var selectedKeys: Set<String> = []
     @State private var isLoading = true
+    @State private var isSending = false
     private let api = AppEnvironment.shared.api
+
+    private func convKey(_ conv: LipslayJSON, idx: Int) -> String {
+        let u = conv.string("uuid")
+        if !u.isEmpty { return u }
+        let cid = conv.int("id")
+        return cid > 0 ? "id_\(cid)" : "idx_\(idx)"
+    }
 
     var body: some View {
         NavigationStack {
-            List {
-                ForEach(Array(conversations.enumerated()), id: \.offset) { _, conv in
-                    let name = conv.json("peer").string("name").isEmpty ? conv.string("name", default: "Lipslay Chat") : conv.json("peer").string("name")
-                    Button {
-                        forward(to: conv)
-                    } label: {
-                        HStack(spacing: 12) {
-                            LipslayAsyncImage(path: conv.json("peer").string("avatar"))
-                                .frame(width: 40, height: 40)
-                                .clipShape(Circle())
-                            Text(name)
-                                .font(.bodyLarge)
-                                .foregroundColor(LipslayPalette.ink)
-                            Spacer()
-                            Image(systemName: "paperplane.fill")
-                                .foregroundColor(LipslayPalette.coral)
+            VStack(spacing: 0) {
+                List {
+                    ForEach(Array(conversations.enumerated()), id: \.offset) { idx, conv in
+                        let key = convKey(conv, idx: idx)
+                        let selected = selectedKeys.contains(key)
+                        let name = conv.json("peer").string("name").isEmpty ? conv.string("name", default: "Lipslay Chat") : conv.json("peer").string("name")
+                        Button {
+                            if selected {
+                                selectedKeys.remove(key)
+                            } else if selectedKeys.count < 5 {
+                                selectedKeys.insert(key)
+                            }
+                        } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                                    .foregroundColor(selected ? LipslayPalette.coral : LipslayPalette.mute)
+                                LipslayAsyncImage(path: conv.json("peer").string("avatar"))
+                                    .frame(width: 40, height: 40)
+                                    .clipShape(Circle())
+                                Text(name)
+                                    .font(.bodyLarge)
+                                    .foregroundColor(LipslayPalette.ink)
+                                Spacer()
+                            }
                         }
                     }
                 }
+
+                if !selectedKeys.isEmpty {
+                    Button {
+                        forwardSelected()
+                    } label: {
+                        Text(isSending ? "Forwarding…" : "Forward to \(selectedKeys.count) Chat\(selectedKeys.count == 1 ? "" : "s") (Max 5)")
+                            .font(.titleSmall)
+                            .foregroundColor(.white)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 13)
+                            .background(LipslayPalette.coral)
+                            .clipShape(RoundedRectangle(cornerRadius: 12))
+                    }
+                    .disabled(isSending)
+                    .padding(16)
+                    .background(LipslayPalette.pageBg)
+                }
             }
-            .navigationTitle("Forward Message To...")
+            .navigationTitle("Forward Message (Max 5)")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -2077,19 +2224,185 @@ struct CustomerForwardMessagePickerSheet: View {
         }
     }
 
-    private func forward(to conv: LipslayJSON) {
-        let cid = conv.int("id")
-        let cuuid = conv.string("uuid")
+    private func forwardSelected() {
+        isSending = true
         let body = "↪️ Forwarded:\n\(messageText)"
+        let targets = conversations.enumerated().compactMap { idx, conv -> LipslayJSON? in
+            selectedKeys.contains(convKey(conv, idx: idx)) ? conv : nil
+        }
         Task {
-            if cid > 0 {
-                _ = try? await api.post("/v1/chat/conversations/\(cid)/messages", ["message": body, "body": body, "type": "text"])
-            } else if !cuuid.isEmpty {
-                _ = try? await api.post("/messenger/conversations/\(cuuid)/messages", ["message": body, "body": body, "type": "text"])
+            for conv in targets {
+                let cid = conv.int("id")
+                let cuuid = conv.string("uuid")
+                if cid > 0 {
+                    _ = try? await api.post("/v1/chat/conversations/\(cid)/messages", [
+                        "message": body, "body": body, "type": "text", "is_forwarded": true
+                    ])
+                } else if !cuuid.isEmpty {
+                    _ = try? await api.post("/messenger/conversations/\(cuuid)/messages", [
+                        "message": body, "body": body, "type": "text", "is_forwarded": true
+                    ])
+                }
             }
             await MainActor.run {
+                isSending = false
                 onComplete()
                 dismiss()
+            }
+        }
+    }
+}
+
+// MARK: - 3-Tab `Media | Docs | Links` Sheet (`v1.4.89` #4 Parity)
+
+struct CustomerThreadMediaDocsLinksSheet: View {
+    let messages: [LipslayJSON]
+    let peerName: String
+    let onOpenMedia: (String, String) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var selectedTab = 0 // 0 = Media, 1 = Docs, 2 = Links
+
+    private var mediaItems: [(url: String, isVideo: Bool, title: String)] {
+        messages.compactMap { m in
+            let url = [m.string("media_url"), m.string("attachment_url"), m.jsonArray("attachments").first?.string("url") ?? ""]
+                .first(where: { !$0.isEmpty }) ?? ""
+            guard !url.isEmpty else { return nil }
+            let lower = url.lowercased()
+            let t = m.string("type").lowercased()
+            let isAudio = lower.hasSuffix(".m4a") || lower.hasSuffix(".mp3") || lower.hasSuffix(".aac") || lower.hasSuffix(".wav") || t == "audio" || t == "voice"
+            let isDoc = lower.hasSuffix(".pdf") || lower.hasSuffix(".doc") || lower.hasSuffix(".docx") || lower.hasSuffix(".xls") || lower.hasSuffix(".xlsx") || lower.hasSuffix(".csv") || lower.hasSuffix(".txt") || lower.hasSuffix(".zip") || t == "file" || t == "document"
+            guard !isAudio && !isDoc else { return nil }
+            let isVid = lower.hasSuffix(".mp4") || lower.hasSuffix(".mov") || t == "video"
+            return (url, isVid, peerName)
+        }
+    }
+
+    private var docItems: [(url: String, title: String)] {
+        messages.compactMap { m in
+            let url = [m.string("media_url"), m.string("attachment_url"), m.jsonArray("attachments").first?.string("url") ?? ""]
+                .first(where: { !$0.isEmpty }) ?? ""
+            guard !url.isEmpty else { return nil }
+            let lower = url.lowercased()
+            let t = m.string("type").lowercased()
+            let isDoc = lower.hasSuffix(".pdf") || lower.hasSuffix(".doc") || lower.hasSuffix(".docx") || lower.hasSuffix(".xls") || lower.hasSuffix(".xlsx") || lower.hasSuffix(".csv") || lower.hasSuffix(".txt") || lower.hasSuffix(".zip") || t == "file" || t == "document"
+            guard isDoc else { return nil }
+            let label = URL(string: MediaURL.resolve(url))?.lastPathComponent ?? "Document"
+            return (url, label)
+        }
+    }
+
+    private var linkItems: [String] {
+        var found: [String] = []
+        let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
+        for m in messages {
+            let txt = m.string("message").isEmpty ? m.string("body") : m.string("message")
+            guard let detector, !txt.isEmpty else { continue }
+            let range = NSRange(txt.startIndex..<txt.endIndex, in: txt)
+            for match in detector.matches(in: txt, options: [], range: range) {
+                if let r = Range(match.range, in: txt) {
+                    let s = String(txt[r])
+                    if s.lowercased().hasPrefix("http"), !found.contains(s) {
+                        found.append(s)
+                    }
+                }
+            }
+        }
+        return found
+    }
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 10) {
+                Picker("Category", selection: $selectedTab) {
+                    Text("Media (\(mediaItems.count))").tag(0)
+                    Text("Docs (\(docItems.count))").tag(1)
+                    Text("Links (\(linkItems.count))").tag(2)
+                }
+                .pickerStyle(.segmented)
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+
+                if selectedTab == 0 {
+                    if mediaItems.isEmpty {
+                        Spacer()
+                        LipslayEmptyState(icon: "photo.on.rectangle", title: "No Shared Media", subtitle: "Photos and videos shared in this chat will appear here.")
+                        Spacer()
+                    } else {
+                        ScrollView {
+                            let cols = [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)]
+                            LazyVGrid(columns: cols, spacing: 6) {
+                                ForEach(Array(mediaItems.enumerated()), id: \.offset) { _, item in
+                                    Button {
+                                        onOpenMedia(item.url, item.title)
+                                    } label: {
+                                        ZStack {
+                                            LipslayAsyncImage(path: item.url)
+                                                .frame(height: 112)
+                                                .clipShape(RoundedRectangle(cornerRadius: 10))
+                                            if item.isVideo {
+                                                Image(systemName: "play.circle.fill")
+                                                    .font(.title2)
+                                                    .foregroundColor(.white)
+                                                    .shadow(radius: 4)
+                                            }
+                                        }
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                            .padding(.horizontal, 16)
+                        }
+                    }
+                } else if selectedTab == 1 {
+                    if docItems.isEmpty {
+                        Spacer()
+                        LipslayEmptyState(icon: "doc.text", title: "No Documents", subtitle: "PDFs and files shared in this chat will appear here.")
+                        Spacer()
+                    } else {
+                        List {
+                            ForEach(Array(docItems.enumerated()), id: \.offset) { _, doc in
+                                Button {
+                                    if let u = URL(string: MediaURL.resolve(doc.url)) {
+                                        UIApplication.shared.open(u)
+                                    }
+                                } label: {
+                                    Label(doc.title, systemImage: "doc.fill")
+                                        .foregroundColor(LipslayPalette.ink)
+                                }
+                            }
+                        }
+                        .listStyle(.plain)
+                    }
+                } else {
+                    if linkItems.isEmpty {
+                        Spacer()
+                        LipslayEmptyState(icon: "link", title: "No Links", subtitle: "Shared web links in this chat will appear here.")
+                        Spacer()
+                    } else {
+                        List {
+                            ForEach(linkItems, id: \.self) { link in
+                                Button {
+                                    if let u = URL(string: link) {
+                                        UIApplication.shared.open(u)
+                                    }
+                                } label: {
+                                    Label(link, systemImage: "safari")
+                                        .font(.caption)
+                                        .foregroundColor(LipslayPalette.navBlue)
+                                        .lineLimit(2)
+                                }
+                            }
+                        }
+                        .listStyle(.plain)
+                    }
+                }
+            }
+            .navigationTitle("Media, Links & Docs")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Done") { dismiss() }
+                }
             }
         }
     }
@@ -2446,9 +2759,29 @@ private final class VoiceBubblePlayerModel: ObservableObject {
     @Published var playbackRate: Float = 1.0
 
     private var player: AVPlayer?
+    private var activeUrlString: String = ""
     private var timeObserver: Any?
     private var endObserver: NSObjectProtocol?
     private var proximityObserver: NSObjectProtocol?
+    private var stopVoicePlaybackObserver: NSObjectProtocol?
+
+    init() {
+        stopVoicePlaybackObserver = NotificationCenter.default.addObserver(
+            forName: .lipslayStopVoiceNotePlayback,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.stop()
+            }
+        }
+    }
+
+    deinit {
+        if let stopVoicePlaybackObserver {
+            NotificationCenter.default.removeObserver(stopVoicePlaybackObserver)
+        }
+    }
 
     var speedLabel: String {
         if abs(playbackRate - 1.5) < 0.05 { return "1.5x" }
@@ -2470,14 +2803,14 @@ private final class VoiceBubblePlayerModel: ObservableObject {
     }
 
     func toggle(rawUrl: String) {
-        if isPlaying {
+        if isPlaying && activeUrlString == rawUrl {
             player?.pause()
             isPlaying = false
             disableProximityMonitoring()
             return
         }
 
-        if let player {
+        if let player, activeUrlString == rawUrl {
             configureAudioForProximity()
             enableProximityMonitoring()
             player.playImmediately(atRate: playbackRate)
@@ -2485,8 +2818,13 @@ private final class VoiceBubblePlayerModel: ObservableObject {
             return
         }
 
+        if !activeUrlString.isEmpty && activeUrlString != rawUrl {
+            stop()
+        }
+
         // Always resolve relative audio URLs against `https://lipslay.ae/`
         guard let url = MediaURL.resolveURL(rawUrl) else { return }
+        activeUrlString = rawUrl
         configureAudioForProximity()
         enableProximityMonitoring()
 
@@ -2498,7 +2836,7 @@ private final class VoiceBubblePlayerModel: ObservableObject {
         let interval = CMTime(seconds: 0.15, preferredTimescale: 600)
         timeObserver = av.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
             Task { @MainActor [weak self] in
-                guard let self else { return }
+                guard let self, self.activeUrlString == rawUrl, self.player === av else { return }
                 let secs = max(0, time.seconds.isFinite ? time.seconds : 0)
                 self.currentSeconds = Int(secs)
                 if let dur = av.currentItem?.duration.seconds, dur.isFinite && dur > 0 {
@@ -2514,11 +2852,12 @@ private final class VoiceBubblePlayerModel: ObservableObject {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
-                self?.isPlaying = false
-                self?.progress = 0
-                self?.currentSeconds = 0
-                self?.player?.seek(to: .zero)
-                self?.disableProximityMonitoring()
+                guard let self, self.activeUrlString == rawUrl, self.player === av else { return }
+                self.isPlaying = false
+                self.progress = 0
+                self.currentSeconds = 0
+                self.player?.seek(to: .zero)
+                self.disableProximityMonitoring()
             }
         }
 
@@ -2527,6 +2866,10 @@ private final class VoiceBubblePlayerModel: ObservableObject {
     }
 
     private func enableProximityMonitoring() {
+        guard CallCenter.shared.activeSession == nil && CallCenter.shared.incomingSession == nil else {
+            disableProximityMonitoring()
+            return
+        }
         UIDevice.current.isProximityMonitoringEnabled = true
         guard proximityObserver == nil else { return }
         proximityObserver = NotificationCenter.default.addObserver(
@@ -2545,10 +2888,16 @@ private final class VoiceBubblePlayerModel: ObservableObject {
             NotificationCenter.default.removeObserver(proximityObserver)
         }
         proximityObserver = nil
-        UIDevice.current.isProximityMonitoringEnabled = false
+        if CallCenter.shared.activeSession == nil && CallCenter.shared.incomingSession == nil {
+            UIDevice.current.isProximityMonitoringEnabled = false
+        }
     }
 
     private func configureAudioForProximity() {
+        guard CallCenter.shared.activeSession == nil && CallCenter.shared.incomingSession == nil else {
+            disableProximityMonitoring()
+            return
+        }
         let session = AVAudioSession.sharedInstance()
         if UIDevice.current.proximityState {
             // Held to ear -> route privately through earpiece
@@ -2565,6 +2914,7 @@ private final class VoiceBubblePlayerModel: ObservableObject {
     func stop() {
         player?.pause()
         isPlaying = false
+        activeUrlString = ""
         disableProximityMonitoring()
         if let timeObserver, let player {
             player.removeTimeObserver(timeObserver)
@@ -2713,6 +3063,7 @@ struct CustomerGroupAdminSettingsSheet: View {
     @State private var groupDescription: String = ""
     @State private var adminOnlyMessages: Bool = false
     @State private var members: [LipslayJSON] = []
+    @State private var hideMemberContacts: Bool = true
     @State private var conversationId: Int = 0
     @State private var isSaving = false
     @State private var statusBanner: String?
@@ -2757,6 +3108,12 @@ struct CustomerGroupAdminSettingsSheet: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(m.string("name", default: "Member"))
                                     .font(.bodyMedium.weight(.medium))
+                                let memberPhone = m.string("phone", default: m.string("mobile"))
+                                if !hideMemberContacts && !memberPhone.isEmpty {
+                                    Text(memberPhone)
+                                        .font(.caption2)
+                                        .foregroundColor(LipslayPalette.mute)
+                                }
                                 if isAdmin {
                                     Text("Group Admin")
                                         .font(.caption2.weight(.bold))
@@ -2813,6 +3170,9 @@ struct CustomerGroupAdminSettingsSheet: View {
                 groupName = conversation.string("name", default: conversation.string("title", default: "Group"))
                 groupDescription = conversation.string("description")
                 adminOnlyMessages = conversation.bool("admin_only")
+                hideMemberContacts = groupUuid.lowercased().hasPrefix("wa_lead_")
+                    ? true
+                    : conversation.bool("hide_member_contacts", default: true)
                 members = conversation.jsonArray("members")
                 await loadGroupDetails()
             }
@@ -2827,6 +3187,9 @@ struct CustomerGroupAdminSettingsSheet: View {
         if !g.string("name").isEmpty { groupName = g.string("name") }
         if !g.string("description").isEmpty { groupDescription = g.string("description") }
         adminOnlyMessages = g.bool("admin_only", default: adminOnlyMessages)
+        if !groupUuid.lowercased().hasPrefix("wa_lead_") && g.value("hide_member_contacts").raw != nil {
+            hideMemberContacts = g.bool("hide_member_contacts")
+        }
         let serverMembers = !g.jsonArray("members").isEmpty ? g.jsonArray("members") : g.jsonArray("participants")
         if !serverMembers.isEmpty {
             members = serverMembers

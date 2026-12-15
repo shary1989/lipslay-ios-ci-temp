@@ -305,6 +305,53 @@ struct RootView: View {
                 }
             }
         }
+        .onReceive(DeepLinks.callLinkCode.$tick) { _ in
+            if let code = DeepLinks.callLinkCode.consume(), !code.isEmpty {
+                Task {
+                    guard session.isLoggedIn else {
+                        activeRootSheet = .login
+                        return
+                    }
+                    if let res = try? await environment.api.post("/v1/calls/links/\(code)/join", [:]) {
+                        let joined = CallSession.from(res, fallbackPeerName: "Lipslay Call")
+                        if !joined.callId.isEmpty {
+                            callCenter.activeSession = joined
+                        }
+                    }
+                }
+            }
+        }
+        .onReceive(DeepLinks.clickToChatTarget.$tick) { _ in
+            if let target = DeepLinks.clickToChatTarget.consume(), !target.isEmpty {
+                Task {
+                    guard session.isLoggedIn else {
+                        activeRootSheet = .login
+                        return
+                    }
+                    if let res = try? await environment.api.post("/messenger/contacts/check-single", ["phone": target, "q": target, "identifier": target]) {
+                        let user = res.json("user")
+                        let uid = user.int("id")
+                        if uid > 0, let openRes = try? await environment.api.post("/messenger/open-user", ["user_id": uid]) {
+                            let conv = openRes.json("conversation").object != nil ? openRes.json("conversation") : openRes
+                            let cuuid = conv.string("uuid").isEmpty ? conv.string("id") : conv.string("uuid")
+                            if !cuuid.isEmpty {
+                                DeepLinks.tabSelection.stash(CustomerRootTab.chats.rawValue)
+                                DeepLinks.chat.stash(ChatDeepLink(chatUuid: cuuid))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .onReceive(DeepLinks.socialOAuthCallback.$tick) { _ in
+            if let callbackURL = DeepLinks.socialOAuthCallback.consume() {
+                let comps = URLComponents(url: callbackURL, resolvingAgainstBaseURL: false)
+                let token = comps?.queryItems?.first(where: { $0.name == "token" || $0.name == "access_token" })?.value ?? ""
+                if !token.isEmpty {
+                    Task { await consumeOAuthToken(token) }
+                }
+            }
+        }
         .onReceive(realtime.inboxMessageSubject) { payload in
             guard session.isLoggedIn, ApiClient.isAppInForeground else { return }
             let msg = payload.json("message").raw != nil ? payload.json("message") : payload
@@ -338,6 +385,9 @@ struct RootView: View {
             let active = (phase == .active)
             ApiClient.isAppInForeground = active
             realtime.handleForegroundTransition(isForeground: active)
+            if active {
+                CustomerContactAutoObserver.shared.start()
+            }
             guard session.isLoggedIn else { return }
             if active && biometric.unlockedThisSession {
                 biometric.recordLoginOrActivity()
@@ -347,6 +397,13 @@ struct RootView: View {
                     "status": active ? "online" : "offline",
                     "is_foreground": active
                 ])
+            }
+        }
+        .onChange(of: session.isLoggedIn) { _, loggedIn in
+            guard loggedIn else { return }
+            Task {
+                _ = await CustomerContactAutoObserver.shared.refreshContactsIfPermitted()
+                await CustomerContactAutoObserver.shared.reportPermissionTelemetry()
             }
         }
         .onAppear {

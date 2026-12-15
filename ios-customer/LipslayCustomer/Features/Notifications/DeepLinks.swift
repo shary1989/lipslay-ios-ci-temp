@@ -68,6 +68,9 @@ enum DeepLinks {
     static let oauthToken = DeepLinkBus<OAuthTokenDeepLink>()
     static let tabSelection = DeepLinkBus<Int>()
     static let loginGate = DeepLinkBus<Bool>()
+    static let callLinkCode = DeepLinkBus<String>()
+    static let clickToChatTarget = DeepLinkBus<String>()
+    static let socialOAuthCallback = DeepLinkBus<URL>()
 
     /// Parses and dispatches `lipslay://...` and `https://lipslay.ae/...` deep links across the 4-tab customer app
     /// (`#0 💬 Chats` | `#1 ✨ Lipslay AI` | `#2 🎥 Reels` | `#3 📞 Calls & Me`).
@@ -90,11 +93,45 @@ enum DeepLinks {
             return true
         }
 
+        // Handle social OAuth callback (`lipslay://social-callback?...`)
+        if host == "social-callback" || url.path.lowercased().contains("social-callback") {
+            socialOAuthCallback.stash(url)
+            return true
+        }
+
         let segments = ([scheme == "lipslay" ? host : ""] + url.pathComponents.filter { $0 != "/" })
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
         let head = (segments.first ?? "").lowercased()
         let second = segments.count > 1 ? segments[1] : ""
+
+        // Handle WhatsApp-style Call Links (`https://lipslay.ae/api/v1/calls/open/{code}`, `lipslay://call-link/{code}`, `?join_call={code}`)
+        let joinCallCode = q("join_call")
+        if !joinCallCode.isEmpty {
+            tabSelection.stash(3)
+            callLinkCode.stash(joinCallCode)
+            return true
+        }
+        if head == "call-link" && !second.isEmpty {
+            tabSelection.stash(3)
+            callLinkCode.stash(second)
+            return true
+        }
+        if let openIdx = segments.firstIndex(where: { $0.lowercased() == "open" }),
+           openIdx > 0,
+           segments[openIdx - 1].lowercased() == "calls",
+           openIdx + 1 < segments.count {
+            tabSelection.stash(3)
+            callLinkCode.stash(segments[openIdx + 1])
+            return true
+        }
+
+        // Handle Click-to-Chat links (`https://lipslay.ae/c/{phone_or_code}` or `lipslay://c/{target}`)
+        if head == "c" && !second.isEmpty {
+            tabSelection.stash(0)
+            clickToChatTarget.stash(second)
+            return true
+        }
 
         let callId = q("call_id")
         if head == "call" || !callId.isEmpty {

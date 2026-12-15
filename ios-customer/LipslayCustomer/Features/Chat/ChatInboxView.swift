@@ -4,6 +4,7 @@ import Contacts
 import PhotosUI
 import Photos
 import AVKit
+import CoreImage.CIFilterBuiltins
 
 /// Messenger inbox (1:1 parity with Android `:core-chat` LOCK-126 V2 + LOCK-147 Pillars 1–8 + LOCK-148:
 ///  - Unauthenticated Messages Bento Hub (`⚡ Quick Login`, `💍 Hamsafar Marriage & Matrimony` hero card,
@@ -16,6 +17,25 @@ import AVKit
 ///  - 50% OFF Broadcast & Promotion Studio (`AED 24.50`, `AED 74.50`, `AED 249.50`) + Custom Wallet Recharge (`AED 10 – 50,000`) + In-App Checkout
 ///  - Create Group Range Selector (`From` .. `To`) + Contacts Referral Link (`https://lipslay.ae/r/{code}`)).
 struct ChatInboxView: View {
+    private enum ActiveInboxSheet: String, Identifiable {
+        case quickChat
+        case hamsafar
+        case newChat
+        case newGroup
+        case newBroadcast
+        case callHistory
+        case postStatus
+        case fullLogin
+        case starredMessages
+        case aiConcierge
+        case contactsPrivacy
+        case vaultPin
+        case vaultList
+        case contactsDisclosure
+
+        var id: String { rawValue }
+    }
+
     @ObservedObject private var session = SessionStore.shared
     @ObservedObject private var vaultStore = CustomerChatVaultStore.shared
     @ObservedObject private var theme = ThemeManager.shared
@@ -23,6 +43,7 @@ struct ChatInboxView: View {
     @State private var stories: [LipslayJSON] = []
     @State private var viewedStatusIds: Set<String> = Set(UserDefaults.standard.stringArray(forKey: "viewed_status_ids") ?? [])
     @State private var platformSpecialists: [LipslayJSON] = []
+    @State private var deviceSearchMatches: [LipslayJSON] = []
     @State private var liveCategories: [GuestBentoCategory] = GuestBentoCategory.defaults
     @State private var isLoading = false
     @State private var error: String?
@@ -30,34 +51,20 @@ struct ChatInboxView: View {
     @State private var searchMode = "Local" // "Local" or "Specialists"
     @State private var selectedFilter = "All"
 
-    @State private var showNewChatSheet = false
-    @State private var showNewGroupSheet = false
-    @State private var showNewBroadcastSheet = false
-    @State private var showCallHistorySheet = false
-    @State private var showHamsafarSheet = false
+    @State private var activeInboxSheet: ActiveInboxSheet? = nil
     @State private var hamsafarInitialTab = 0
-    @State private var callHistory: [LipslayJSON] = []
     @State private var openedConversation: LipslayJSON?
     @State private var navigateToThread = false
     @State private var archivedIds: Set<String> = Set(UserDefaults.standard.stringArray(forKey: "archived_conv_ids") ?? [])
     @State private var lightboxTarget: CustomerLightboxItem?
     @State private var activeStoryBundle: CustomerStoryUserBundle?
-    @State private var showPostStatusSheet = false
-    @State private var showFullLoginSheet = false
-    @State private var showStarredMessagesSheet = false
-    @State private var showAiConciergeSheet = false
     @State private var showLipslayPackagesCategory = false
-    @State private var showContactsDisclosureSheet = false
-    @State private var showContactsPrivacySheet = false
     @State private var showContactsSettingsAlert = false
     @State private var hasCheckedAutoContactsPrompt = false
     @State private var activeSponsorItem: BentoSponsorShowcaseItem? = nil
-    @State private var showVaultPinSheet = false
     @State private var vaultPinMode: CustomerChatVaultPinSheet.Mode = .unlock
-    @State private var showVaultListSheet = false
 
     // LOCK-126 V2 + LOCK-147 Pillar 8: 1-Tap Instant Chat & Auto-Login Bottom Sheet State
-    @State private var showQuickChatSheet = false
     @State private var selectedOfferCode = "massage_99"
     @State private var selectedOfferLabel = "Home Massage Starting AED 99 + AED 30 Welcome Bonus"
     @State private var quickName = ""
@@ -355,34 +362,8 @@ struct ChatInboxView: View {
                     )
                 )
             }
-            .sheet(isPresented: $showQuickChatSheet) {
-                quickChatLoginSheet
-            }
-            .sheet(isPresented: $showHamsafarSheet) {
-                HamsafarView(initialTab: hamsafarInitialTab)
-            }
-            .sheet(isPresented: $showNewChatSheet) {
-                CustomerContactsAndNewChatSheet { conv in
-                    openedConversation = conv
-                    navigateToThread = true
-                }
-            }
-            .sheet(isPresented: $showNewGroupSheet) {
-                CustomerNewGroupSheet(isBroadcast: false) { conv in
-                    Task { await load(silent: true) }
-                    openedConversation = conv
-                    navigateToThread = true
-                }
-            }
-            .sheet(isPresented: $showNewBroadcastSheet) {
-                CustomerNewGroupSheet(isBroadcast: true) { conv in
-                    Task { await load(silent: true) }
-                    openedConversation = conv
-                    navigateToThread = true
-                }
-            }
-            .sheet(isPresented: $showCallHistorySheet) {
-                callHistorySheet
+            .sheet(item: $activeInboxSheet) { sheet in
+                inboxSheetContent(for: sheet)
             }
             .sheet(item: $lightboxTarget) { item in
                 CustomerMediaLightboxSheet(mediaUrl: item.url, title: item.title)
@@ -405,84 +386,8 @@ struct ChatInboxView: View {
                     }
                 )
             }
-            .sheet(isPresented: $showPostStatusSheet) {
-                CustomerPostStatusSheet {
-                    Task { await load(silent: false) }
-                }
-            }
-            .sheet(isPresented: $showFullLoginSheet) {
-                LoginView(vm: AppEnvironment.shared.auth) {
-                    showFullLoginSheet = false
-                }
-            }
-            .sheet(isPresented: $showStarredMessagesSheet) {
-                StarredMessagesView { convUuid, title in
-                    showStarredMessagesSheet = false
-                    openedConversation = LipslayJSON(["id": convUuid, "uuid": convUuid, "name": title, "title": title])
-                    navigateToThread = true
-                }
-            }
             .sheet(item: $activeSponsorItem) { sponsor in
                 BentoSponsorDetailSheet(sponsor: sponsor)
-            }
-            .sheet(isPresented: $showContactsPrivacySheet) {
-                CustomerContactsPrivacySettingsSheet()
-            }
-            .sheet(isPresented: $showVaultPinSheet) {
-                CustomerChatVaultPinSheet(initialMode: vaultPinMode) {
-                    showVaultListSheet = true
-                }
-            }
-            .sheet(isPresented: $showVaultListSheet) {
-                CustomerChatVaultSheet(
-                    vaultedConversations: vaultedConversations,
-                    onOpenConversation: { conv in
-                        openedConversation = conv
-                        navigateToThread = true
-                    },
-                    onRemoveFromVault: { conv in
-                        vaultStore.removeFromVault(conversationKey(conv))
-                    },
-                    onChangePinTap: {
-                        vaultPinMode = .changePin
-                        showVaultPinSheet = true
-                    }
-                )
-            }
-            .sheet(isPresented: $showContactsDisclosureSheet) {
-                CustomerContactsDisclosureSheet(
-                    headline: "Find Friends & Earn Rewards",
-                    subtitle: "To easily message, call, and invite friends, family, and verified specialists on Lipslay, allow access to your contacts.",
-                    bullets: [
-                        "Message & call friends and verified specialists you know",
-                        "Book for family in 1 tap",
-                        "Invite friends with your personal link & earn AED rewards"
-                    ],
-                    onAllow: {
-                        showContactsDisclosureSheet = false
-                        Task {
-                            let status = CNContactStore.authorizationStatus(for: .contacts)
-                            if status == .denied || status == .restricted {
-                                showContactsSettingsAlert = true
-                                return
-                            }
-                            let granted = await CustomerContactSyncService.requestAccessAfterConsent()
-                            if granted {
-                                _ = await CustomerContactSyncService.syncDeviceContactsIfPermitted()
-                                await load(silent: false)
-                            } else {
-                                let updated = CNContactStore.authorizationStatus(for: .contacts)
-                                if updated == .denied || updated == .restricted {
-                                    showContactsSettingsAlert = true
-                                }
-                            }
-                        }
-                    },
-                    onSkip: {
-                        CustomerContactSyncService.snoozeDisclosure72h()
-                        showContactsDisclosureSheet = false
-                    }
-                )
             }
             .alert("Contacts Access Needed", isPresented: $showContactsSettingsAlert) {
                 Button("Open iOS Settings") {
@@ -559,8 +464,8 @@ struct ChatInboxView: View {
                 if latestStatus == .notDetermined
                     && !CustomerContactSyncService.hasAffirmativeConsent
                     && !CustomerContactAutoObserver.isSoftDisclosureSnoozed
-                    && !showContactsDisclosureSheet {
-                    showContactsDisclosureSheet = true
+                    && activeInboxSheet == nil {
+                    activeInboxSheet = .contactsDisclosure
                 }
             }
         }
@@ -625,7 +530,7 @@ struct ChatInboxView: View {
                         .fixedSize(horizontal: true, vertical: false)
                     }
                     Button {
-                        showFullLoginSheet = true
+                        activeInboxSheet = .fullLogin
                     } label: {
                         Text("⚡ Quick Login")
                             .font(.system(size: 12, weight: .bold))
@@ -653,7 +558,7 @@ struct ChatInboxView: View {
                     .accessibilityLabel("Toggle Theme")
 
                     Button {
-                        showAiConciergeSheet = true
+                        activeInboxSheet = .aiConcierge
                     } label: {
                         Image(systemName: "wand.and.stars")
                             .font(.system(size: 13, weight: .semibold))
@@ -661,9 +566,6 @@ struct ChatInboxView: View {
                             .frame(width: 32, height: 32)
                             .background(LipslayPalette.surface2)
                             .clipShape(Circle())
-                    }
-                    .sheet(isPresented: $showAiConciergeSheet) {
-                        LipslayAiConciergeSheet()
                     }
 
                     NavigationLink {
@@ -677,8 +579,7 @@ struct ChatInboxView: View {
                             .clipShape(Circle())
                     }
                     Button {
-                        Task { await loadCallHistory() }
-                        showCallHistorySheet = true
+                        activeInboxSheet = .callHistory
                     } label: {
                         Image(systemName: "phone.arrow.up.right")
                             .font(.system(size: 13, weight: .semibold))
@@ -689,7 +590,7 @@ struct ChatInboxView: View {
                     }
 
                     Button {
-                        showNewChatSheet = true
+                        activeInboxSheet = .newChat
                     } label: {
                         Image(systemName: "square.and.pencil")
                             .font(.system(size: 14, weight: .semibold))
@@ -707,39 +608,38 @@ struct ChatInboxView: View {
                         Label(totalUnread > 0 ? "Mark all as read (\(totalUnread))" : "Mark all as read", systemImage: "checkmark.circle.fill")
                     }
                     Button {
-                        showNewGroupSheet = true
+                        activeInboxSheet = .newGroup
                     } label: {
                         Label("New Group", systemImage: "person.3.fill")
                     }
                     Button {
-                        showNewBroadcastSheet = true
+                        activeInboxSheet = .newBroadcast
                     } label: {
                         Label("New Broadcast", systemImage: "megaphone.fill")
                     }
                     Button {
-                        showNewChatSheet = true
+                        activeInboxSheet = .newChat
                     } label: {
                         Label("Contacts", systemImage: "person.crop.circle.badge.plus")
                     }
                     Button {
-                        showContactsPrivacySheet = true
+                        activeInboxSheet = .contactsPrivacy
                     } label: {
                         Label("Contacts & Privacy", systemImage: "hand.raised.fill")
                     }
                     Button {
                         hamsafarInitialTab = 0
-                        showHamsafarSheet = true
+                        activeInboxSheet = .hamsafar
                     } label: {
                         Label("💍 Hamsafar Matrimony", systemImage: "heart.circle.fill")
                     }
                     Button {
-                        Task { await loadCallHistory() }
-                        showCallHistorySheet = true
+                        activeInboxSheet = .callHistory
                     } label: {
                         Label("Call Logs", systemImage: "phone.arrow.up.right")
                     }
                     Button {
-                        showStarredMessagesSheet = true
+                        activeInboxSheet = .starredMessages
                     } label: {
                         Label("⭐ Starred Messages", systemImage: "star.fill")
                     }
@@ -750,7 +650,7 @@ struct ChatInboxView: View {
                     }
                     Divider()
                     Button {
-                        showContactsPrivacySheet = true
+                        activeInboxSheet = .contactsPrivacy
                     } label: {
                         Label("Chat & Privacy Settings", systemImage: "lock.shield")
                     }
@@ -769,6 +669,106 @@ struct ChatInboxView: View {
         .padding(.horizontal, 16)
         .padding(.top, 8)
         .padding(.bottom, 8)
+    }
+
+    @ViewBuilder
+    private func inboxSheetContent(for sheet: ActiveInboxSheet) -> some View {
+        switch sheet {
+        case .quickChat:
+            quickChatLoginSheet
+        case .hamsafar:
+            HamsafarView(initialTab: hamsafarInitialTab)
+        case .newChat:
+            CustomerContactsAndNewChatSheet { conv in
+                openedConversation = conv
+                navigateToThread = true
+            }
+        case .newGroup:
+            CustomerNewGroupSheet(isBroadcast: false) { conv in
+                Task { await load(silent: true) }
+                openedConversation = conv
+                navigateToThread = true
+            }
+        case .newBroadcast:
+            CustomerNewGroupSheet(isBroadcast: true) { conv in
+                Task { await load(silent: true) }
+                openedConversation = conv
+                navigateToThread = true
+            }
+        case .callHistory:
+            CustomerCallHistorySheetView()
+        case .postStatus:
+            CustomerPostStatusSheet {
+                Task { await load(silent: false) }
+            }
+        case .fullLogin:
+            LoginView(vm: AppEnvironment.shared.auth) {
+                activeInboxSheet = nil
+            }
+        case .starredMessages:
+            StarredMessagesView { convUuid, title in
+                activeInboxSheet = nil
+                openedConversation = LipslayJSON(["id": convUuid, "uuid": convUuid, "name": title, "title": title])
+                navigateToThread = true
+            }
+        case .aiConcierge:
+            LipslayAiConciergeSheet()
+        case .contactsPrivacy:
+            CustomerContactsPrivacySettingsSheet()
+        case .vaultPin:
+            CustomerChatVaultPinSheet(initialMode: vaultPinMode) {
+                activeInboxSheet = .vaultList
+            }
+        case .vaultList:
+            CustomerChatVaultSheet(
+                vaultedConversations: vaultedConversations,
+                onOpenConversation: { conv in
+                    openedConversation = conv
+                    navigateToThread = true
+                },
+                onRemoveFromVault: { conv in
+                    vaultStore.removeFromVault(conversationKey(conv))
+                },
+                onChangePinTap: {
+                    vaultPinMode = .changePin
+                    activeInboxSheet = .vaultPin
+                }
+            )
+        case .contactsDisclosure:
+            CustomerContactsDisclosureSheet(
+                headline: "Find Friends & Earn Rewards",
+                subtitle: "To easily message, call, and invite friends, family, and verified specialists on Lipslay, allow access to your contacts.",
+                bullets: [
+                    "Message & call friends and verified specialists you know",
+                    "Book for family in 1 tap",
+                    "Invite friends with your personal link & earn AED rewards"
+                ],
+                onAllow: {
+                    activeInboxSheet = nil
+                    Task {
+                        let status = CNContactStore.authorizationStatus(for: .contacts)
+                        if status == .denied || status == .restricted {
+                            showContactsSettingsAlert = true
+                            return
+                        }
+                        let granted = await CustomerContactSyncService.requestAccessAfterConsent()
+                        if granted {
+                            _ = await CustomerContactSyncService.syncDeviceContactsIfPermitted()
+                            await load(silent: false)
+                        } else {
+                            let updated = CNContactStore.authorizationStatus(for: .contacts)
+                            if updated == .denied || updated == .restricted {
+                                showContactsSettingsAlert = true
+                            }
+                        }
+                    }
+                },
+                onSkip: {
+                    CustomerContactSyncService.snoozeDisclosure72h()
+                    activeInboxSheet = nil
+                }
+            )
+        }
     }
 
     // MARK: - Unauthenticated Messages Bento Hub (`LOCK-126 V2` + `LOCK-147 Pillar 8` + `LOCK-148`)
@@ -943,7 +943,7 @@ struct ChatInboxView: View {
                         guestOfferButton("💆‍♀️ AED 99 Massage", bg: Color(hex: 0xE11D48), fg: .white) {
                             selectedOfferCode = "massage_99"
                             selectedOfferLabel = "Home Massage Starting AED 99 + AED 30 Welcome Bonus"
-                            showQuickChatSheet = true
+                            activeInboxSheet = .quickChat
                         }
                         guestOfferButton(
                             "💅 AED 139 Combo",
@@ -952,7 +952,7 @@ struct ChatInboxView: View {
                         ) {
                             selectedOfferCode = "combo_139"
                             selectedOfferLabel = "5-in-1 Ladies Home Salon Mega Combo (AED 139)"
-                            showQuickChatSheet = true
+                            activeInboxSheet = .quickChat
                         }
                         guestOfferButton(
                             "💬 Live Chat / Book",
@@ -961,7 +961,7 @@ struct ChatInboxView: View {
                         ) {
                             selectedOfferCode = "ask_staff"
                             selectedOfferLabel = "Direct Booking Chat with Lipslay Agency & Staff"
-                            showQuickChatSheet = true
+                            activeInboxSheet = .quickChat
                         }
                     }
                 }
@@ -1067,7 +1067,7 @@ struct ChatInboxView: View {
                         .foregroundColor(LipslayPalette.mute)
                     Spacer()
                     Button {
-                        showFullLoginSheet = true
+                        activeInboxSheet = .fullLogin
                     } label: {
                         Text("Log In →")
                             .font(.system(size: 12, weight: .bold))
@@ -1174,7 +1174,7 @@ struct ChatInboxView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("Cancel") { showQuickChatSheet = false }
+                    Button("Cancel") { activeInboxSheet = nil }
                 }
             }
         }
@@ -1218,7 +1218,7 @@ struct ChatInboxView: View {
                     role: "Customer"
                 )
                 let convId = resp.int("conversation_id", default: resp.json("data").int("conversation_id"))
-                showQuickChatSheet = false
+                activeInboxSheet = nil
                 quickLoading = false
                 await load(silent: false)
                 if convId > 0 {
@@ -1248,7 +1248,7 @@ struct ChatInboxView: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 14) {
                     Button {
-                        showPostStatusSheet = true
+                        activeInboxSheet = .postStatus
                     } label: {
                         VStack(spacing: 4) {
                             ZStack(alignment: .bottomTrailing) {
@@ -1302,7 +1302,7 @@ struct ChatInboxView: View {
             // AI Prompt Pill Bar ("Ask Lipslay AI or search services...")
             ChatInboxAiPromptBarView { prompt in
                 LipslayAiConciergeSheet.stashInitialPrompt(prompt)
-                showAiConciergeSheet = true
+                activeInboxSheet = .aiConcierge
             }
             .padding(.horizontal, 16)
             .padding(.bottom, 8)
@@ -1314,7 +1314,7 @@ struct ChatInboxView: View {
                         .font(.caption)
                         .foregroundColor(LipslayPalette.mute)
                     TextField(
-                        searchMode == "Local" ? "Search chats, bookings, messages…" : "Search Verified Beauty Specialists…",
+                        searchMode == "Local" ? "Search chats, contacts, numbers…" : "Search Verified Beauty Specialists…",
                         text: $searchQuery
                     )
                     .font(.subheadline)
@@ -1322,10 +1322,15 @@ struct ChatInboxView: View {
                     .onChange(of: searchQuery) { _, q in
                         if searchMode == "Specialists" && q.count >= 2 {
                             Task { await searchSpecialists(query: q) }
+                        } else if searchMode == "Local" {
+                            Task { await searchDeviceContactsAndMatch(query: q) }
                         }
                     }
                     if !searchQuery.isEmpty {
-                        Button { searchQuery = "" } label: {
+                        Button {
+                            searchQuery = ""
+                            deviceSearchMatches = []
+                        } label: {
                             Image(systemName: "xmark.circle.fill")
                                 .font(.caption)
                                 .foregroundColor(LipslayPalette.mute)
@@ -1464,12 +1469,19 @@ struct ChatInboxView: View {
                             if !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                                 LipslayAiConciergeSheet.stashInitialPrompt(searchQuery)
                             }
-                            showAiConciergeSheet = true
+                            activeInboxSheet = .aiConcierge
                         } label: {
                             PinnedAiConciergeInboxCard()
                         }
                         .buttonStyle(.plain)
                         Divider().padding(.leading, 78)
+                    }
+
+                    if searchMode == "Local" && !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !deviceSearchMatches.isEmpty {
+                        ForEach(Array(deviceSearchMatches.enumerated()), id: \.offset) { _, match in
+                            deviceSearchMatchRow(match)
+                            Divider().padding(.leading, 78)
+                        }
                     }
 
                     if searchMode == "Specialists" && !searchQuery.isEmpty {
@@ -1576,13 +1588,13 @@ struct ChatInboxView: View {
 
     private func openChatVault() {
         if vaultStore.isUnlocked {
-            showVaultListSheet = true
+            activeInboxSheet = .vaultList
         } else if !vaultStore.hasPinConfigured {
             vaultPinMode = .setup
-            showVaultPinSheet = true
+            activeInboxSheet = .vaultPin
         } else {
             vaultPinMode = .unlock
-            showVaultPinSheet = true
+            activeInboxSheet = .vaultPin
         }
     }
 
@@ -1801,6 +1813,126 @@ struct ChatInboxView: View {
         }
     }
 
+    @ViewBuilder
+    private func deviceSearchMatchRow(_ match: LipslayJSON) -> some View {
+        let uid = match.int("user_id", default: match.int("id"))
+        let isReg = uid > 0 || match.bool("is_registered")
+        let displayName = !match.string("saved_alias").isEmpty
+            ? match.string("saved_alias")
+            : match.string("name", default: match.string("phone"))
+        let phone = match.string("phone")
+        let avatar = match.string("avatar")
+
+        HStack(spacing: 12) {
+            LipslayAsyncImage(path: avatar)
+                .frame(width: 48, height: 48)
+                .clipShape(Circle())
+            VStack(alignment: .leading, spacing: 2) {
+                Text(displayName)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundColor(LipslayPalette.ink)
+                    .lineLimit(1)
+                Text(isReg ? "On Lipslay • Saved Contact" : (phone.isEmpty ? "Phonebook Contact" : phone))
+                    .font(.labelSmall)
+                    .foregroundColor(isReg ? LipslayPalette.emerald : LipslayPalette.mute)
+                    .lineLimit(1)
+            }
+            Spacer()
+            if isReg {
+                Button {
+                    Task { await openDirectChatWithUser(userId: uid, fallbackName: displayName) }
+                } label: {
+                    Text("Chat")
+                        .font(.labelMedium)
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(LipslayPalette.coral)
+                        .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+            } else if !phone.isEmpty {
+                Button {
+                    let cleanPhone = phone.filter { $0.isNumber || $0 == "+" }
+                    let uidSelf = SessionStore.shared.userId
+                    let code = uidSelf > 0 ? "LIPS\(uidSelf)" : "LIPSLAYUAE"
+                    let msg = "Join me on Lipslay! https://lipslay.ae/r/\(code)"
+                    let enc = msg.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
+                    if let url = URL(string: "sms:\(cleanPhone)?body=\(enc)") {
+                        UIApplication.shared.open(url)
+                    }
+                } label: {
+                    Text("Invite")
+                        .font(.labelMedium)
+                        .foregroundColor(LipslayPalette.ink)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(LipslayPalette.luxeGoldChampagne)
+                        .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 16)
+        .frame(height: 66)
+    }
+
+    private func searchDeviceContactsAndMatch(query: String) async {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard q.count >= 2 else {
+            deviceSearchMatches = []
+            return
+        }
+        let digits = q.filter { $0.isNumber }
+        var localHits: [[String: String]] = []
+        if CustomerContactAutoObserver.isContactsPermissionGranted() {
+            let deviceEntries = await CustomerContactAutoObserver.readContactsOffMainThread()
+            for entry in deviceEntries {
+                let nm = entry["name"] ?? ""
+                let ph = entry["phone"] ?? ""
+                let phDigits = ph.filter { $0.isNumber }
+                if nm.localizedCaseInsensitiveContains(q) || (!digits.isEmpty && phDigits.contains(digits)) {
+                    localHits.append(["name": nm, "phone": ph])
+                    if localHits.count >= 20 { break }
+                }
+            }
+        }
+        if digits.count >= 7 && !localHits.contains(where: { ($0["phone"] ?? "").filter({ $0.isNumber }).hasSuffix(digits.suffix(7)) }) {
+            localHits.append(["name": q, "phone": q])
+        }
+        guard !localHits.isEmpty else {
+            deviceSearchMatches = []
+            return
+        }
+        let phones = localHits.compactMap { $0["phone"] }.filter { !$0.isEmpty }
+        if let res = try? await api.post("/v1/messenger/contacts/match", [
+            "app_type": "customer",
+            "phones": phones
+        ]) {
+            let serverMatches = !res.jsonArray("matches").isEmpty ? res.jsonArray("matches") : res.jsonArray("data")
+            var byTail: [String: LipslayJSON] = [:]
+            for m in serverMatches {
+                let tail = String(m.string("phone", default: m.string("mobile")).filter { $0.isNumber }.suffix(9))
+                if !tail.isEmpty { byTail[tail] = m }
+            }
+            var combined: [LipslayJSON] = []
+            for hit in localHits {
+                let p = hit["phone"] ?? ""
+                let nm = hit["name"] ?? p
+                let tail = String(p.filter { $0.isNumber }.suffix(9))
+                if let matched = byTail[tail], matched.int("id", default: matched.int("user_id")) > 0 {
+                    var dict = matched.object ?? [:]
+                    dict["saved_alias"] = nm
+                    dict["is_registered"] = true
+                    combined.append(LipslayJSON(dict))
+                } else {
+                    combined.append(LipslayJSON(["name": nm, "phone": p, "is_registered": false]))
+                }
+            }
+            deviceSearchMatches = combined
+        }
+    }
+
     private func openDirectChatWithUser(userId: Int, fallbackName: String) async {
         if let res = try? await api.post("/messenger/open-user", ["user_id": userId]) {
             let conv = res.json("conversation").raw != nil ? res.json("conversation") : (res.json("data").raw != nil ? res.json("data") : res)
@@ -1812,73 +1944,6 @@ struct ChatInboxView: View {
             let conv = res.json("conversation").raw != nil ? res.json("conversation") : res
             openedConversation = conv
             navigateToThread = true
-        }
-    }
-
-    private func loadCallHistory() async {
-        var rawCalls: [LipslayJSON] = []
-        if let res = try? await api.get("/v1/messenger/call-history") {
-            rawCalls = res.jsonArray("calls").isEmpty ? res.jsonArray("data") : res.jsonArray("calls")
-        }
-        if rawCalls.isEmpty, let res = try? await api.get("/messenger/call-history") {
-            rawCalls = res.jsonArray("calls").isEmpty ? res.jsonArray("data") : res.jsonArray("calls")
-        }
-        // LOCK-155..159: Filter out self-calls (caller_id == callee_id) and test/junk peer names
-        callHistory = rawCalls.filter { call in
-            let callerId = call.int("caller_id")
-            let calleeId = call.int("callee_id")
-            if callerId > 0 && callerId == calleeId { return false }
-            let pName = (!call.string("peer_name").isEmpty ? call.string("peer_name")
-                : (!call.string("callee_name").isEmpty ? call.string("callee_name") : call.string("caller_name"))).lowercased()
-            return !Self.blockedTestNames.contains(where: { pName.contains($0) })
-        }
-    }
-
-    private var callHistorySheet: some View {
-        NavigationStack {
-            List {
-                if callHistory.isEmpty {
-                    Text("No recent audio or video calls.")
-                        .foregroundColor(LipslayPalette.mute)
-                } else {
-                    ForEach(Array(callHistory.enumerated()), id: \.offset) { _, call in
-                        HStack {
-                            Image(systemName: call.bool("is_video") || call.string("type") == "video" ? "video.fill" : "phone.fill")
-                                .foregroundColor(LipslayPalette.navBlue)
-                            VStack(alignment: .leading, spacing: 2) {
-                                let pName = !call.string("peer_name").isEmpty ? call.string("peer_name")
-                                    : (!call.string("callee_name").isEmpty ? call.string("callee_name") : call.string("caller_name", default: "Lipslay Call"))
-                                Text(pName)
-                                    .font(.titleSmall)
-                                Text(call.string("created_at_human", default: call.string("created_at")))
-                                    .font(.labelSmall)
-                                    .foregroundColor(LipslayPalette.mute)
-                            }
-                            Spacer()
-                            Text(call.string("status").isEmpty ? "Completed" : call.string("status").capitalized)
-                                .font(.labelSmall)
-                                .foregroundColor(LipslayPalette.subtle)
-                        }
-                    }
-                }
-            }
-            .navigationTitle("Call Logs")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    if !callHistory.isEmpty {
-                        Button("Clear", role: .destructive) {
-                            Task {
-                                _ = try? await api.delete("/v1/messenger/call-history")
-                                callHistory = []
-                            }
-                        }
-                    }
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("Done") { showCallHistorySheet = false }
-                }
-            }
         }
     }
 }
@@ -1990,6 +2055,11 @@ struct ConversationRow: View {
         let isOnline = realtime.isUserOnline(peerUid) || item.bool("is_online", default: peer.bool("is_online", default: false))
         let bookingId = item.int("booking_id", default: item.int("order_id"))
         let isGroup = item.bool("is_group") || item.string("type").lowercased() == "group"
+        let roleBadge = item.string("role_badge")
+        let uuidStr = item.string("uuid", default: item.string("conversation_uuid")).lowercased()
+        let isConciergeSealed = roleBadge.caseInsensitiveCompare("Concierge") == .orderedSame
+            || uuidStr.hasPrefix("wa_lead_")
+            || (isGroup && item.bool("hide_member_contacts"))
         let isMissedCallSnippet = lastMsg.lowercased().contains("missed voice call") || lastMsg.lowercased().contains("missed video call") || lastMsg.lowercased().contains("missed call")
         let lastSenderId = lastMsgObj.int("sender_id") != 0 ? lastMsgObj.int("sender_id") : item.int("last_message_sender_id")
         let isLastOutgoing = lastMsgObj.bool("is_mine") || (SessionStore.shared.userId > 0 && lastSenderId == SessionStore.shared.userId)
@@ -2027,6 +2097,14 @@ struct ConversationRow: View {
                             .padding(.horizontal, 6)
                             .padding(.vertical, 1.5)
                             .background(LipslayPalette.coral.opacity(0.14))
+                            .clipShape(Capsule())
+                    } else if isConciergeSealed {
+                        Text("Concierge")
+                            .font(.system(size: 9.5, weight: .bold))
+                            .foregroundColor(LipslayPalette.atelierGoldAccent)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1.5)
+                            .background(LipslayPalette.atelierGoldAccent.opacity(0.16))
                             .clipShape(Capsule())
                     } else if isGroup {
                         Text("Group")
@@ -2680,6 +2758,7 @@ struct CustomerPostStatusSheet: View {
     @State private var mode: Int = 0 // 0 = Photo/Video Story, 1 = Text Status
     @State private var caption = ""
     @State private var selectedBgHex = "#E11D48"
+    @State private var privacyMode: String = "contacts" // contacts, contacts_except, only_share_with, public
     @State private var pickerItem: PhotosPickerItem?
     @State private var mediaData: Data?
     @State private var mediaMimeType: String = "image/jpeg"
@@ -2803,6 +2882,24 @@ struct CustomerPostStatusSheet: View {
                             .foregroundColor(LipslayPalette.danger)
                     }
 
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Who Can See This Status")
+                            .font(.caption.weight(.bold))
+                            .foregroundColor(LipslayPalette.mute)
+                        Picker("Status Privacy", selection: $privacyMode) {
+                            Text("My Contacts").tag("contacts")
+                            Text("Contacts Except…").tag("contacts_except")
+                            Text("Only Share With…").tag("only_share_with")
+                            Text("Public").tag("public")
+                        }
+                        .pickerStyle(.menu)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(LipslayPalette.surface2)
+                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                    }
+
                     Button {
                         Task { await submitStory() }
                     } label: {
@@ -2855,7 +2952,8 @@ struct CustomerPostStatusSheet: View {
                     extras: [
                         "caption": caption,
                         "text": caption,
-                        "type": mediaType
+                        "type": mediaType,
+                        "privacy_mode": privacyMode
                     ]
                 )
                 onPosted()
@@ -2869,7 +2967,8 @@ struct CustomerPostStatusSheet: View {
                     "type": "text",
                     "caption": caption,
                     "text": caption,
-                    "bg_color": selectedBgHex
+                    "bg_color": selectedBgHex,
+                    "privacy_mode": privacyMode
                 ])
                 onPosted()
                 dismiss()
@@ -3119,18 +3218,28 @@ enum CustomerContactSyncService {
 // MARK: - Redesigned Customer Contacts Sheet (LOCK-147 Pillar 5: Affiliate Referral Link + Immediate Local Contacts)
 
 struct CustomerContactsAndNewChatSheet: View {
+    private enum ActiveContactsSheet: String, Identifiable {
+        case addContact
+        case contactsDisclosure
+        case contactsPrivacy
+        case myQr
+
+        var id: String { rawValue }
+    }
+
     @Environment(\.dismiss) private var dismiss
     let onOpenConversation: (LipslayJSON) -> Void
 
     @State private var contacts: [LipslayJSON] = []
-    @State private var selectedTab = "All" // "All", "Friends", "Invite"
+    @State private var publicDirectory: [LipslayJSON] = []
+    @State private var selectedTab = "All" // "All", "Friends", "Public", "Invite"
     @State private var searchText = ""
     @State private var isLoading = true
     @State private var isRefreshing = false
-    @State private var showAddContactSheet = false
-    @State private var showContactsDisclosureSheet = false
-    @State private var showContactsPrivacySheet = false
+    @State private var activeSheet: ActiveContactsSheet? = nil
     @State private var showContactsSettingsAlert = false
+    @State private var addingFriendIds: Set<Int> = []
+    @State private var statusBanner: String? = nil
 
     private let api = AppEnvironment.shared.api
     private var affiliateCode: String {
@@ -3176,6 +3285,7 @@ struct CustomerContactsAndNewChatSheet: View {
         let base: [LipslayJSON]
         switch selectedTab {
         case "Friends": base = friendsList
+        case "Public": base = publicDirectory
         case "Invite": base = inviteList
         default: base = deduplicatedContacts
         }
@@ -3183,6 +3293,7 @@ struct CustomerContactsAndNewChatSheet: View {
         return base.filter { item in
             let isFriend = item.int("id") > 0 || item.int("user_id") > 0 || item.bool("is_registered", default: false)
             return item.string("name").localizedCaseInsensitiveContains(searchText)
+                || item.string("saved_alias").localizedCaseInsensitiveContains(searchText)
                 || (!isFriend && item.string("phone").localizedCaseInsensitiveContains(searchText))
         }
     }
@@ -3196,7 +3307,17 @@ struct CustomerContactsAndNewChatSheet: View {
                         .foregroundColor(LipslayPalette.mute)
                     Spacer()
                     Button {
-                        showContactsPrivacySheet = true
+                        activeSheet = .myQr
+                    } label: {
+                        Label("My QR", systemImage: "qrcode")
+                            .font(.labelSmall.weight(.semibold))
+                            .foregroundColor(LipslayPalette.coral)
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.trailing, 8)
+
+                    Button {
+                        activeSheet = .contactsPrivacy
                     } label: {
                         Label("Contacts & Privacy", systemImage: "lock.shield")
                             .font(.labelSmall.weight(.semibold))
@@ -3206,6 +3327,15 @@ struct CustomerContactsAndNewChatSheet: View {
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 6)
+
+                if let banner = statusBanner, !banner.isEmpty {
+                    Text(banner)
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(LipslayPalette.emerald)
+                        .padding(.horizontal, 16)
+                        .padding(.top, 4)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
 
                 HStack(spacing: 8) {
                     HStack(spacing: 8) {
@@ -3218,7 +3348,7 @@ struct CustomerContactsAndNewChatSheet: View {
                     .clipShape(Capsule())
 
                     Button {
-                        showAddContactSheet = true
+                        activeSheet = .addContact
                     } label: {
                         Label("Add", systemImage: "person.badge.plus")
                             .font(.labelMedium)
@@ -3320,16 +3450,17 @@ struct CustomerContactsAndNewChatSheet: View {
                     .padding(.bottom, 8)
                 }
 
-                // 3 Filter Tabs: All Contacts (Y) | Friends (X) | Invite Friends (Z)
-                HStack(spacing: 8) {
-                    tabButton("All", label: "All Contacts (\(deduplicatedContacts.count))")
+                // 4 Filter Tabs: All | Friends | Public | Invite
+                HStack(spacing: 6) {
+                    tabButton("All", label: "All (\(deduplicatedContacts.count))")
                     tabButton("Friends", label: "Friends (\(friendsList.count))")
-                    tabButton("Invite", label: "Invite Friends (\(inviteList.count))")
+                    tabButton("Public", label: "Public (\(publicDirectory.count))")
+                    tabButton("Invite", label: "Invite (\(inviteList.count))")
                 }
                 .padding(.horizontal, 16)
                 .padding(.bottom, 8)
 
-                if isLoading && deduplicatedContacts.isEmpty {
+                if isLoading && deduplicatedContacts.isEmpty && publicDirectory.isEmpty {
                     Spacer()
                     ProgressView()
                     Spacer()
@@ -3341,46 +3472,82 @@ struct CustomerContactsAndNewChatSheet: View {
                     List {
                         ForEach(Array(activeList.enumerated()), id: \.offset) { _, person in
                             let uid = person.int("id") != 0 ? person.int("id") : person.int("user_id")
-                            let name = person.string("name", default: "Lipslay Specialist")
+                            let displayName = !person.string("saved_alias").isEmpty
+                                ? person.string("saved_alias")
+                                : person.string("name", default: "Lipslay Specialist")
                             let role = person.string("role", default: person.string("designation", default: "Contact"))
                             let phone = person.string("phone", default: person.string("mobile"))
                             let avatar = person.string("avatar").isEmpty ? person.string("image") : person.string("avatar")
                             let isFriend = uid > 0 || person.bool("is_registered", default: false)
+                            let isPublicTab = (selectedTab == "Public")
+                            let alreadyFriend = friendsList.contains { ($0.int("id") != 0 ? $0.int("id") : $0.int("user_id")) == uid }
 
-                            HStack(spacing: 12) {
+                            HStack(spacing: 10) {
                                 LipslayAsyncImage(path: avatar)
                                     .frame(width: 44, height: 44)
                                     .clipShape(Circle())
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text(name)
+                                    Text(displayName)
                                         .font(.titleSmall)
                                         .foregroundColor(LipslayPalette.ink)
-                                    // LOCK-140 Privacy: NEVER display raw phone numbers for registered Lipslay members/specialists
+                                        .lineLimit(1)
+                                    // LOCK-140 Privacy: NEVER display raw phone numbers for strangers/public profiles
                                     if isFriend {
                                         Text("\(role.capitalized) • Verified on Lipslay")
                                             .font(.labelSmall)
                                             .foregroundColor(LipslayPalette.emerald)
+                                            .lineLimit(1)
                                     } else {
                                         Text(phone.isEmpty ? role.capitalized : "\(role.capitalized) • \(phone)")
                                             .font(.labelSmall)
                                             .foregroundColor(LipslayPalette.mute)
+                                            .lineLimit(1)
                                     }
                                 }
                                 Spacer()
                                 if isFriend {
-                                    // LOCK-140 Privacy: Zero `tel://` buttons; route strictly through in-app Lipslay Chat
-                                    Button {
-                                        Task { await openChat(userId: uid, name: name, phone: "") }
-                                    } label: {
-                                        Label("Chat", systemImage: "bubble.left.fill")
-                                            .font(.labelMedium)
-                                            .foregroundColor(.white)
-                                            .padding(.horizontal, 12)
-                                            .padding(.vertical, 6)
-                                            .background(LipslayPalette.coral)
-                                            .clipShape(Capsule())
+                                    HStack(spacing: 6) {
+                                        if isPublicTab && uid > 0 && !alreadyFriend {
+                                            Button {
+                                                Task { await addPublicProfileAsFriend(person: person, userId: uid, name: displayName) }
+                                            } label: {
+                                                Text(addingFriendIds.contains(uid) ? "…" : "+ Friend")
+                                                    .font(.system(size: 11, weight: .bold))
+                                                    .foregroundColor(LipslayPalette.emerald)
+                                                    .padding(.horizontal, 9)
+                                                    .padding(.vertical, 6)
+                                                    .background(LipslayPalette.emerald.opacity(0.14))
+                                                    .clipShape(Capsule())
+                                            }
+                                            .buttonStyle(.plain)
+                                            .disabled(addingFriendIds.contains(uid))
+                                        }
+
+                                        Button {
+                                            Task { await openCall(userId: uid, name: displayName, avatar: avatar, video: false) }
+                                        } label: {
+                                            Image(systemName: "phone.fill")
+                                                .font(.system(size: 12, weight: .bold))
+                                                .foregroundColor(LipslayPalette.emerald)
+                                                .frame(width: 30, height: 30)
+                                                .background(LipslayPalette.surface2)
+                                                .clipShape(Circle())
+                                        }
+                                        .buttonStyle(.plain)
+
+                                        Button {
+                                            Task { await openChat(userId: uid, name: displayName, phone: "") }
+                                        } label: {
+                                            Label("Chat", systemImage: "bubble.left.fill")
+                                                .font(.labelMedium)
+                                                .foregroundColor(.white)
+                                                .padding(.horizontal, 11)
+                                                .padding(.vertical, 6)
+                                                .background(LipslayPalette.coral)
+                                                .clipShape(Capsule())
+                                        }
+                                        .buttonStyle(.plain)
                                     }
-                                    .buttonStyle(.plain)
                                 } else {
                                     Button {
                                         let encoded = inviteShareText.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
@@ -3413,7 +3580,7 @@ struct CustomerContactsAndNewChatSheet: View {
                     Button {
                         let status = CNContactStore.authorizationStatus(for: .contacts)
                         if status == .notDetermined && !CustomerContactSyncService.hasAffirmativeConsent {
-                            showContactsDisclosureSheet = true
+                            activeSheet = .contactsDisclosure
                         } else if status == .denied || status == .restricted {
                             showContactsSettingsAlert = true
                         } else {
@@ -3429,46 +3596,55 @@ struct CustomerContactsAndNewChatSheet: View {
                     Button("Close") { dismiss() }
                 }
             }
-            .sheet(isPresented: $showContactsPrivacySheet) {
-                CustomerContactsPrivacySettingsSheet()
-            }
-            .sheet(isPresented: $showContactsDisclosureSheet) {
-                CustomerContactsDisclosureSheet(
-                    headline: "Find Friends & Earn Rewards",
-                    subtitle: "To easily message, call, and invite friends, family, and verified specialists on Lipslay, allow access to your contacts.",
-                    bullets: [
-                        "Message & call friends and verified specialists you know",
-                        "Book for family in 1 tap",
-                        "Invite friends with your personal link & earn AED rewards"
-                    ],
-                    onAllow: {
-                        showContactsDisclosureSheet = false
-                        Task {
-                            let status = CNContactStore.authorizationStatus(for: .contacts)
-                            if status == .denied || status == .restricted {
-                                showContactsSettingsAlert = true
-                                return
-                            }
-                            let granted = await CustomerContactSyncService.requestAccessAfterConsent()
-                            if granted {
-                                let localContacts = await CustomerContactSyncService.readLocalDeviceContacts()
-                                if !localContacts.isEmpty {
-                                    contacts.append(contentsOf: localContacts)
-                                }
-                                await refreshPhonebook()
-                            } else {
-                                let updated = CNContactStore.authorizationStatus(for: .contacts)
-                                if updated == .denied || updated == .restricted {
+            .sheet(item: $activeSheet) { sheet in
+                switch sheet {
+                case .contactsPrivacy:
+                    CustomerContactsPrivacySettingsSheet()
+                case .myQr:
+                    CustomerMyQrCodeSheet()
+                case .contactsDisclosure:
+                    CustomerContactsDisclosureSheet(
+                        headline: "Find Friends & Earn Rewards",
+                        subtitle: "To easily message, call, and invite friends, family, and verified specialists on Lipslay, allow access to your contacts.",
+                        bullets: [
+                            "Message & call friends and verified specialists you know",
+                            "Book for family in 1 tap",
+                            "Invite friends with your personal link & earn AED rewards"
+                        ],
+                        onAllow: {
+                            activeSheet = nil
+                            Task {
+                                let status = CNContactStore.authorizationStatus(for: .contacts)
+                                if status == .denied || status == .restricted {
                                     showContactsSettingsAlert = true
+                                    return
+                                }
+                                let granted = await CustomerContactSyncService.requestAccessAfterConsent()
+                                if granted {
+                                    let localContacts = await CustomerContactSyncService.readLocalDeviceContacts()
+                                    if !localContacts.isEmpty {
+                                        contacts.append(contentsOf: localContacts)
+                                    }
+                                    await refreshPhonebook()
+                                } else {
+                                    let updated = CNContactStore.authorizationStatus(for: .contacts)
+                                    if updated == .denied || updated == .restricted {
+                                        showContactsSettingsAlert = true
+                                    }
                                 }
                             }
+                        },
+                        onSkip: {
+                            CustomerContactSyncService.snoozeDisclosure72h()
+                            activeSheet = nil
                         }
-                    },
-                    onSkip: {
-                        CustomerContactSyncService.snoozeDisclosure72h()
-                        showContactsDisclosureSheet = false
+                    )
+                case .addContact:
+                    CustomerAddContactSheet { conv in
+                        dismiss()
+                        onOpenConversation(conv)
                     }
-                )
+                }
             }
             .alert("Contacts Access Needed", isPresented: $showContactsSettingsAlert) {
                 Button("Open iOS Settings") {
@@ -3477,12 +3653,6 @@ struct CustomerContactsAndNewChatSheet: View {
                 Button("Not Now", role: .cancel) {}
             } message: {
                 Text("Contacts permission is turned off in iOS Settings. Open iOS Settings to enable Contacts access for Lipslay.")
-            }
-            .sheet(isPresented: $showAddContactSheet) {
-                CustomerAddContactSheet { conv in
-                    dismiss()
-                    onOpenConversation(conv)
-                }
             }
             .task {
                 isLoading = true
@@ -3497,16 +3667,9 @@ struct CustomerContactsAndNewChatSheet: View {
                     && !CustomerContactSyncService.hasAffirmativeConsent
                     && !CustomerContactSyncService.isDisclosureSnoozed
                 {
-                    showContactsDisclosureSheet = true
+                    activeSheet = .contactsDisclosure
                 }
-                if let res = try? await api.get("/v1/chat/contacts") {
-                    let serverList = res.jsonArray("data").isEmpty ? res.jsonArray("contacts") : res.jsonArray("data")
-                    contacts.append(contentsOf: serverList)
-                }
-                if let res = try? await api.get("/messenger/contacts") {
-                    let msgList = res.jsonArray("contacts").isEmpty ? res.jsonArray("data") : res.jsonArray("contacts")
-                    contacts.append(contentsOf: msgList)
-                }
+                await loadContactsCircleAndDirectory()
                 isLoading = false
                 if CustomerContactAutoObserver.isContactsPermissionGranted() {
                     await refreshPhonebook()
@@ -3533,11 +3696,108 @@ struct CustomerContactsAndNewChatSheet: View {
 
     private func refreshPhonebook() async {
         isRefreshing = true
+        defer { isRefreshing = false }
         let matched = await CustomerContactSyncService.syncDeviceContactsIfPermitted()
         if !matched.isEmpty {
             contacts.append(contentsOf: matched)
         }
-        isRefreshing = false
+        await loadContactsCircleAndDirectory()
+    }
+
+    private func loadContactsCircleAndDirectory() async {
+        var phoneEntries: [[String: String]] = []
+        if CustomerContactAutoObserver.isContactsPermissionGranted() {
+            let deviceEntries = await CustomerContactAutoObserver.readContactsOffMainThread()
+            for entry in deviceEntries.prefix(1500) {
+                let nm = (entry["name"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let ph = (entry["phone"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                if !ph.isEmpty && !nm.uppercased().hasPrefix("LS_") {
+                    phoneEntries.append(["name": nm, "phone": ph])
+                }
+            }
+        }
+
+        if let circleRes = try? await api.post("/v1/core-chat/contacts-circle", [
+            "app_type": "customer",
+            "contacts": Array(phoneEntries.prefix(1500))
+        ]) {
+            let d = circleRes.json("data").object != nil ? circleRes.json("data") : circleRes
+            let friends = !d.jsonArray("friends").isEmpty ? d.jsonArray("friends") : circleRes.jsonArray("friends")
+            let invite = !d.jsonArray("invite").isEmpty ? d.jsonArray("invite") : circleRes.jsonArray("invite")
+            let pub = !d.jsonArray("public_directory").isEmpty
+                ? d.jsonArray("public_directory")
+                : (!d.jsonArray("public_profiles").isEmpty ? d.jsonArray("public_profiles") : d.jsonArray("specialists"))
+            if !friends.isEmpty { contacts.append(contentsOf: friends) }
+            if !invite.isEmpty { contacts.append(contentsOf: invite) }
+            if !pub.isEmpty { publicDirectory = pub }
+        }
+
+        // Chunked WhatsApp-style 1-way phonebook matching (up to 3,000 numbers, 1,500 per batch)
+        if !phoneEntries.isEmpty {
+            let allPhones = Array(phoneEntries.prefix(3000)).compactMap { $0["phone"] }
+            let chunkSize = 1500
+            for start in stride(from: 0, to: allPhones.count, by: chunkSize) {
+                let end = min(start + chunkSize, allPhones.count)
+                let chunk = Array(allPhones[start..<end])
+                if let matchRes = try? await api.post("/v1/messenger/contacts/match", [
+                    "app_type": "customer",
+                    "phones": chunk
+                ]) {
+                    let matchedRows = !matchRes.jsonArray("matches").isEmpty ? matchRes.jsonArray("matches") : matchRes.jsonArray("data")
+                    if !matchedRows.isEmpty {
+                        contacts.append(contentsOf: matchedRows)
+                    }
+                }
+            }
+        }
+
+        if let res = try? await api.get("/v1/chat/contacts") {
+            let serverList = res.jsonArray("data").isEmpty ? res.jsonArray("contacts") : res.jsonArray("data")
+            contacts.append(contentsOf: serverList)
+        }
+        if let res = try? await api.get("/messenger/contacts") {
+            let msgList = res.jsonArray("contacts").isEmpty ? res.jsonArray("data") : res.jsonArray("contacts")
+            contacts.append(contentsOf: msgList)
+        }
+    }
+
+    private func addPublicProfileAsFriend(person: LipslayJSON, userId: Int, name: String) async {
+        guard userId > 0 else { return }
+        addingFriendIds.insert(userId)
+        defer { addingFriendIds.remove(userId) }
+        let parts = name.split(separator: " ", maxSplits: 1).map(String.init)
+        let first = parts.first ?? name
+        let last = parts.count > 1 ? parts[1] : ""
+        do {
+            _ = try await api.post("/v1/chat/contacts", [
+                "first_name": first,
+                "last_name": last,
+                "phone": "",
+                "contact_user_id": userId
+            ])
+            var dict = person.object ?? [:]
+            dict["id"] = userId
+            dict["user_id"] = userId
+            dict["is_registered"] = true
+            contacts.insert(LipslayJSON(dict), at: 0)
+            statusBanner = "✓ \(name) added to Friends!"
+        } catch {
+            statusBanner = (error as? ApiError)?.message ?? "Unable to add friend right now."
+        }
+    }
+
+    private func openCall(userId: Int, name: String, avatar: String, video: Bool) async {
+        guard userId > 0 else { return }
+        if let res = try? await api.post("/messenger/open-user", ["user_id": userId]) {
+            let conv = res.json("conversation").raw != nil ? res.json("conversation") : (res.json("data").raw != nil ? res.json("data") : res)
+            let cuuid = conv.string("uuid").isEmpty ? conv.string("id") : conv.string("uuid")
+            if !cuuid.isEmpty {
+                await MainActor.run {
+                    dismiss()
+                    CallCenter.shared.startOutgoingCall(chatUuid: cuuid, peerName: name, peerAvatar: avatar, video: video)
+                }
+            }
+        }
     }
 
     private func openChat(userId: Int, name: String, phone: String) async {
@@ -3555,6 +3815,83 @@ struct CustomerContactsAndNewChatSheet: View {
         }
         dismiss()
         onOpenConversation(LipslayJSON(["id": userId, "uuid": "\(userId)", "name": name, "title": name]))
+    }
+}
+
+struct CustomerMyQrCodeSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @ObservedObject private var session = SessionStore.shared
+    private let context = CIContext()
+
+    private var qrUrlString: String {
+        let phone = session.phone.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !phone.isEmpty {
+            let clean = phone.filter { $0.isNumber || $0 == "+" }
+            return "https://lipslay.ae/c/\(clean)"
+        }
+        let uid = session.userId
+        return uid > 0 ? "https://lipslay.ae/r/LIPS\(uid)" : "https://lipslay.ae"
+    }
+
+    private var qrImage: UIImage? {
+        let filter = CIFilter.qrCodeGenerator()
+        filter.message = Data(qrUrlString.utf8)
+        filter.correctionLevel = "M"
+        guard let output = filter.outputImage else { return nil }
+        let scaled = output.transformed(by: CGAffineTransform(scaleX: 10, y: 10))
+        guard let cg = context.createCGImage(scaled, from: scaled.extent) else { return nil }
+        return UIImage(cgImage: cg)
+    }
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 18) {
+                Spacer()
+                Text(session.name.isEmpty ? "Lipslay Member" : session.name)
+                    .font(.headlineSmall)
+                    .foregroundColor(LipslayPalette.ink)
+                Text("Scan this QR code to open a direct Lipslay chat")
+                    .font(.caption)
+                    .foregroundColor(LipslayPalette.mute)
+
+                if let uiImg = qrImage {
+                    Image(uiImage: uiImg)
+                        .interpolation(.none)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: 210, height: 210)
+                        .padding(16)
+                        .background(Color.white)
+                        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+                        .shadow(color: .black.opacity(0.1), radius: 10, y: 4)
+                }
+
+                Text(qrUrlString)
+                    .font(.caption.monospaced())
+                    .foregroundColor(LipslayPalette.navBlue)
+
+                ShareLink(item: qrUrlString) {
+                    Label("Share My Chat Link", systemImage: "square.and.arrow.up")
+                        .font(.titleSmall)
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 24)
+                        .padding(.vertical, 12)
+                        .background(LipslayPalette.coral)
+                        .clipShape(Capsule())
+                }
+                Spacer()
+            }
+            .padding(24)
+            .background(LipslayPalette.pageBg.ignoresSafeArea())
+            .navigationTitle("My Lipslay QR")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Done") { dismiss() }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
     }
 }
 
@@ -3653,7 +3990,12 @@ struct CustomerAddContactSheet: View {
     @State private var countryCode = "+971"
     @State private var phoneDigits = ""
     @State private var matchedUser: LipslayJSON?
+    @State private var isSelfAccount = false
+    @State private var privacyBlockedMessage: String? = nil
+    @State private var isChecking = false
     @State private var isSaving = false
+    @State private var saveError: String? = nil
+    @State private var lookupTask: Task<Void, Never>? = nil
 
     private let api = AppEnvironment.shared.api
     private let countryCodes = ["+971", "+966", "+92", "+91", "+44", "+1"]
@@ -3675,14 +4017,41 @@ struct CustomerAddContactSheet: View {
                         TextField("Mobile Number (e.g. 501234567)", text: $phoneDigits)
                             .keyboardType(.phonePad)
                             .onChange(of: phoneDigits) { _, val in
-                                if val.count >= 7 {
-                                    Task { await checkDirectory() }
-                                }
+                                scheduleDirectoryCheck(for: val)
                             }
+                    }
+
+                    Button {
+                        pasteFromClipboard()
+                    } label: {
+                        Label("Paste Number", systemImage: "doc.on.clipboard")
+                            .font(.labelMedium)
+                            .foregroundColor(LipslayPalette.navBlue)
                     }
                 }
 
-                if let match = matchedUser {
+                if isChecking {
+                    Section {
+                        HStack(spacing: 8) {
+                            ProgressView().scaleEffect(0.85)
+                            Text("Checking Lipslay directory…")
+                                .font(.caption)
+                                .foregroundColor(LipslayPalette.mute)
+                        }
+                    }
+                } else if isSelfAccount {
+                    Section {
+                        Label("This belongs to your own Lipslay account.", systemImage: "person.crop.circle.badge.exclamationmark")
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(LipslayPalette.navBlue)
+                    }
+                } else if let blocked = privacyBlockedMessage, !blocked.isEmpty {
+                    Section {
+                        Label(blocked, systemImage: "lock.shield.fill")
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(LipslayPalette.coral)
+                    }
+                } else if let match = matchedUser {
                     Section("Lipslay Directory Match") {
                         HStack(spacing: 10) {
                             Image(systemName: "checkmark.seal.fill").foregroundColor(LipslayPalette.emerald)
@@ -3697,18 +4066,26 @@ struct CustomerAddContactSheet: View {
                     }
                 }
 
+                if let err = saveError, !err.isEmpty {
+                    Section {
+                        Text(err)
+                            .font(.caption)
+                            .foregroundColor(LipslayPalette.danger)
+                    }
+                }
+
                 Section {
                     Button {
                         Task { await saveAndStartChat() }
                     } label: {
                         HStack {
                             Spacer()
-                            Text(isSaving ? "Opening Chat…" : "Save & Start Chat")
+                            Text(isSaving ? "Saving & Opening Chat…" : "Save & Start Chat")
                                 .fontWeight(.bold)
                             Spacer()
                         }
                     }
-                    .disabled(phoneDigits.trimmingCharacters(in: .whitespaces).count < 6 || isSaving)
+                    .disabled(phoneDigits.trimmingCharacters(in: .whitespaces).count < 6 || isSaving || isSelfAccount)
                 }
             }
             .navigationTitle("Add Contact")
@@ -3718,38 +4095,136 @@ struct CustomerAddContactSheet: View {
                     Button("Cancel") { dismiss() }
                 }
             }
+            .onDisappear {
+                lookupTask?.cancel()
+            }
         }
         .presentationDetents([.medium, .large])
     }
 
+    private func pasteFromClipboard() {
+        guard let raw = UIPasteboard.general.string?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty else {
+            return
+        }
+        var digits = raw.filter { $0.isNumber || $0 == "+" }
+        if digits.hasPrefix("00") {
+            digits = "+" + String(digits.dropFirst(2))
+        }
+        if digits.hasPrefix("+") {
+            if let matchedCode = countryCodes.first(where: { digits.hasPrefix($0) }) {
+                countryCode = matchedCode
+                phoneDigits = String(digits.dropFirst(matchedCode.count)).filter { $0.isNumber }
+            } else {
+                phoneDigits = digits.filter { $0.isNumber }
+            }
+        } else if digits.hasPrefix("05") {
+            countryCode = "+971"
+            phoneDigits = String(digits.dropFirst()).filter { $0.isNumber }
+        } else {
+            phoneDigits = digits.filter { $0.isNumber }
+        }
+        scheduleDirectoryCheck(for: phoneDigits, immediate: true)
+    }
+
+    private func scheduleDirectoryCheck(for value: String, immediate: Bool = false) {
+        lookupTask?.cancel()
+        let cleanDigits = value.filter { $0.isNumber }
+        guard cleanDigits.count >= 7 else {
+            matchedUser = nil
+            isSelfAccount = false
+            privacyBlockedMessage = nil
+            return
+        }
+        lookupTask = Task {
+            if !immediate {
+                try? await Task.sleep(nanoseconds: 350_000_000)
+            }
+            guard !Task.isCancelled else { return }
+            await checkDirectory()
+        }
+    }
+
     private func checkDirectory() async {
-        let fullPhone = "\(countryCode)\(phoneDigits.filter { $0.isNumber })"
-        if let res = try? await api.post("/v1/messenger/contacts/sync", [
-            "app_type": "customer",
-            "app_source": "customer_app",
-            "contacts": [["name": fullName.isEmpty ? fullPhone : fullName, "phone": fullPhone]]
+        let cleanDigits = phoneDigits.filter { $0.isNumber }
+        guard cleanDigits.count >= 7 else { return }
+        let fullPhone = "\(countryCode)\(cleanDigits)"
+        isChecking = true
+        defer { isChecking = false }
+        if let res = try? await api.post("/v1/messenger/contacts/check-single", [
+            "phone": fullPhone,
+            "q": fullPhone,
+            "identifier": fullPhone
         ]) {
-            let matches = res.jsonArray("matches").isEmpty ? res.jsonArray("data") : res.jsonArray("matches")
-            matchedUser = matches.first
+            let root = res.json("data").object != nil ? res.json("data") : res
+            isSelfAccount = root.bool("is_self", default: res.bool("is_self"))
+            if root.bool("privacy_blocked", default: res.bool("privacy_blocked")) {
+                privacyBlockedMessage = root.string("message", default: "This account can only be messaged through Lipslay booking support.")
+                matchedUser = nil
+                return
+            }
+            privacyBlockedMessage = nil
+            let registered = root.bool("registered", default: res.bool("registered"))
+            let userObj = root.json("user").object != nil ? root.json("user") : res.json("user")
+            if (registered || userObj.int("id") > 0) && !isSelfAccount {
+                matchedUser = userObj
+                let dirName = userObj.string("name")
+                if fullName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !dirName.isEmpty {
+                    fullName = dirName
+                }
+            } else {
+                matchedUser = nil
+            }
         }
     }
 
     private func saveAndStartChat() async {
         isSaving = true
+        saveError = nil
         defer { isSaving = false }
-        let fullPhone = "\(countryCode)\(phoneDigits.filter { $0.isNumber })"
+        let cleanDigits = phoneDigits.filter { $0.isNumber }
+        let fullPhone = "\(countryCode)\(cleanDigits)"
+        let trimmedName = fullName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let displayName = trimmedName.isEmpty ? (matchedUser?.string("name").isEmpty == false ? matchedUser!.string("name") : fullPhone) : trimmedName
+        let nameParts = displayName.split(separator: " ", maxSplits: 1).map(String.init)
+        let firstName = nameParts.first ?? displayName
+        let lastName = nameParts.count > 1 ? nameParts[1] : ""
+
+        do {
+            let saveRes = try await api.post("/v1/chat/contacts", [
+                "first_name": firstName,
+                "last_name": lastName,
+                "phone": fullPhone
+            ])
+            let saveData = saveRes.json("data").object != nil ? saveRes.json("data") : saveRes
+            let conv = saveData.json("conversation").object != nil ? saveData.json("conversation") : saveRes.json("conversation")
+            let convUuid = !saveData.string("conversation_uuid").isEmpty
+                ? saveData.string("conversation_uuid")
+                : (!conv.string("uuid").isEmpty ? conv.string("uuid") : saveRes.string("conversation_uuid"))
+            if conv.object != nil {
+                onSavedAndOpenChat(conv)
+                return
+            }
+            if !convUuid.isEmpty {
+                onSavedAndOpenChat(LipslayJSON(["id": convUuid, "uuid": convUuid, "name": displayName, "title": displayName]))
+                return
+            }
+        } catch let apiErr as ApiError {
+            if apiErr.code == 403 {
+                saveError = apiErr.message
+                return
+            }
+        } catch {
+            // Fall through to direct open fallback
+        }
+
         let uid = matchedUser?.int("id") ?? matchedUser?.int("user_id") ?? 0
         if uid > 0, let res = try? await api.post("/messenger/open-user", ["user_id": uid]) {
             let conv = res.json("conversation").raw != nil ? res.json("conversation") : res
             onSavedAndOpenChat(conv)
             return
         }
-        if let res = try? await api.post("/messenger/contacts/check-single", ["identifier": fullPhone, "phone": fullPhone]) {
-            let conv = res.json("conversation").raw != nil ? res.json("conversation") : res
-            onSavedAndOpenChat(conv)
-            return
-        }
-        onSavedAndOpenChat(LipslayJSON(["name": fullName.isEmpty ? fullPhone : fullName, "phone": fullPhone]))
+        onSavedAndOpenChat(LipslayJSON(["name": displayName, "phone": fullPhone]))
     }
 }
 

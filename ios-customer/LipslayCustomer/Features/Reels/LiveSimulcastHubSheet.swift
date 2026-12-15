@@ -105,7 +105,9 @@ final class CustomerLiveCameraStageController: ObservableObject {
         }
 
         session.beginConfiguration()
-        if session.canSetSessionPreset(.high) {
+        if session.canSetSessionPreset(.hd1280x720) {
+            session.sessionPreset = .hd1280x720
+        } else if session.canSetSessionPreset(.high) {
             session.sessionPreset = .high
         }
 
@@ -168,6 +170,7 @@ final class CustomerLiveCameraStageController: ObservableObject {
 /// `UIViewRepresentable` live stage preview using `AVCaptureVideoPreviewLayer`.
 struct CustomerLiveCameraStagePreview: UIViewRepresentable {
     let session: AVCaptureSession
+    var videoGravity: AVLayerVideoGravity = .resizeAspect
 
     final class PreviewUIView: UIView {
         override class var layerClass: AnyClass {
@@ -184,7 +187,7 @@ struct CustomerLiveCameraStagePreview: UIViewRepresentable {
         let view = PreviewUIView()
         view.backgroundColor = .black
         view.previewLayer.session = session
-        view.previewLayer.videoGravity = .resizeAspectFill
+        view.previewLayer.videoGravity = videoGravity
         return view
     }
 
@@ -192,7 +195,7 @@ struct CustomerLiveCameraStagePreview: UIViewRepresentable {
         if uiView.previewLayer.session !== session {
             uiView.previewLayer.session = session
         }
-        uiView.previewLayer.videoGravity = .resizeAspectFill
+        uiView.previewLayer.videoGravity = videoGravity
     }
 }
 
@@ -214,7 +217,7 @@ enum LiveStageMode: String, CaseIterable, Identifiable {
         switch self {
         case .solo: return "Solo Stage"
         case .cohost: return "4-Seat Grid"
-        case .pk: return "PK Battle"
+        case .pk: return "Live Match"
         }
     }
 
@@ -266,7 +269,14 @@ struct LiveSimulcastHubSheet: View {
         var isEnabled: Bool
         var rtmpUrl: String
         var streamKey: String
+        var accountLabel: String = "Primary"
+        var appScheme: String = ""
         var revealKey: Bool = false
+
+        var isPlatformAppInstalled: Bool {
+            guard !appScheme.isEmpty, let url = URL(string: appScheme) else { return false }
+            return UIApplication.shared.canOpenURL(url)
+        }
 
         static let defaults: [SimulcastDestinationItem] = [
             SimulcastDestinationItem(
@@ -287,7 +297,8 @@ struct LiveSimulcastHubSheet: View {
                 requiresRtmpCredentials: true,
                 isEnabled: false,
                 rtmpUrl: "rtmps://push.tiktok.com/live/",
-                streamKey: ""
+                streamKey: "",
+                appScheme: "snssdk1233://"
             ),
             SimulcastDestinationItem(
                 id: "instagram_live",
@@ -297,7 +308,8 @@ struct LiveSimulcastHubSheet: View {
                 requiresRtmpCredentials: true,
                 isEnabled: false,
                 rtmpUrl: "rtmps://live-upload.instagram.com:443/rtmp/",
-                streamKey: ""
+                streamKey: "",
+                appScheme: "instagram://"
             ),
             SimulcastDestinationItem(
                 id: "youtube_live",
@@ -307,7 +319,8 @@ struct LiveSimulcastHubSheet: View {
                 requiresRtmpCredentials: true,
                 isEnabled: false,
                 rtmpUrl: "rtmp://a.rtmp.youtube.com/live2",
-                streamKey: ""
+                streamKey: "",
+                appScheme: "youtube://"
             ),
             SimulcastDestinationItem(
                 id: "facebook_live",
@@ -317,6 +330,28 @@ struct LiveSimulcastHubSheet: View {
                 requiresRtmpCredentials: true,
                 isEnabled: false,
                 rtmpUrl: "rtmps://live-api-s.facebook.com:443/rtmp/",
+                streamKey: "",
+                appScheme: "fb://"
+            ),
+            SimulcastDestinationItem(
+                id: "twitch_live",
+                title: "🎮 Twitch Live",
+                icon: "gamecontroller.fill",
+                accentHex: 0x9146FF,
+                requiresRtmpCredentials: true,
+                isEnabled: false,
+                rtmpUrl: "rtmp://live.twitch.tv/app/",
+                streamKey: "",
+                appScheme: "twitch://"
+            ),
+            SimulcastDestinationItem(
+                id: "kick_live",
+                title: "⚡ Kick Live",
+                icon: "bolt.fill",
+                accentHex: 0x22C55E,
+                requiresRtmpCredentials: true,
+                isEnabled: false,
+                rtmpUrl: "rtmps://fa723fc1b171.global-contribute.live-video.net/app/",
                 streamKey: ""
             ),
             SimulcastDestinationItem(
@@ -355,11 +390,20 @@ struct LiveSimulcastHubSheet: View {
     @State private var pkHostScore: Int = 0
     @State private var pkOpponentScore: Int = 0
     @State private var pkRemainingSeconds: Int = 300
+    @State private var pkDurationSeconds: Int = 300
     @State private var pkIsActive: Bool = false
+    @State private var pkIs2v2Mode: Bool = false
+    @State private var pkIntroBanner: String? = nil
+    @State private var pkSpeedPrompt: String = ""
+    @State private var pkSpeedRemainingSec: Int = 0
+    @State private var pkStunRemainingSec: Int = 0
+    @State private var pkGiftTargetSide: String = "host"
+    @State private var pkActiveDareText: String = ""
     @State private var pkDoublePointsActive: Bool = false
     @State private var pkRelayToken: String = ""
     @State private var isStartingPkBattle: Bool = false
     @State private var pkTimerTask: Task<Void, Never>?
+    @State private var cameraGravityMode: String = "Nat" // Fit | Nat | Fill
 
     @StateObject private var cameraController = CustomerLiveCameraStageController()
     @State private var liveChatMessages: [LiveSimulcastChatMessage] = []
@@ -452,10 +496,31 @@ struct LiveSimulcastHubSheet: View {
 
                     // Simulcast Destinations List
                     HStack {
-                        Text("Simulcast Destinations (6 Channels)")
+                        Text("Simulcast Destinations (\(destinations.count) Channels)")
                             .font(.titleMedium)
                             .foregroundColor(LipslayPalette.ink)
                         Spacer()
+                        Button {
+                            let newIdx = destinations.filter { $0.id.hasPrefix("custom_rtmp") }.count + 1
+                            destinations.append(
+                                SimulcastDestinationItem(
+                                    id: "custom_rtmp_\(newIdx)",
+                                    title: "➕ Extra Channel #\(newIdx)",
+                                    icon: "plus.circle.fill",
+                                    accentHex: 0x0EA5E9,
+                                    requiresRtmpCredentials: true,
+                                    isEnabled: true,
+                                    rtmpUrl: "",
+                                    streamKey: "",
+                                    accountLabel: "Account #\(newIdx)"
+                                )
+                            )
+                        } label: {
+                            Label("+ Account", systemImage: "plus.circle")
+                                .font(.caption.weight(.bold))
+                                .foregroundColor(LipslayPalette.coral)
+                        }
+                        .padding(.trailing, 8)
                         Button {
                             Task { await saveDestinationsBatch(showFeedback: true) }
                         } label: {
@@ -563,7 +628,7 @@ struct LiveSimulcastHubSheet: View {
                     .foregroundColor(LipslayPalette.luxeGoldChampagne)
                     .kerning(0.7)
                 Spacer()
-                Text("\(enabledDestinations.count)/6 ACTIVE")
+                Text("\(enabledDestinations.count)/\(destinations.count) ACTIVE")
                     .font(.system(size: 10, weight: .heavy))
                     .foregroundColor(.white)
                     .padding(.horizontal, 8)
@@ -574,7 +639,7 @@ struct LiveSimulcastHubSheet: View {
             Text("Stream Once, Broadcast Everywhere")
                 .font(.titleMedium)
                 .foregroundColor(.white)
-            Text("Go live simultaneously on Lipslay Live, TikTok, Instagram, YouTube, Facebook & Custom RTMP with 1-tap booking links.")
+            Text("Go live simultaneously on Lipslay Live, TikTok, Instagram, YouTube, Facebook, Twitch, Kick & Custom RTMP.")
                 .font(.caption)
                 .foregroundColor(.white.opacity(0.84))
         }
@@ -778,18 +843,31 @@ struct LiveSimulcastHubSheet: View {
         let isDouble = pkDoublePointsActive || (pkIsActive && pkRemainingSeconds <= 60)
 
         return VStack(spacing: 10) {
-            // PK Top Scoreboard & 5-Minute Countdown
+            // Lipslay Live Match Arena Scoreboard & Timer
             HStack {
                 HStack(spacing: 6) {
                     Image(systemName: "bolt.horizontal.circle.fill")
                         .foregroundColor(LipslayPalette.luxeGoldChampagne)
-                    Text("PK BATTLE ARENA")
+                    Text("LIPSLAY LIVE MATCH ARENA")
                         .font(.system(size: 10.5, weight: .heavy))
                         .foregroundColor(.white)
                 }
                 Spacer()
+                Button {
+                    pkIs2v2Mode.toggle()
+                } label: {
+                    Text(pkIs2v2Mode ? "2v2 Quad" : "1v1 Split")
+                        .font(.system(size: 9.5, weight: .heavy))
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(Color.white.opacity(0.18))
+                        .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+
                 if isDouble {
-                    Text("🔥 2X DOUBLE POINTS")
+                    Text("🔥 2X")
                         .font(.system(size: 9.5, weight: .heavy))
                         .foregroundColor(Color(hex: 0x0F172A))
                         .padding(.horizontal, 8)
@@ -804,6 +882,32 @@ struct LiveSimulcastHubSheet: View {
                     .padding(.vertical, 3)
                     .background(pkIsActive ? Color.red : Color.white.opacity(0.16))
                     .clipShape(Capsule())
+            }
+
+            if let intro = pkIntroBanner, !intro.isEmpty {
+                Text(intro)
+                    .font(.system(size: 12, weight: .black))
+                    .foregroundColor(.black)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 4)
+                    .background(LipslayPalette.luxeGoldChampagne)
+                    .clipShape(Capsule())
+            }
+
+            if pkSpeedRemainingSec > 0 && !pkSpeedPrompt.isEmpty {
+                Text("⚡ SPEED CHALLENGE (\(pkSpeedRemainingSec)s): \(pkSpeedPrompt)")
+                    .font(.system(size: 10.5, weight: .bold))
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(LipslayPalette.coral)
+                    .clipShape(Capsule())
+            }
+
+            if !pkActiveDareText.isEmpty {
+                Text("🎯 DARE: \(pkActiveDareText)")
+                    .font(.system(size: 10.5, weight: .bold))
+                    .foregroundColor(LipslayPalette.luxeGoldChampagne)
             }
 
             // Dual Score Progress Bar
@@ -878,6 +982,81 @@ struct LiveSimulcastHubSheet: View {
                 .clipShape(RoundedRectangle(cornerRadius: Radius.sm))
             }
 
+            // Match Duration + Power-Ups (3m/5m/10m, Speed, Stun, Gift Target, Spin Dare)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach([180, 300, 600], id: \.self) { secs in
+                        Button {
+                            pkDurationSeconds = secs
+                            if !pkIsActive { pkRemainingSeconds = secs }
+                        } label: {
+                            Text("\(secs / 60)m")
+                                .font(.system(size: 10.5, weight: .bold))
+                                .foregroundColor(pkDurationSeconds == secs ? .black : .white)
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 5)
+                                .background(pkDurationSeconds == secs ? LipslayPalette.luxeGoldChampagne : Color.white.opacity(0.14))
+                                .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    Button {
+                        pkSpeedPrompt = "20 Roses in 30s!"
+                        pkSpeedRemainingSec = 30
+                    } label: {
+                        Text("⚡ Speed")
+                            .font(.system(size: 10.5, weight: .bold))
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 5)
+                            .background(Color.orange.opacity(0.85))
+                            .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        pkStunRemainingSec = 15
+                    } label: {
+                        Text(pkStunRemainingSec > 0 ? "🛡 Stun \(pkStunRemainingSec)s" : "🔨 Stun")
+                            .font(.system(size: 10.5, weight: .bold))
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 5)
+                            .background(Color.purple.opacity(0.85))
+                            .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        pkGiftTargetSide = (pkGiftTargetSide == "host") ? "rival" : "host"
+                    } label: {
+                        Text(pkGiftTargetSide == "host" ? "🎁 Gift You" : "🎁 Gift Rival")
+                            .font(.system(size: 10.5, weight: .bold))
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 5)
+                            .background(Color.blue.opacity(0.75))
+                            .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        let dares = ["Glam Lip Sync 15s", "Sing 1 Line Live", "Apply Glitter Highlight", "Shoutout Top Gifter"]
+                        pkActiveDareText = dares.randomElement() ?? "Glam Challenge!"
+                    } label: {
+                        Text("🎡 Spin Dare")
+                            .font(.system(size: 10.5, weight: .bold))
+                            .foregroundColor(.black)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 5)
+                            .background(LipslayPalette.luxeGoldChampagne)
+                            .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
             // Opponent Input + PK Relay Trigger
             HStack(spacing: 8) {
                 TextField("Challenger @handle or room slug", text: $pkOpponentName)
@@ -908,7 +1087,7 @@ struct LiveSimulcastHubSheet: View {
                         if isStartingPkBattle {
                             ProgressView().scaleEffect(0.7).tint(.white)
                         } else {
-                            Text(pkIsActive ? "Reset PK" : "Start PK")
+                            Text(pkIsActive ? "Reset Match" : "Start Match")
                                 .font(.caption.weight(.heavy))
                         }
                     }
@@ -975,7 +1154,10 @@ struct LiveSimulcastHubSheet: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(Color(hex: 0x0F172A))
             } else {
-                CustomerLiveCameraStagePreview(session: cameraController.session)
+                CustomerLiveCameraStagePreview(
+                    session: cameraController.session,
+                    videoGravity: cameraGravityMode == "Fill" ? .resizeAspectFill : .resizeAspect
+                )
             }
 
             // Stage Overlay Badges & Controls
@@ -995,6 +1177,19 @@ struct LiveSimulcastHubSheet: View {
                     .clipShape(Capsule())
 
                     Spacer()
+
+                    Button {
+                        cameraGravityMode = cameraGravityMode == "Fit" ? "Nat" : (cameraGravityMode == "Nat" ? "Fill" : "Fit")
+                    } label: {
+                        Text(cameraGravityMode)
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(Color.black.opacity(0.55))
+                            .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
 
                     Text(cameraController.cameraPosition == .front ? "Front Cam" : "Back Cam")
                         .font(.system(size: 10, weight: .bold))
@@ -1293,7 +1488,20 @@ struct LiveSimulcastHubSheet: View {
 
                         Button {
                             if let clip = UIPasteboard.general.string?.trimmingCharacters(in: .whitespacesAndNewlines), !clip.isEmpty {
-                                dest.streamKey.wrappedValue = clip
+                                if clip.lowercased().hasPrefix("rtmp://") || clip.lowercased().hasPrefix("rtmps://") {
+                                    if let lastSlash = clip.lastIndex(of: "/"), clip.distance(from: lastSlash, to: clip.endIndex) > 8 {
+                                        let possibleKey = String(clip[clip.index(after: lastSlash)...])
+                                        let base = String(clip[...lastSlash])
+                                        if possibleKey.count >= 6 {
+                                            dest.rtmpUrl.wrappedValue = base
+                                            dest.streamKey.wrappedValue = possibleKey
+                                            return
+                                        }
+                                    }
+                                    dest.rtmpUrl.wrappedValue = clip
+                                } else {
+                                    dest.streamKey.wrappedValue = clip
+                                }
                             }
                         } label: {
                             Text("Paste")
@@ -1384,6 +1592,9 @@ struct LiveSimulcastHubSheet: View {
 
         let batchPayload: [[String: Any]] = destinations.map { d in
             [
+                "allow_multiple": true,
+                "create_new": true,
+                "account_label": d.accountLabel,
                 "platform": d.id,
                 "channel": d.id,
                 "enabled": d.isEnabled,
@@ -1559,24 +1770,30 @@ struct LiveSimulcastHubSheet: View {
         do {
             let res = try await api.post("/v1/universal/partner-network/live-studio/watch/\(effectiveWatchSlug)/pk-relay-token", [
                 "opponent": opponent,
-                "duration_seconds": 300,
-                "double_points": pkDoublePointsActive
+                "duration_seconds": pkDurationSeconds,
+                "double_points": pkDoublePointsActive,
+                "mode": pkIs2v2Mode ? "2v2" : "1v1"
             ])
             let root = res.json("data").object != nil ? res.json("data") : res
             pkRelayToken = root.string("token", default: root.string("relay_token", default: root.string("pk_relay_token")))
             pkOpponentName = opponent
-            pkRemainingSeconds = 300
+            pkRemainingSeconds = pkDurationSeconds
             pkHostScore = root.int("host_score", default: 0)
             pkOpponentScore = root.int("opponent_score", default: 0)
             pkIsActive = true
-            statusBanner = "PK Battle started with \(opponent) (5:00 timer active)!"
+            pkIntroBanner = "3 · 2 · 1 · VS! MATCH LIVE"
+            statusBanner = "Lipslay Live Match started with \(opponent) (\(pkDurationSeconds / 60)m timer active)!"
 
             pkTimerTask?.cancel()
             pkTimerTask = Task {
+                try? await Task.sleep(nanoseconds: 2_500_000_000)
+                await MainActor.run { pkIntroBanner = nil }
                 while !Task.isCancelled && pkRemainingSeconds > 0 && pkIsActive {
                     try? await Task.sleep(nanoseconds: 1_000_000_000)
                     if Task.isCancelled { break }
                     await MainActor.run {
+                        if pkSpeedRemainingSec > 0 { pkSpeedRemainingSec -= 1 }
+                        if pkStunRemainingSec > 0 { pkStunRemainingSec -= 1 }
                         if pkRemainingSeconds > 0 {
                             pkRemainingSeconds -= 1
                             if pkRemainingSeconds <= 60 {

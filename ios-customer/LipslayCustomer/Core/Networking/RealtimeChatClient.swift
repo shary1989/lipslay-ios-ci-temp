@@ -1,5 +1,6 @@
 import Foundation
 import Combine
+import Network
 
 /// Native Pusher v7 / Soketi WebSocket client powered by `URLSessionWebSocketTask`
 /// (1:1 protocol parity with `:core-chat` `RealtimeClient.kt` & `RealtimeChatManager.kt`).
@@ -61,6 +62,9 @@ final class RealtimeChatClient: NSObject, ObservableObject {
     private var reconnectTask: Task<Void, Never>?
     private var pingTask: Task<Void, Never>?
     private var authCancellable: AnyCancellable?
+    private let pathMonitor = NWPathMonitor()
+    private let pathMonitorQueue = DispatchQueue(label: "com.lipslay.customer.netmonitor")
+    private var lastPathSatisfied = false
     private var connectedUserId: Int = 0
     private var hasFetchedRemoteConfig = false
     private var recentEventKeys: Set<String> = []
@@ -84,6 +88,29 @@ final class RealtimeChatClient: NSObject, ObservableObject {
                     self.ensureConnected()
                 }
             }
+
+        pathMonitor.pathUpdateHandler = { [weak self] path in
+            let satisfied = (path.status == .satisfied)
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if satisfied && !self.lastPathSatisfied {
+                    AppEnvironment.shared.api.warmConnectionPool()
+                    self.forceReconnectIfDisconnected()
+                }
+                self.lastPathSatisfied = satisfied
+            }
+        }
+        pathMonitor.start(queue: pathMonitorQueue)
+        AppEnvironment.shared.api.warmConnectionPool()
+    }
+
+    func forceReconnectIfDisconnected() {
+        guard !intentionalDisconnect,
+              ApiClient.isAppInForeground,
+              SessionStore.shared.isLoggedIn else { return }
+        if webSocketTask == nil || !isConnected {
+            openWebSocket()
+        }
     }
 
     func isUserOnline(_ userId: Int) -> Bool {
@@ -263,7 +290,7 @@ final class RealtimeChatClient: NSObject, ObservableObject {
         pingTask?.cancel()
         pingTask = Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 35_000_000_000)
+                try? await Task.sleep(nanoseconds: 15_000_000_000)
                 if Task.isCancelled { break }
                 guard let self, self.webSocketTask === task else { break }
                 self.sendJSONFrame(["event": "pusher:ping", "data": [:]])
@@ -305,7 +332,7 @@ final class RealtimeChatClient: NSObject, ObservableObject {
     private func scheduleReconnect() {
         reconnectTask?.cancel()
         reconnectTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 4_000_000_000)
+            try? await Task.sleep(nanoseconds: 350_000_000)
             guard !Task.isCancelled, let self else { return }
             if !self.intentionalDisconnect && ApiClient.isAppInForeground && SessionStore.shared.isLoggedIn {
                 self.openWebSocket()

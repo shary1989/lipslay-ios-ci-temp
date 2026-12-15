@@ -30,6 +30,7 @@ class ApiClient {
 
     private let session: SessionStore
     private let baseURL: String
+    private let httpSession: URLSession
     private var memoryCache: [String: (timestamp: TimeInterval, json: LipslayJSON)] = [:]
     private let cacheLock = NSLock()
 
@@ -43,6 +44,24 @@ class ApiClient {
             diskPath: "lipslay_http_cache"
         )
         URLCache.shared = urlCache
+
+        let cfg = URLSessionConfiguration.default
+        cfg.httpMaximumConnectionsPerHost = 12
+        cfg.timeoutIntervalForRequest = 25
+        cfg.urlCache = urlCache
+        cfg.requestCachePolicy = .useProtocolCachePolicy
+        self.httpSession = URLSession(configuration: cfg)
+    }
+
+    func warmConnectionPool() {
+        let warmUrl = url("/v1/reels/sounds")
+        let sessionPool = httpSession
+        Task.detached(priority: .utility) {
+            var req = URLRequest(url: warmUrl)
+            req.httpMethod = "HEAD"
+            req.timeoutInterval = 8
+            _ = try? await sessionPool.data(for: req)
+        }
     }
 
     private static let nonFatal401PathFragments: [String] = [
@@ -198,7 +217,7 @@ class ApiClient {
         body.append("--\(boundary)--\r\n".data(using: .utf8)!)
         req.httpBody = body
 
-        let (data, response) = try await URLSession.shared.data(for: req)
+        let (data, response) = try await httpSession.data(for: req)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         let json = Self.parse(data)
         guard (200..<300).contains(status) else {
@@ -230,7 +249,7 @@ class ApiClient {
         let effectiveRetries = isCreateOrder ? 0 : maxRetries
 
         do {
-            let (data, response) = try await URLSession.shared.data(for: req)
+            let (data, response) = try await httpSession.data(for: req)
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0
             let json = Self.parse(data)
 

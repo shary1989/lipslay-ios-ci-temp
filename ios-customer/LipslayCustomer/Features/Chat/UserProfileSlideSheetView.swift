@@ -111,11 +111,15 @@ struct UserProfileSlideSheetView: View {
                                     if let openRes = try? await api.post("/messenger/open-user", ["user_id": userId]) {
                                         let conv = openRes.json("conversation").object != nil ? openRes.json("conversation") : openRes
                                         let cuuid = conv.string("uuid").isEmpty ? conv.string("id") : conv.string("uuid")
-                                        if !cuuid.isEmpty, let callObj = try? await api.post("/messenger/calls", ["uuid": cuuid, "video": false]) {
-                                            let cs = CallSession.from(callObj, fallbackChatUuid: cuuid, fallbackPeerName: name.isEmpty ? fallbackName : name)
-                                            if !cs.callId.isEmpty {
+                                        if !cuuid.isEmpty {
+                                            await MainActor.run {
                                                 dismiss()
-                                                CallCenter.shared.activeSession = cs
+                                                CallCenter.shared.startOutgoingCall(
+                                                    chatUuid: cuuid,
+                                                    peerName: name.isEmpty ? fallbackName : name,
+                                                    peerAvatar: avatar,
+                                                    video: false
+                                                )
                                             }
                                         }
                                     }
@@ -126,6 +130,34 @@ struct UserProfileSlideSheetView: View {
                                     .foregroundStyle(.white)
                                     .frame(width: 42, height: 42)
                                     .background(LipslayPalette.emerald)
+                                    .clipShape(Circle())
+                            }
+                            .buttonStyle(.plain)
+
+                            Button {
+                                Task {
+                                    if let openRes = try? await api.post("/messenger/open-user", ["user_id": userId]) {
+                                        let conv = openRes.json("conversation").object != nil ? openRes.json("conversation") : openRes
+                                        let cuuid = conv.string("uuid").isEmpty ? conv.string("id") : conv.string("uuid")
+                                        if !cuuid.isEmpty {
+                                            await MainActor.run {
+                                                dismiss()
+                                                CallCenter.shared.startOutgoingCall(
+                                                    chatUuid: cuuid,
+                                                    peerName: name.isEmpty ? fallbackName : name,
+                                                    peerAvatar: avatar,
+                                                    video: true
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            } label: {
+                                Image(systemName: "video.fill")
+                                    .font(.system(size: 15, weight: .bold))
+                                    .foregroundStyle(.white)
+                                    .frame(width: 42, height: 42)
+                                    .background(LipslayPalette.navBlue)
                                     .clipShape(Circle())
                             }
                             .buttonStyle(.plain)

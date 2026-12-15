@@ -7,6 +7,11 @@ import UIKit
 import WebRTC
 #endif
 
+extension Notification.Name {
+    static let lipslayCallHistoryDidChange = Notification.Name("lipslayCallHistoryDidChange")
+    static let lipslayStopVoiceNotePlayback = Notification.Name("lipslayStopVoiceNotePlayback")
+}
+
 /// `@MainActor` thread-safe WebRTC calling & signaling engine
 /// (1:1 protocol parity with `:core-chat` `MessengerCallEngine.kt` + `CallNavState` LOCK-01..LOCK-164).
 ///
@@ -29,14 +34,24 @@ final class CallCenter: NSObject, ObservableObject {
     @Published var activeSession: CallSession? {
         didSet {
             handleSessionTransition(oldActive: oldValue, newActive: activeSession)
+            updateScreenWakeAndProximityPolicy()
         }
     }
-    @Published var incomingSession: CallSession?
+    @Published var incomingSession: CallSession? {
+        didSet {
+            updateScreenWakeAndProximityPolicy()
+        }
+    }
     @Published var isRemoteConnected = false
     @Published var isCalleeRinging = false
     @Published var terminalStatusBanner: String? = nil
     @Published var elapsedSeconds: Int = 0
-    @Published var isMinimized = false
+    @Published var isMinimized = false {
+        didSet {
+            guard oldValue != isMinimized else { return }
+            updateScreenWakeAndProximityPolicy()
+        }
+    }
     @Published var isMuted = false {
         didSet {
             guard oldValue != isMuted else { return }
@@ -57,6 +72,15 @@ final class CallCenter: NSObject, ObservableObject {
         didSet {
             guard oldValue != cameraOn else { return }
             applyLocalMediaTrackStates()
+            if cameraOn {
+                configureAudioSession(isVideo: true, activateImmediately: false)
+                if selectedAudioRoute == "Phone / Earpiece" {
+                    selectAudioRoute("Speaker")
+                }
+            } else {
+                isFrontSoftLightOn = false
+            }
+            updateScreenWakeAndProximityPolicy()
             if let cid = activeSession?.callId, !cid.isEmpty, !cid.hasPrefix("dialing_") {
                 let enabledNow = cameraOn
                 Task {
@@ -68,9 +92,22 @@ final class CallCenter: NSObject, ObservableObject {
     @Published var isFrontCamera = true {
         didSet {
             guard oldValue != isFrontCamera else { return }
+            if isFrontCamera {
+                setRearTorch(enabled: false)
+            } else {
+                isFrontSoftLightOn = false
+            }
             switchCameraPosition(toFront: isFrontCamera)
         }
     }
+    @Published var isFrontSoftLightOn = false {
+        didSet {
+            guard oldValue != isFrontSoftLightOn else { return }
+            applyFrontSoftLightBrightness()
+        }
+    }
+    @Published var isRearTorchOn = false
+    @Published var lastIncomingReaction: String? = nil
     @Published var isOnHold = false {
         didSet {
             guard oldValue != isOnHold else { return }
@@ -79,7 +116,12 @@ final class CallCenter: NSObject, ObservableObject {
     }
     @Published var remoteOnHold = false
     @Published var remoteMuted = false
-    @Published var remoteVideoOff = false
+    @Published var remoteVideoOff = false {
+        didSet {
+            guard oldValue != remoteVideoOff else { return }
+            updateScreenWakeAndProximityPolicy()
+        }
+    }
     @Published var isLowDataMode = false {
         didSet {
             guard oldValue != isLowDataMode else { return }
@@ -148,6 +190,9 @@ final class CallCenter: NSObject, ObservableObject {
     private var ringtonePlayer: AVAudioPlayer?
     private var routeObserver: NSObjectProtocol?
     private var screenCaptureObserver: NSObjectProtocol?
+    private var appActiveObserver: NSObjectProtocol?
+    private var reactionClearTask: Task<Void, Never>?
+    private var savedUserScreenBrightness: CGFloat? = nil
 
     private var isSuppressingCallKitSync = false
     private var isDialingOutgoing = false
@@ -213,6 +258,17 @@ final class CallCenter: NSObject, ObservableObject {
                 if self.isScreenSharing != isCaptured {
                     self.isScreenSharing = isCaptured
                 }
+                self.updateScreenWakeAndProximityPolicy()
+            }
+        }
+
+        appActiveObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.updateScreenWakeAndProximityPolicy()
             }
         }
 
@@ -280,6 +336,7 @@ final class CallCenter: NSObject, ObservableObject {
                     }
                 }
                 self.markCallHandled(currentId)
+                NotificationCenter.default.post(name: .lipslayCallHistoryDidChange, object: nil)
                 CallKitProvider.shared.reportRemoteEnded()
                 self.clear()
             }
@@ -297,6 +354,124 @@ final class CallCenter: NSObject, ObservableObject {
         }
         if let screenCaptureObserver {
             NotificationCenter.default.removeObserver(screenCaptureObserver)
+        }
+        if let appActiveObserver {
+            NotificationCenter.default.removeObserver(appActiveObserver)
+        }
+    }
+
+    // MARK: - Video Call Screen Wake, Proximity Lock & Soft-Light / Torch
+
+    var isEffectiveVideoCall: Bool {
+        #if canImport(WebRTC)
+        let hasRemoteVid = (remoteVideoTrack != nil && !remoteVideoOff)
+        #else
+        let hasRemoteVid = false
+        #endif
+        return (activeSession?.video == true)
+            || (incomingSession?.video == true)
+            || cameraOn
+            || hasRemoteVid
+            || isScreenSharing
+    }
+
+    private var activeWindowScreen: UIScreen? {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        return (scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first)?.screen
+    }
+
+    func updateScreenWakeAndProximityPolicy() {
+        let hasAnyCall = (activeSession != nil || incomingSession != nil || isDialingOutgoing)
+        guard hasAnyCall else {
+            UIDevice.current.isProximityMonitoringEnabled = false
+            UIApplication.shared.isIdleTimerDisabled = false
+            restoreSavedScreenBrightnessIfNeeded()
+            return
+        }
+
+        // Prevent iOS auto-lock / screen dimming after a few seconds during video or active calls
+        UIApplication.shared.isIdleTimerDisabled = true
+
+        if isEffectiveVideoCall {
+            // Never allow proximity sensor to black out screen during video calls
+            UIDevice.current.isProximityMonitoringEnabled = false
+        } else {
+            let shouldUseProximity = (activeSession != nil)
+                && !isMinimized
+                && !isSpeaker
+                && selectedAudioRoute == "Phone / Earpiece"
+            UIDevice.current.isProximityMonitoringEnabled = shouldUseProximity
+        }
+    }
+
+    func toggleTorchOrSoftLight() {
+        if isFrontCamera {
+            setRearTorch(enabled: false)
+            isFrontSoftLightOn.toggle()
+        } else {
+            isFrontSoftLightOn = false
+            setRearTorch(enabled: !isRearTorchOn)
+        }
+    }
+
+    private func applyFrontSoftLightBrightness() {
+        guard let screen = activeWindowScreen else { return }
+        if isFrontSoftLightOn {
+            if savedUserScreenBrightness == nil {
+                savedUserScreenBrightness = screen.brightness
+            }
+            screen.brightness = 1.0
+        } else {
+            restoreSavedScreenBrightnessIfNeeded()
+        }
+    }
+
+    private func restoreSavedScreenBrightnessIfNeeded() {
+        if let saved = savedUserScreenBrightness, let screen = activeWindowScreen {
+            screen.brightness = saved
+        }
+        savedUserScreenBrightness = nil
+    }
+
+    private func setRearTorch(enabled: Bool) {
+        guard let device = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back),
+              device.hasTorch else {
+            isRearTorchOn = false
+            return
+        }
+        do {
+            try device.lockForConfiguration()
+            if enabled && device.isTorchModeSupported(.on) {
+                try device.setTorchModeOn(level: AVCaptureDevice.maxAvailableTorchLevel)
+                isRearTorchOn = true
+            } else {
+                device.torchMode = .off
+                isRearTorchOn = false
+            }
+            device.unlockForConfiguration()
+        } catch {
+            isRearTorchOn = false
+        }
+    }
+
+    func sendCallReaction(_ emoji: String) {
+        let clean = emoji.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return }
+        showReactionBanner(clean)
+        if let cid = activeSession?.callId, !cid.isEmpty, !cid.hasPrefix("dialing_") {
+            Task {
+                await postSignal(callId: cid, payload: ["type": "reaction", "emoji": clean])
+            }
+        }
+    }
+
+    private func showReactionBanner(_ emoji: String) {
+        lastIncomingReaction = emoji
+        reactionClearTask?.cancel()
+        reactionClearTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 2_500_000_000)
+            guard !Task.isCancelled, let self else { return }
+            self.lastIncomingReaction = nil
         }
     }
 
@@ -366,6 +541,8 @@ final class CallCenter: NSObject, ObservableObject {
         terminalClearTask = nil
         terminalStatusBanner = nil
         isDialingOutgoing = true
+        NotificationCenter.default.post(name: .lipslayStopVoiceNotePlayback, object: nil)
+        updateScreenWakeAndProximityPolicy()
 
         let resolvedPeer = peerName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? "Lipslay Specialist"
@@ -528,6 +705,7 @@ final class CallCenter: NSObject, ObservableObject {
         if !callId.isEmpty && !callId.hasPrefix("dialing_") {
             markCallHandled(callId)
         }
+        NotificationCenter.default.post(name: .lipslayCallHistoryDidChange, object: nil)
         CallKitProvider.shared.reportRemoteEnded()
         tearDownWebRTCAndTimers()
         terminalStatusBanner = banner
@@ -682,11 +860,17 @@ final class CallCenter: NSObject, ObservableObject {
     func selectAudioRoute(_ route: String) {
         selectedAudioRoute = route
         let session = AVAudioSession.sharedInstance()
-        try? session.setCategory(.playAndRecord, mode: (activeSession?.video == true) ? .videoChat : .voiceChat, options: [.allowBluetoothHFP])
+        let videoMode = isEffectiveVideoCall
+        try? session.setCategory(
+            .playAndRecord,
+            mode: videoMode ? .videoChat : .voiceChat,
+            options: videoMode ? [.allowBluetoothHFP, .defaultToSpeaker] : [.allowBluetoothHFP]
+        )
 
         if route == "Speaker" || route.localizedCaseInsensitiveContains("speaker") {
             isSpeaker = true
             try? session.overrideOutputAudioPort(.speaker)
+            updateScreenWakeAndProximityPolicy()
             return
         }
 
@@ -709,11 +893,15 @@ final class CallCenter: NSObject, ObservableObject {
         } else if let builtIn = inputs.first(where: { $0.portType == .builtInMic }) {
             try? session.setPreferredInput(builtIn)
         }
+        updateScreenWakeAndProximityPolicy()
     }
 
     private func refreshSelectedRouteFromSystem() {
         let currentRoute = AVAudioSession.sharedInstance().currentRoute
-        guard let output = currentRoute.outputs.first else { return }
+        guard let output = currentRoute.outputs.first else {
+            updateScreenWakeAndProximityPolicy()
+            return
+        }
         switch output.portType {
         case .builtInSpeaker:
             isSpeaker = true
@@ -728,6 +916,7 @@ final class CallCenter: NSObject, ObservableObject {
             isSpeaker = false
             selectedAudioRoute = "Phone / Earpiece"
         }
+        updateScreenWakeAndProximityPolicy()
     }
 
     // MARK: - CallKit Callbacks
@@ -797,6 +986,7 @@ final class CallCenter: NSObject, ObservableObject {
     func presentIncoming(_ session: CallSession, reportedViaCallKit: Bool = false) {
         guard activeSession == nil else { return }
         if incomingSession?.callId == session.callId { return }
+        NotificationCenter.default.post(name: .lipslayStopVoiceNotePlayback, object: nil)
         terminalClearTask?.cancel()
         terminalClearTask = nil
         terminalStatusBanner = nil
@@ -997,6 +1187,9 @@ final class CallCenter: NSObject, ObservableObject {
                 if (try? await api.post("/messenger/calls/\(cid)/reject", [:])) == nil {
                     _ = try? await api.post("/messenger/calls/\(cid)/end", ["reason": "declined"])
                 }
+                await MainActor.run {
+                    NotificationCenter.default.post(name: .lipslayCallHistoryDidChange, object: nil)
+                }
             }
         }
         clear()
@@ -1015,13 +1208,25 @@ final class CallCenter: NSObject, ObservableObject {
             CallKitProvider.shared.endCurrentCall()
         }
         let session = activeSession ?? incomingSession
+        let connectedSeconds = isRemoteConnected ? max(1, elapsedSeconds) : 0
+        let endReason = isRemoteConnected ? "completed" : ((session?.isCaller == true) ? "cancelled" : "declined")
         if let session, !session.callId.isEmpty, !session.callId.hasPrefix("dialing_") {
             let cid = session.callId
             markCallHandled(cid)
             Task {
                 await postSignal(callId: cid, payload: ["type": "hangup"])
-                _ = try? await api.post("/messenger/calls/\(cid)/end", [:])
+                _ = try? await api.post("/messenger/calls/\(cid)/end", [
+                    "client_connected_seconds": connectedSeconds,
+                    "connected_seconds": connectedSeconds,
+                    "duration_seconds": connectedSeconds,
+                    "reason": endReason
+                ])
+                await MainActor.run {
+                    NotificationCenter.default.post(name: .lipslayCallHistoryDidChange, object: nil)
+                }
             }
+        } else {
+            NotificationCenter.default.post(name: .lipslayCallHistoryDidChange, object: nil)
         }
         clear()
     }
@@ -1032,14 +1237,20 @@ final class CallCenter: NSObject, ObservableObject {
         outgoingDialTask = nil
         terminalClearTask?.cancel()
         terminalClearTask = nil
+        reactionClearTask?.cancel()
+        reactionClearTask = nil
         isDialingOutgoing = false
         if let cid = activeSession?.callId ?? incomingSession?.callId {
             markCallHandled(cid)
         }
+        setRearTorch(enabled: false)
+        isFrontSoftLightOn = false
+        restoreSavedScreenBrightnessIfNeeded()
         CallKitProvider.shared.endCurrentCall()
         tearDownWebRTCAndTimers()
         deactivateAudioSession()
         resetPublishedState()
+        updateScreenWakeAndProximityPolicy()
     }
 
     private func resetPublishedState() {
@@ -1057,6 +1268,9 @@ final class CallCenter: NSObject, ObservableObject {
         isSpeaker = false
         cameraOn = false
         isFrontCamera = true
+        isFrontSoftLightOn = false
+        isRearTorchOn = false
+        lastIncomingReaction = nil
         isOnHold = false
         remoteOnHold = false
         remoteMuted = false
@@ -1181,6 +1395,7 @@ final class CallCenter: NSObject, ObservableObject {
         }
         if ["ended", "declined", "rejected", "cancelled", "canceled", "missed", "completed"].contains(callStatus) {
             markCallHandled(callId)
+            NotificationCenter.default.post(name: .lipslayCallHistoryDidChange, object: nil)
             CallKitProvider.shared.reportRemoteEnded()
             clear()
             return
@@ -1316,6 +1531,12 @@ final class CallCenter: NSObject, ObservableObject {
         case "video_state":
             remoteVideoOff = !inner.bool("video_enabled", default: true)
 
+        case "reaction", "emoji_reaction":
+            let emoji = inner.string("emoji", default: inner.string("reaction"))
+            if !emoji.isEmpty {
+                showReactionBanner(emoji)
+            }
+
         case "video_upgrade_request":
             remoteVideoOff = false
             await postSignal(callId: callId, payload: [
@@ -1367,6 +1588,7 @@ final class CallCenter: NSObject, ObservableObject {
 
         case "hangup", "end", "ended", "cancel", "cancelled", "canceled":
             markCallHandled(callId)
+            NotificationCenter.default.post(name: .lipslayCallHistoryDidChange, object: nil)
             CallKitProvider.shared.reportRemoteEnded()
             clear()
 
@@ -1820,9 +2042,11 @@ final class CallCenter: NSObject, ObservableObject {
         track.isEnabled = true
         remoteVideoTrack = track
         remoteVideoOff = false
+        configureAudioSession(isVideo: true, activateImmediately: false)
         if selectedAudioRoute == "Phone / Earpiece" {
             selectAudioRoute("Speaker")
         }
+        updateScreenWakeAndProximityPolicy()
     }
 
     fileprivate func handleIceStateChanged(_ newState: RTCIceConnectionState) {
@@ -1886,7 +2110,12 @@ final class CallCenter: NSObject, ObservableObject {
         stopRingtone()
         switch mode {
         case .incomingRingtone:
-            try? AVAudioSession.sharedInstance().setCategory(.playAndRecord, mode: .voiceChat, options: [.allowBluetoothHFP, .defaultToSpeaker])
+            let ringMode: AVAudioSession.Mode = isEffectiveVideoCall ? .videoChat : .voiceChat
+            var ringOpts: AVAudioSession.CategoryOptions = [.allowBluetoothHFP]
+            if isEffectiveVideoCall {
+                ringOpts.insert(.defaultToSpeaker)
+            }
+            try? AVAudioSession.sharedInstance().setCategory(.playAndRecord, mode: ringMode, options: ringOpts)
             try? AVAudioSession.sharedInstance().setActive(true)
             if let url = Bundle.main.url(forResource: "ringtone", withExtension: "wav"),
                let player = try? AVAudioPlayer(contentsOf: url) {

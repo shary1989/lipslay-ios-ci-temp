@@ -146,16 +146,27 @@ struct ReelMusicTrack: Identifiable, Equatable {
     let id: String
     let title: String
     let artist: String
+    let category: String
     let durationSeconds: Int
+    let durationLabel: String
+    let coverUrl: String
     let audioUrl: String
+    let licenseType: String
+    let isCopyrightFreeVerified: Bool
 
     static func from(_ json: LipslayJSON, index: Int) -> ReelMusicTrack {
-        ReelMusicTrack(
+        let dur = json.int("duration_seconds", default: json.int("duration", default: 30))
+        return ReelMusicTrack(
             id: json.string("id", default: "track-\(index)"),
             title: json.string("title", default: json.string("name", default: "Dubai Golden Hour")),
-            artist: json.string("artist", default: "Lipslay Studio Audio"),
-            durationSeconds: json.int("duration", default: 30),
-            audioUrl: MediaURL.resolve(json.string("audio_url", default: json.string("url")))
+            artist: json.string("artist", default: json.string("attribution", default: "Lipslay Sound Studio")),
+            category: json.string("category"),
+            durationSeconds: dur,
+            durationLabel: json.string("duration_label", default: "\(dur)s"),
+            coverUrl: MediaURL.resolve(json.string("cover_url")),
+            audioUrl: MediaURL.resolve(json.string("audio_url", default: json.string("url"))),
+            licenseType: json.string("license_type", default: "Lipslay Original CC0"),
+            isCopyrightFreeVerified: json.bool("is_copyright_free_verified", default: false)
         )
     }
 }
@@ -179,7 +190,7 @@ private struct ReelLoopingVideoView: UIViewRepresentable {
         let view = ReelPlayerContainerUIView()
         view.backgroundColor = .clear
         view.playerLayer.player = player
-        view.playerLayer.videoGravity = .resizeAspectFill
+        view.playerLayer.videoGravity = Self.smartGravity(for: player)
         return view
     }
 
@@ -187,6 +198,21 @@ private struct ReelLoopingVideoView: UIViewRepresentable {
         if uiView.playerLayer.player !== player {
             uiView.playerLayer.player = player
         }
+        uiView.playerLayer.videoGravity = Self.smartGravity(for: player)
+    }
+
+    private static func smartGravity(for player: AVPlayer) -> AVLayerVideoGravity {
+        guard let track = player.currentItem?.asset.tracks(withMediaType: .video).first else {
+            return .resizeAspectFill
+        }
+        let transformed = track.naturalSize.applying(track.preferredTransform)
+        let w = abs(transformed.width)
+        let h = abs(transformed.height)
+        if w > 0 && h > 0 && (w / h) >= 0.85 {
+            // Landscape or square clip: never crop awkwardly
+            return .resizeAspect
+        }
+        return .resizeAspectFill
     }
 }
 
@@ -270,6 +296,7 @@ final class ReelPlayerPool: ObservableObject {
                 // Stream immediately (0ms blocking!) while VideoCacheManager caches to disk in background!
                 let immediateURL = VideoCacheManager.shared.immediatePlayableURL(for: remoteURL)
                 let avItem = AVPlayerItem(url: immediateURL)
+                avItem.preferredForwardBufferDuration = 1.5
                 avItem.preferredPeakBitRate = isHD ? 0 : 1_800_000
                 slot.player.replaceCurrentItem(with: avItem)
 
@@ -367,6 +394,14 @@ final class ReelPlayerPool: ObservableObject {
                 photoAudioPlayer.pause()
             } else {
                 photoAudioPlayer.play()
+            }
+        }
+    }
+
+    func setActivePlaybackRate(_ rate: Float) {
+        if let slot = slots.first(where: { $0.assignedReelId == activeReelId }) {
+            if !isPausedManually && !isExternallySuspended {
+                slot.player.rate = rate
             }
         }
     }
@@ -1199,9 +1234,17 @@ struct ReelsView: View {
             commentsSheet
         }
         .sheet(item: $vm.activeReelForShare) { reel in
-            ReelShareSheet(reel: reel) { toast in
-                vm.showToast(toast)
-            }
+            ReelShareSheet(
+                reel: reel,
+                onRemix: {
+                    vm.activeReelForShare = nil
+                    vm.showCameraStudio = true
+                    vm.showToast("🎬 Duet / Split-Screen Remix Studio ready!")
+                },
+                onToast: { toast in
+                    vm.showToast(toast)
+                }
+            )
         }
         .sheet(item: $vm.activeReelForGift) { reel in
             ReelGiftPickerSheet(reel: reel) { giftKey, title, amount in
@@ -1640,6 +1683,9 @@ private struct ReelFullScreenPageView: View {
     let onChat: () -> Void
 
     @State private var showBurstHeart = false
+    @State private var showAutoCaptions = false
+    @State private var isTwoXSpeedActive = false
+    @State private var edgeHoldTask: Task<Void, Never>? = nil
 
     var body: some View {
         let pooledPlayer = pool.player(for: reel.id)
@@ -1702,6 +1748,27 @@ private struct ReelFullScreenPageView: View {
             }
             .onTapGesture(count: 1) {
                 pool.toggleManualPlayPause()
+            }
+            .overlay(alignment: .leading) {
+                sideSpeedHoldZone(isLeft: true)
+            }
+            .overlay(alignment: .trailing) {
+                sideSpeedHoldZone(isLeft: false)
+            }
+
+            if isTwoXSpeedActive {
+                VStack {
+                    Text("2x Speed ⏩")
+                        .font(.system(size: 12, weight: .heavy))
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(Color.black.opacity(0.68))
+                        .clipShape(Capsule())
+                        .padding(.top, 96)
+                    Spacer()
+                }
+                .allowsHitTesting(false)
             }
 
             LinearGradient(
@@ -1787,7 +1854,15 @@ private struct ReelFullScreenPageView: View {
                             }
                         }
 
-                        if !reel.caption.isEmpty {
+                        if !reel.caption.isEmpty && showAutoCaptions {
+                            Text("CC: \(reel.caption)")
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundColor(.white)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(Color.black.opacity(0.75))
+                                .clipShape(RoundedRectangle(cornerRadius: 8))
+                        } else if !reel.caption.isEmpty {
                             Text(reel.caption)
                                 .font(.caption)
                                 .foregroundColor(.white.opacity(0.95))
@@ -1802,6 +1877,18 @@ private struct ReelFullScreenPageView: View {
                                 .font(.caption2)
                                 .foregroundColor(.white.opacity(0.85))
                                 .lineLimit(1)
+                            Button {
+                                showAutoCaptions.toggle()
+                            } label: {
+                                Text("CC")
+                                    .font(.system(size: 9.5, weight: .heavy))
+                                    .foregroundColor(showAutoCaptions ? .black : .white)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(showAutoCaptions ? LipslayPalette.luxeGoldChampagne : Color.white.opacity(0.22))
+                                    .clipShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
                         }
 
                         // Action CTA Chips (`⚡ Book Now` routes directly to linked service or creator!)
@@ -1903,6 +1990,34 @@ private struct ReelFullScreenPageView: View {
         .frame(width: pageGeo.size.width, height: pageGeo.size.height)
         .clipped()
         }
+    }
+
+    private func sideSpeedHoldZone(isLeft: Bool) -> some View {
+        Color.clear
+            .frame(width: 56)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { _ in
+                        guard edgeHoldTask == nil, !isTwoXSpeedActive, reel.isVideo, isActive else { return }
+                        edgeHoldTask = Task {
+                            try? await Task.sleep(nanoseconds: 180_000_000)
+                            guard !Task.isCancelled else { return }
+                            await MainActor.run {
+                                isTwoXSpeedActive = true
+                                pool.setActivePlaybackRate(2.0)
+                            }
+                        }
+                    }
+                    .onEnded { _ in
+                        edgeHoldTask?.cancel()
+                        edgeHoldTask = nil
+                        if isTwoXSpeedActive {
+                            isTwoXSpeedActive = false
+                            pool.setActivePlaybackRate(1.0)
+                        }
+                    }
+            )
     }
 
     private func railButton(icon: String, tint: Color, label: String, action: @escaping () -> Void) -> some View {
@@ -2430,6 +2545,7 @@ struct MyVideosCreatorStudioSheet: View {
 
 private struct ReelShareSheet: View {
     let reel: BeautyReelItem
+    var onRemix: (() -> Void)? = nil
     let onToast: (String) -> Void
     @Environment(\.dismiss) private var dismiss
 
@@ -2509,6 +2625,20 @@ private struct ReelShareSheet: View {
                             .frame(height: 48)
                             .background(LipslayPalette.surface2)
                             .clipShape(RoundedRectangle(cornerRadius: 12))
+                    }
+
+                    if let onRemix {
+                        Button {
+                            onRemix()
+                        } label: {
+                            Label("Duet / Remix", systemImage: "rectangle.split.2x1.fill")
+                                .font(.subheadline.weight(.bold))
+                                .foregroundColor(.white)
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 48)
+                                .background(LipslayPalette.navBlue)
+                                .clipShape(RoundedRectangle(cornerRadius: 12))
+                        }
                     }
 
                     ShareLink(item: "\(reel.caption)\n\(shareURLString)") {
@@ -2892,6 +3022,7 @@ struct CustomerCameraAndReelStudioSheet: View {
     @State private var previewAudioPlayer: AVPlayer?
     @State private var previewingTrackId: String?
     @State private var showMusicPicker = false
+    @State private var crossPostPlatforms: Set<String> = []
     @State private var isPublishing = false
     @State private var publishError: String?
 
@@ -3065,6 +3196,32 @@ struct CustomerCameraAndReelStudioSheet: View {
                     }
                     .pickerStyle(.segmented)
 
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Cross-Post to Linked Accounts (Optional)")
+                            .font(.caption.weight(.bold))
+                            .foregroundColor(LipslayPalette.mute)
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                ForEach(["tiktok_live", "instagram_live", "youtube_live", "facebook_live", "twitch_live", "kick_live"], id: \.self) { plat in
+                                    let active = crossPostPlatforms.contains(plat)
+                                    let label = plat.replacingOccurrences(of: "_live", with: "").capitalized
+                                    Button {
+                                        if active { crossPostPlatforms.remove(plat) } else { crossPostPlatforms.insert(plat) }
+                                    } label: {
+                                        Text(active ? "✓ \(label)" : "+ \(label)")
+                                            .font(.caption2.weight(.bold))
+                                            .foregroundColor(active ? .white : LipslayPalette.ink)
+                                            .padding(.horizontal, 10)
+                                            .padding(.vertical, 6)
+                                            .background(active ? LipslayPalette.navBlue : LipslayPalette.surface2)
+                                            .clipShape(Capsule())
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        }
+                    }
+
                     if let err = publishError {
                         Text(err)
                             .font(.caption)
@@ -3177,10 +3334,21 @@ struct CustomerCameraAndReelStudioSheet: View {
                                         Image(systemName: "music.note.list")
                                             .foregroundColor(LipslayPalette.coral)
                                         VStack(alignment: .leading, spacing: 2) {
-                                            Text(track.title)
-                                                .font(.subheadline.weight(.semibold))
-                                                .foregroundColor(LipslayPalette.ink)
-                                            Text("\(track.artist) • \(track.durationSeconds)s")
+                                            HStack(spacing: 6) {
+                                                Text(track.title)
+                                                    .font(.subheadline.weight(.semibold))
+                                                    .foregroundColor(LipslayPalette.ink)
+                                                if track.isCopyrightFreeVerified {
+                                                    Text("✓ \(track.licenseType)")
+                                                        .font(.system(size: 9.5, weight: .bold))
+                                                        .foregroundColor(LipslayPalette.emerald)
+                                                        .padding(.horizontal, 6)
+                                                        .padding(.vertical, 2)
+                                                        .background(LipslayPalette.emerald.opacity(0.14))
+                                                        .clipShape(Capsule())
+                                                }
+                                            }
+                                            Text("\(track.artist) • \(track.durationLabel)")
                                                 .font(.caption2)
                                                 .foregroundColor(LipslayPalette.mute)
                                         }
@@ -3231,9 +3399,14 @@ struct CustomerCameraAndReelStudioSheet: View {
     }
 
     private func loadMusicLibrary() async {
-        for endpoint in ["/reels/music", "/reels/music-library"] {
-            if let root = try? await api.get(endpoint, ttlSeconds: 300) {
-                let arr = root.jsonArray("tracks").isEmpty ? root.jsonArray("data") : root.jsonArray("tracks")
+        for endpoint in ["/v1/reels/sounds", "/reels/sounds", "/reels/music", "/reels/music-library"] {
+            if let root = try? await api.get(endpoint, ttlSeconds: 60) {
+                let d = root.json("data").object != nil ? root.json("data") : root
+                let arr = !root.jsonArray("sounds").isEmpty
+                    ? root.jsonArray("sounds")
+                    : (!d.jsonArray("sounds").isEmpty
+                        ? d.jsonArray("sounds")
+                        : (!root.jsonArray("tracks").isEmpty ? root.jsonArray("tracks") : root.jsonArray("data")))
                 if !arr.isEmpty {
                     musicTracks = arr.enumerated().map { ReelMusicTrack.from($0.element, index: $0.offset) }
                     return
@@ -3271,6 +3444,9 @@ struct CustomerCameraAndReelStudioSheet: View {
             "action": action,
             "media_type": capturedMimeType.hasPrefix("video/") ? "video" : "image"
         ]
+        if !crossPostPlatforms.isEmpty {
+            extras["cross_post_destinations"] = Array(crossPostPlatforms).sorted().joined(separator: ",")
+        }
         if let music = selectedMusic {
             extras["music_id"] = music.id
             extras["music_title"] = music.title

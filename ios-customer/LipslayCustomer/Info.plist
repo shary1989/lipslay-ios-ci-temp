@@ -113,6 +113,13 @@
 		<string>comgooglemaps</string>
 		<string>waze</string>
 		<string>whatsapp</string>
+		<string>snssdk1233</string>
+		<string>instagram</string>
+		<string>youtube</string>
+		<string>vnd.youtube</string>
+		<string>fb</string>
+		<string>twitch</string>
+		<string>snapchat</string>
 	</array>
 	<key>NSAppTransportSecurity</key>
 	<dict>

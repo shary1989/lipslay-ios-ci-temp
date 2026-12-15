@@ -34,12 +34,13 @@ private final class StudioPreviewUIView: UIView {
 
 private struct CameraPreviewContainer: UIViewRepresentable {
     let session: AVCaptureSession
+    var framingMode: LipslayCameraStudioController.CameraFramingMode = .nat
 
     func makeUIView(context: Context) -> StudioPreviewUIView {
         let view = StudioPreviewUIView()
         view.backgroundColor = .black
         view.videoPreviewLayer.session = session
-        view.videoPreviewLayer.videoGravity = .resizeAspectFill
+        view.videoPreviewLayer.videoGravity = framingMode == .fill ? .resizeAspectFill : .resizeAspect
         return view
     }
 
@@ -47,6 +48,7 @@ private struct CameraPreviewContainer: UIViewRepresentable {
         if uiView.videoPreviewLayer.session !== session {
             uiView.videoPreviewLayer.session = session
         }
+        uiView.videoPreviewLayer.videoGravity = framingMode == .fill ? .resizeAspectFill : .resizeAspect
     }
 }
 
@@ -57,6 +59,20 @@ final class LipslayCameraStudioController: NSObject, ObservableObject {
     enum Mode: String, CaseIterable {
         case photo = "Photo"
         case video = "Video"
+    }
+
+    enum CameraFramingMode: String, CaseIterable {
+        case fit = "Fit"
+        case nat = "Nat"
+        case fill = "Fill"
+
+        func next() -> CameraFramingMode {
+            switch self {
+            case .fit: return .nat
+            case .nat: return .fill
+            case .fill: return .fit
+            }
+        }
     }
 
     private final class SessionBox {
@@ -74,6 +90,7 @@ final class LipslayCameraStudioController: NSObject, ObservableObject {
     private let sessionQueue = DispatchQueue(label: "com.lipslay.customer.camera.studio", qos: .userInitiated)
 
     @Published var mode: Mode = .photo
+    @Published var framingMode: CameraFramingMode = .nat
     @Published var isFrontCamera = false
     @Published var isLightOn = false
     @Published var beautyGlowEnabled = false
@@ -414,7 +431,9 @@ final class LipslayCameraStudioController: NSObject, ObservableObject {
             }
 
             box.captureSession.beginConfiguration()
-            if box.captureSession.canSetSessionPreset(.high) {
+            if box.captureSession.canSetSessionPreset(.hd1280x720) {
+                box.captureSession.sessionPreset = .hd1280x720
+            } else if box.captureSession.canSetSessionPreset(.high) {
                 box.captureSession.sessionPreset = .high
             }
 
@@ -617,7 +636,8 @@ struct LipslayCameraStudioView: View {
 
             // Live Camera Viewfinder or Simulator Studio Backdrop
             if controller.isHardwareAvailable {
-                CameraPreviewContainer(session: controller.captureSession)
+                CameraPreviewContainer(session: controller.captureSession, framingMode: controller.framingMode)
+                    .scaleEffect(controller.framingMode == .nat ? 1.06 : 1.0)
                     .ignoresSafeArea()
                     .gesture(
                         MagnificationGesture()
@@ -786,6 +806,19 @@ struct LipslayCameraStudioView: View {
                     .frame(height: 36)
                     .background(controller.countdownSeconds > 0 ? Color(hex: 0xFDE047) : Color.black.opacity(0.50))
                     .clipShape(Capsule())
+                }
+
+                // Framing Mode (`Fit | Nat | Fill`)
+                Button {
+                    controller.framingMode = controller.framingMode.next()
+                } label: {
+                    Text(controller.framingMode.rawValue)
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 10)
+                        .frame(height: 36)
+                        .background(Color.black.opacity(0.50))
+                        .clipShape(Capsule())
                 }
 
                 // Beauty Glow Toggle

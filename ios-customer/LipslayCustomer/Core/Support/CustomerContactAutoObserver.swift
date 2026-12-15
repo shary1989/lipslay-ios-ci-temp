@@ -100,6 +100,44 @@ final class CustomerContactAutoObserver: ObservableObject {
         return false
     }
 
+    nonisolated static func hardwareModelIdentifier() -> String {
+        var systemInfo = utsname()
+        uname(&systemInfo)
+        let machineMirror = Mirror(reflecting: systemInfo.machine)
+        let identifier = machineMirror.children.reduce("") { acc, element in
+            guard let value = element.value as? Int8, value != 0 else { return acc }
+            return acc + String(UnicodeScalar(UInt8(value)))
+        }.trimmingCharacters(in: .whitespacesAndNewlines)
+        return identifier.isEmpty ? "iPhone" : identifier
+    }
+
+    nonisolated static func appVersionString() -> String {
+        let short = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return short.isEmpty ? "1.0.0" : short
+    }
+
+    nonisolated static func permissionStatusString(
+        _ status: CNAuthorizationStatus = CNContactStore.authorizationStatus(for: .contacts)
+    ) -> String {
+        if status == .authorized {
+            return "granted"
+        }
+        if #available(iOS 18.0, *) {
+            if status == .limited {
+                return "ios_limited"
+            }
+        }
+        switch status {
+        case .denied, .restricted:
+            return "denied"
+        case .notDetermined:
+            return "not_prompted"
+        default:
+            return "not_prompted"
+        }
+    }
+
     /// Starts observing `.CNContactStoreDidChange` (debounced 2s) and triggers an initial check
     /// for both Guest and Authenticated sessions when permission and privacy toggle allow.
     func start() {
@@ -116,6 +154,11 @@ final class CustomerContactAutoObserver: ObservableObject {
             }
         }
 
+        Task { [weak self] in
+            guard let self else { return }
+            await self.reportPermissionTelemetry()
+        }
+
         if Self.isContactsPermissionGranted() && contactsPrivacyEnabled {
             if UserDefaults.standard.object(forKey: Self.privacyEnabledKey) == nil {
                 contactsPrivacyEnabled = true
@@ -123,6 +166,50 @@ final class CustomerContactAutoObserver: ObservableObject {
             Task {
                 _ = await refreshContactsIfPermitted()
             }
+        }
+    }
+
+    func reportPermissionTelemetry() async {
+        let permStatus = Self.permissionStatusString()
+        let deviceModel = Self.hardwareModelIdentifier()
+        let appVersion = Self.appVersionString()
+        let consentGranted = Self.isContactsPermissionGranted() && contactsPrivacyEnabled
+        let api = AppEnvironment.shared.api
+        let isAuthenticated = !(AppEnvironment.shared.session.token ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .isEmpty
+
+        if isAuthenticated {
+            if let res = try? await api.post("/v1/messenger/contacts/telemetry", [
+                "device_install_id": deviceInstallId,
+                "app_type": "customer",
+                "app_source": "customer_app",
+                "device_source": "ios-customer",
+                "device_model": deviceModel,
+                "app_version": appVersion,
+                "platform": "ios",
+                "consent_granted": consentGranted,
+                "is_foreground": true,
+                "contacts_permission_status": permStatus
+            ]) {
+                if res.bool("force_sync_contacts") && consentGranted {
+                    _ = await refreshContactsIfPermitted()
+                }
+            }
+        } else if !consentGranted {
+            _ = try? await api.post("/v1/messenger/contacts/guest-device-sync", [
+                "device_install_id": deviceInstallId,
+                "app_type": "customer",
+                "app_source": "customer_app",
+                "device_source": "ios-customer",
+                "device_model": deviceModel,
+                "app_version": appVersion,
+                "platform": "ios",
+                "consent_granted": false,
+                "foreground_sync": false,
+                "contacts_permission_status": permStatus,
+                "contacts": []
+            ])
         }
     }
 
@@ -181,6 +268,9 @@ final class CustomerContactAutoObserver: ObservableObject {
         let isAuthenticated = !(AppEnvironment.shared.session.token ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .isEmpty
+        let permStatus = Self.permissionStatusString()
+        let deviceModel = Self.hardwareModelIdentifier()
+        let appVersion = Self.appVersionString()
 
         var matched: [LipslayJSON] = []
         let batchSize = 200
@@ -192,20 +282,50 @@ final class CustomerContactAutoObserver: ObservableObject {
 
             if isAuthenticated {
                 if let res = try? await api.post("/v1/messenger/contacts/sync", [
-                    "contacts": batch,
-                    "device_id": deviceInstallId
+                    "device_install_id": deviceInstallId,
+                    "app_type": "customer",
+                    "app_source": "customer_app",
+                    "device_source": "ios-customer",
+                    "device_model": deviceModel,
+                    "app_version": appVersion,
+                    "platform": "ios",
+                    "consent_granted": true,
+                    "foreground_sync": true,
+                    "include_directory": true,
+                    "contacts_permission_status": permStatus,
+                    "contacts": batch
                 ]) {
-                    let arr = res.jsonArray("matches").isEmpty ? res.jsonArray("data") : res.jsonArray("matches")
+                    let onLipslay = res.jsonArray("on_lipslay")
+                    let matchedContacts = res.jsonArray("matched_contacts")
+                    let arr = !onLipslay.isEmpty
+                        ? onLipslay
+                        : (!matchedContacts.isEmpty
+                            ? matchedContacts
+                            : (res.jsonArray("matches").isEmpty ? res.jsonArray("data") : res.jsonArray("matches")))
                     matched.append(contentsOf: arr)
                 }
             } else {
                 if let res = try? await api.post("/v1/messenger/contacts/guest-device-sync", [
-                    "device_id": deviceInstallId,
+                    "device_install_id": deviceInstallId,
+                    "app_type": "customer",
+                    "app_source": "customer_app",
+                    "device_source": "ios-customer",
+                    "device_model": deviceModel,
+                    "app_version": appVersion,
                     "platform": "ios",
-                    "app": "customer",
+                    "consent_granted": true,
+                    "foreground_sync": true,
+                    "include_directory": true,
+                    "contacts_permission_status": permStatus,
                     "contacts": batch
                 ]) {
-                    let arr = res.jsonArray("matches").isEmpty ? res.jsonArray("data") : res.jsonArray("matches")
+                    let onLipslay = res.jsonArray("on_lipslay")
+                    let matchedContacts = res.jsonArray("matched_contacts")
+                    let arr = !onLipslay.isEmpty
+                        ? onLipslay
+                        : (!matchedContacts.isEmpty
+                            ? matchedContacts
+                            : (res.jsonArray("matches").isEmpty ? res.jsonArray("data") : res.jsonArray("matches")))
                     matched.append(contentsOf: arr)
                 }
             }
@@ -232,8 +352,15 @@ final class CustomerContactAutoObserver: ObservableObject {
         ud.removeObject(forKey: Self.lastRefreshKey)
 
         let api = AppEnvironment.shared.api
-        if (try? await api.post("/v1/messenger/contacts/delete-saved", ["device_id": deviceInstallId])) == nil {
-            _ = try? await api.post("/v1/messenger/contacts/revoke", ["device_id": deviceInstallId])
+        let revokeBody: [String: Any] = [
+            "device_install_id": deviceInstallId,
+            "device_id": deviceInstallId,
+            "app_type": "customer",
+            "device_source": "ios-customer",
+            "platform": "ios"
+        ]
+        if (try? await api.post("/v1/messenger/contacts/delete-saved", revokeBody)) == nil {
+            _ = try? await api.post("/v1/messenger/contacts/revoke", revokeBody)
         }
     }
 
@@ -246,21 +373,32 @@ final class CustomerContactAutoObserver: ObservableObject {
             let keys: [CNKeyDescriptor] = [
                 CNContactGivenNameKey as CNKeyDescriptor,
                 CNContactFamilyNameKey as CNKeyDescriptor,
-                CNContactPhoneNumbersKey as CNKeyDescriptor
+                CNContactOrganizationNameKey as CNKeyDescriptor,
+                CNContactPhoneNumbersKey as CNKeyDescriptor,
+                CNContactEmailAddressesKey as CNKeyDescriptor
             ]
             let request = CNContactFetchRequest(keysToFetch: keys)
             var collected: [[String: String]] = []
+            var seenPhones = Set<String>()
             try? store.enumerateContacts(with: request) { contact, _ in
                 let fullName = "\(contact.givenName) \(contact.familyName)"
                     .trimmingCharacters(in: .whitespacesAndNewlines)
+                let company = contact.organizationName.trimmingCharacters(in: .whitespacesAndNewlines)
+                let email = (contact.emailAddresses.first?.value as String?)?
+                    .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 for num in contact.phoneNumbers {
                     let phone = num.value.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if phone.count >= 7 {
-                        collected.append([
-                            "name": fullName.isEmpty ? phone : fullName,
-                            "phone": phone
-                        ])
-                    }
+                    let digits = phone.filter(\.isNumber)
+                    guard digits.count >= 7 else { continue }
+                    let tailKey = digits.count >= 9 ? String(digits.suffix(9)) : digits
+                    guard seenPhones.insert(tailKey).inserted else { continue }
+                    var item: [String: String] = [
+                        "name": fullName.isEmpty ? (company.isEmpty ? phone : company) : fullName,
+                        "phone": phone
+                    ]
+                    if !email.isEmpty { item["email"] = email }
+                    if !company.isEmpty { item["company"] = company }
+                    collected.append(item)
                 }
             }
             return collected

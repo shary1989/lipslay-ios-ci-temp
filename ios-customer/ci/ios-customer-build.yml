@@ -1,0 +1,66 @@
+name: iOS Customer App Cloud Build
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - 'ios-customer/**'
+      - '.github/workflows/ios-customer-build.yml'
+
+jobs:
+  build-ios-customer:
+    name: Build LipslayCustomer iOS (.app & .ipa)
+    runs-on: macos-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Select Latest Stable Xcode & Generate Project via XcodeGen
+        working-directory: ios-customer
+        run: |
+          sudo xcode-select -s /Applications/Xcode.app
+          xcodebuild -version
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodegen generate
+
+      - name: Cache Swift Package Manager Checkouts
+        uses: actions/cache@v4
+        with:
+          path: ios-customer/build/device/SourcePackages
+          key: ${{ runner.os }}-spm-${{ hashFiles('ios-customer/project.yml') }}
+          restore-keys: |
+            ${{ runner.os }}-spm-
+
+      - name: Build & Package Unsigned Device .ipa (Sideloadly / AltStore / TestFlight Prep)
+        working-directory: ios-customer
+        run: |
+          xcodebuild build \
+            -quiet \
+            -project LipslayCustomer.xcodeproj \
+            -scheme LipslayCustomer \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build/device \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM=""
+
+          APP_PATH=$(find build/device/Build/Products/Release-iphoneos -name "LipslayCustomer.app" -type d | head -n 1)
+          mkdir -p build/Payload
+          cp -R "$APP_PATH" build/Payload/
+          cd build
+          zip -qry LipslayCustomer-v1.0.97-unsigned.ipa Payload
+
+      - name: Upload LipslayCustomer Unsigned IPA Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: LipslayCustomer-iOS-IPA
+          path: ios-customer/build/LipslayCustomer-v1.0.97-unsigned.ipa
+          retention-days: 30
