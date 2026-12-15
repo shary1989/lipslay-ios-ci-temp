@@ -1629,7 +1629,7 @@ struct CustomerNotificationsSheet: View {
         } catch {
             let msg = (error as? ApiError)?.message ?? error.localizedDescription
             let isAuth = !SessionStore.shared.isLoggedIn
-                || (error as? ApiError)?.statusCode == 401
+                || (error as? ApiError)?.code == 401
                 || msg.localizedCaseInsensitiveContains("unauthenticated")
             errorMessage = isAuth ? nil : msg
         }
