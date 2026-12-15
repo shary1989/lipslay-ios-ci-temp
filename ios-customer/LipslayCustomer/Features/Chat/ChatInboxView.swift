@@ -798,7 +798,7 @@ struct ChatInboxView: View {
                     HStack(spacing: 8) {
                         Button {
                             hamsafarInitialTab = 0
-                            showHamsafarSheet = true
+                            activeInboxSheet = .hamsafar
                         } label: {
                             Text("👀 Browse Profiles")
                                 .font(.system(size: 12, weight: .bold))
@@ -810,7 +810,7 @@ struct ChatInboxView: View {
                         }
                         Button {
                             hamsafarInitialTab = 5
-                            showHamsafarSheet = true
+                            activeInboxSheet = .hamsafar
                         } label: {
                             Text("➕ Create Profile")
                                 .font(.system(size: 12, weight: .bold))
