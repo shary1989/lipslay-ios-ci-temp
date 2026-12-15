@@ -154,6 +154,11 @@ jobs:
                 "15_customer_chat_vault_pin|vault_pin|dark|3"
                 "16_customer_poll_composer|poll_create|light|3"
                 "17_customer_webrtc_video_call|webrtc_call|dark|3"
+                "18_customer_call_history_sheet|call_history|light|3"
+                "19_customer_call_link_creator|call_link|light|3"
+                "20_customer_contacts_circle|contacts_circle|light|3"
+                "21_customer_add_contact_paste|add_contact|light|3"
+                "22_customer_my_qr_code|my_qr|dark|3"
               )
               ;;
             staff)

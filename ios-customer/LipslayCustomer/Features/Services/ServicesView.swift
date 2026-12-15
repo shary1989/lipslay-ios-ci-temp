@@ -135,7 +135,7 @@ struct ServicesView: View {
                         .padding(.horizontal, 20)
                     }
                 }
-                .padding(.bottom, draft.totalCount > 0 ? 96 : 20)
+                .padding(.bottom, draft.totalCount > 0 ? 156 : 112)
             }
 
             if draft.totalCount > 0 {
@@ -169,23 +169,37 @@ struct ServicesView: View {
             .replacingOccurrences(of: "`", with: "")
     }
 
+    private static let retailKeywords = [
+        "drinks", "beverage", "grocery", "supermarket", "general-store",
+        "gift-shop", "odd-shop", "food-dining", "restaurant",
+        "baby", "diaper", "wipes", "pharmacy", "electronics", "toy", "pet", "apparel"
+    ]
+
+    private func isRetailCategory(_ cat: HomeCategory) -> Bool {
+        let k = cat.kind.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        if ["shop", "market", "restaurant", "ecommerce"].contains(k) { return true }
+        let s = "\(cat.name) \(cat.slug)".lowercased()
+        return Self.retailKeywords.contains { s.contains($0) }
+    }
+
     private var filtered: [HomeCategory] {
+        let doorstepCategories = vm.categories.filter { !isRetailCategory($0) }
         let scopeList: [HomeCategory] = {
             switch selectedScope {
             case "beauty":
-                let m = vm.categories.filter {
+                let m = doorstepCategories.filter {
                     let s = "\($0.name) \($0.slug)".lowercased()
                     return !s.contains("clean") && !s.contains("maid")
                 }
                 return m
             case "cleaning":
                 guard isAbuDhabi else { return [] }
-                return vm.categories.filter {
+                return doorstepCategories.filter {
                     let s = "\($0.name) \($0.slug)".lowercased()
                     return s.contains("clean") || s.contains("maid")
                 }
             default:
-                return vm.categories
+                return doorstepCategories
             }
         }()
         let trimmed = search.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -269,10 +283,14 @@ struct ServiceCategoryCard: View {
     let category: HomeCategory
 
     var body: some View {
-        VStack(spacing: 10) {
-            LipslayAsyncImage(path: category.image)
-                .frame(height: 110)
+        VStack(spacing: 8) {
+            Color.clear
+                .frame(height: 104)
                 .frame(maxWidth: .infinity)
+                .overlay {
+                    LipslayAsyncImage(path: category.image)
+                }
+                .clipped()
                 .clipShape(RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
                 .overlay(alignment: .topLeading) {
                     if category.comingSoon {
@@ -290,14 +308,18 @@ struct ServiceCategoryCard: View {
                 .foregroundColor(category.comingSoon ? LipslayPalette.subtle : LipslayPalette.ink)
                 .lineLimit(2)
                 .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity, minHeight: 36, alignment: .top)
             if category.serviceCount > 0 {
                 Text("\(category.serviceCount) services")
                     .font(.labelSmall)
                     .foregroundColor(LipslayPalette.mute)
+                    .lineLimit(1)
             }
         }
         .padding(10)
+        .frame(maxWidth: .infinity)
         .background(LipslayPalette.surface2)
         .clipShape(RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
+        .clipped()
     }
 }

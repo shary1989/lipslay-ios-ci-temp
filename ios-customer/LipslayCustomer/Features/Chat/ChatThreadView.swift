@@ -140,7 +140,8 @@ struct ChatThreadView: View {
             if trimmed.lowercased() == "google" { return "Lipslay Receptionist" }
             if !trimmed.isEmpty { return trimmed }
         }
-        return "Lipslay Specialist"
+        let bid = conversation.int("booking_id", default: conversation.int("order_id"))
+        return bid > 0 ? "Service Expert" : "Lipslay User"
     }
 
     private var peerAvatar: String {

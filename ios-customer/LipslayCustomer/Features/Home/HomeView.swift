@@ -544,7 +544,11 @@ struct HomeView: View {
         let k = cat.kind.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
         if ["shop", "market", "restaurant", "ecommerce"].contains(k) { return true }
         let s = "\(cat.name) \(cat.slug)".lowercased()
-        let retailKeywords = ["drinks", "beverage", "grocery", "supermarket", "general-store", "gift-shop", "odd-shop", "food-dining", "restaurant"]
+        let retailKeywords = [
+            "drinks", "beverage", "grocery", "supermarket", "general-store",
+            "gift-shop", "odd-shop", "food-dining", "restaurant",
+            "baby", "diaper", "wipes", "pharmacy", "electronics", "toy", "pet", "apparel"
+        ]
         return retailKeywords.contains { s.contains($0) }
     }
 
@@ -575,6 +579,10 @@ struct HomeView: View {
             }
             // Hide 0-staff categories when staff counts are provided
             if hasAnyStaffMetric && cat.staffCount <= 0 {
+                return false
+            }
+            // Never leak retail Mall categories into Home Salon doorstep grid
+            if isRetailShopCategory(cat) {
                 return false
             }
             return !cat.comingSoon
@@ -1605,6 +1613,12 @@ struct CustomerNotificationsSheet: View {
     }
 
     private func loadNotifications() async {
+        guard SessionStore.shared.isLoggedIn else {
+            notifications = []
+            errorMessage = nil
+            isLoading = false
+            return
+        }
         isLoading = true
         defer { isLoading = false }
         errorMessage = nil
@@ -1613,7 +1627,11 @@ struct CustomerNotificationsSheet: View {
             let list = res.jsonArray("notifications")
             notifications = list.isEmpty ? res.jsonArray("data") : list
         } catch {
-            errorMessage = (error as? ApiError)?.message ?? error.localizedDescription
+            let msg = (error as? ApiError)?.message ?? error.localizedDescription
+            let isAuth = !SessionStore.shared.isLoggedIn
+                || (error as? ApiError)?.statusCode == 401
+                || msg.localizedCaseInsensitiveContains("unauthenticated")
+            errorMessage = isAuth ? nil : msg
         }
     }
 

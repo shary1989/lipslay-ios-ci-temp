@@ -495,11 +495,13 @@ struct LiveSimulcastHubSheet: View {
                     .clipShape(RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
 
                     // Simulcast Destinations List
-                    HStack {
-                        Text("Simulcast Destinations (\(destinations.count) Channels)")
-                            .font(.titleMedium)
+                    HStack(spacing: 8) {
+                        Text("Simulcast (\(destinations.count) Channels)")
+                            .font(.system(size: 15, weight: .bold))
                             .foregroundColor(LipslayPalette.ink)
-                        Spacer()
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                        Spacer(minLength: 4)
                         Button {
                             let newIdx = destinations.filter { $0.id.hasPrefix("custom_rtmp") }.count + 1
                             destinations.append(
@@ -520,7 +522,8 @@ struct LiveSimulcastHubSheet: View {
                                 .font(.caption.weight(.bold))
                                 .foregroundColor(LipslayPalette.coral)
                         }
-                        .padding(.trailing, 8)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .padding(.trailing, 4)
                         Button {
                             Task { await saveDestinationsBatch(showFeedback: true) }
                         } label: {
@@ -532,6 +535,7 @@ struct LiveSimulcastHubSheet: View {
                                     .foregroundColor(LipslayPalette.navBlue)
                             }
                         }
+                        .fixedSize(horizontal: true, vertical: false)
                         .disabled(isSavingDestinations)
                     }
 

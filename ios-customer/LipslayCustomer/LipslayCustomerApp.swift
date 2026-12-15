@@ -176,6 +176,16 @@ struct CustomerDebugUITourHostView: View {
             CustomerChatVaultPinSheet(initialMode: .setup, onUnlocked: {})
         case "poll_create":
             CustomerCreatePollSheet(onSendPoll: { _, _, _ in })
+        case "call_history":
+            CustomerCallHistorySheetView()
+        case "call_link":
+            CustomerCreateCallLinkSheet()
+        case "contacts_circle":
+            CustomerContactsAndNewChatSheet(onOpenConversation: { _ in })
+        case "add_contact":
+            CustomerAddContactSheet(onSavedAndOpenChat: { _ in })
+        case "my_qr":
+            CustomerMyQrCodeSheet()
         case "webrtc_call":
             ActiveCallView(
                 session: CallSession(

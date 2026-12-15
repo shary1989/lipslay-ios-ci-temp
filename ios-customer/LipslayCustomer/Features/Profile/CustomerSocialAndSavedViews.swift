@@ -424,7 +424,8 @@ struct UserSocialProfileView: View {
         roleBadge = p.string("role_badge", default: p.string("role"))
         bio = ApiClient.stripHTML(p.string("bio"))
         photo = p.string("photo", default: p.string("avatar"))
-        isExpert = p.bool("is_expert") || !p.string("slug").isEmpty
+        let rbLower = roleBadge.lowercased()
+        isExpert = p.bool("is_expert") || p.bool("is_staff") || ["expert", "specialist", "staff"].contains(where: { rbLower.contains($0) })
         city = p.string("city", default: "dubai")
         slug = p.string("slug")
         isFollowing = p.bool("is_following")

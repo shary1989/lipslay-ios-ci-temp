@@ -170,7 +170,7 @@ struct MessengerCallsAndHubView: View {
                 Text(
                     session.isLoggedIn
                         ? "📍 \(session.selectedCityDisplayName) • Calls, Wallet & Hub"
-                        : "Sign in to access bookings, wallet & HD calls"
+                        : "Bookings, wallet & HD calls"
                 )
                 .font(.labelSmall)
                 .foregroundColor(LipslayPalette.mute)

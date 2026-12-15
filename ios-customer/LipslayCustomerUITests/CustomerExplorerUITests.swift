@@ -211,13 +211,13 @@ final class CustomerExplorerUITests: XCTestCase {
             sleep(1)
             capture("home_discover_categories")
             let homeDump = app.debugDescription
-            let hasDrinksInBeauty = homeDump.contains("Drinks & Beverages")
+            let hasRetailInBeauty = homeDump.contains("Drinks & Beverages") || homeDump.contains("Diaper & Wipes")
             record(
                 "Home Discover -> Beauty Scope Filter",
-                status: hasDrinksInBeauty ? "FAIL" : "PASS",
-                note: hasDrinksInBeauty ? "Drinks & Beverages leaked into Beauty grid" : "Drinks & Beverages filtered out of Beauty scope"
+                status: hasRetailInBeauty ? "FAIL" : "PASS",
+                note: hasRetailInBeauty ? "Retail product category leaked into Beauty grid" : "Retail categories (Drinks & Baby Care) filtered out of Beauty scope"
             )
-            XCTAssertFalse(hasDrinksInBeauty, "Drinks & Beverages should not appear in Beauty salon category grid")
+            XCTAssertFalse(hasRetailInBeauty, "Retail product categories should not appear in Beauty salon category grid")
 
             app.swipeDown()
             sleep(1)
@@ -233,8 +233,15 @@ final class CustomerExplorerUITests: XCTestCase {
                 Thread.sleep(forTimeInterval: 1.5)
                 _ = tapButton(containing: "Bookings", timeout: 1.5)
                 sleep(1)
+                let notifDump = app.debugDescription
+                let hasAuthError = notifDump.contains("Unauthenticated")
                 capture("home_notifications_filtered")
-                record("Home -> Notifications + Filter Chips", status: "PASS", note: "Notifications sheet + filter chips")
+                record(
+                    "Home -> Notifications + Filter Chips",
+                    status: hasAuthError ? "FAIL" : "PASS",
+                    note: hasAuthError ? "Guest Notifications showed Unauthenticated error" : "Notifications sheet + filter chips (0 auth errors)"
+                )
+                XCTAssertFalse(hasAuthError, "Guest Notifications sheet must not show Unauthenticated error banner")
                 dismissModalOnly()
             }
 
@@ -310,6 +317,16 @@ final class CustomerExplorerUITests: XCTestCase {
             capture("reels_safety_sheet")
             record("Reels -> More/Safety Sheet", status: "PASS", note: "Report/Block sheet opened")
             dismissAnything()
+        }
+
+        if let liveBtn = findButton(containing: "Live", timeout: 2.5) {
+            safeTap(liveBtn)
+            Thread.sleep(forTimeInterval: 1.5)
+            _ = tapButton(containing: "Live Match", timeout: 2.0)
+            Thread.sleep(forTimeInterval: 1.0)
+            capture("reels_live_match_arena")
+            record("Reels -> Live Simulcast & Match Arena", status: "PASS", note: "Opened Live Simulcast Hub & Match Arena")
+            dismissModalOnly()
         }
 
         if let book = findButton(containing: "Book Now", timeout: 2.5) {

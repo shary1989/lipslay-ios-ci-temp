@@ -489,11 +489,11 @@ struct ChatInboxView: View {
                         .lineLimit(1)
                         .minimumScaleFactor(0.80)
                 } else {
-                    Text("Verified Home Salon, Spa & Hamsafar")
+                    Text("Salon, Spa & Hamsafar")
                         .font(.labelSmall)
                         .foregroundColor(LipslayPalette.mute)
                         .lineLimit(1)
-                        .minimumScaleFactor(0.80)
+                        .minimumScaleFactor(0.75)
                 }
             }
             Spacer(minLength: 4)
@@ -812,13 +812,16 @@ struct ChatInboxView: View {
                             hamsafarInitialTab = 5
                             activeInboxSheet = .hamsafar
                         } label: {
-                            Text("➕ Create Profile")
-                                .font(.system(size: 12, weight: .bold))
-                                .foregroundColor(.white)
-                                .frame(maxWidth: .infinity)
-                                .frame(height: 36)
-                                .background(Color.white.opacity(0.18))
-                                .clipShape(RoundedRectangle(cornerRadius: 10))
+                            HStack(spacing: 5) {
+                                Image(systemName: "plus.circle.fill")
+                                Text("Create Profile")
+                            }
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundColor(.white)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 36)
+                            .background(Color.white.opacity(0.18))
+                            .clipShape(RoundedRectangle(cornerRadius: 10))
                         }
                     }
                 }
@@ -2010,6 +2013,7 @@ struct ConversationRow: View {
         let providerStaff = provider.json("staff")
         let lastMsgObj = item.json("last_message")
         let cid = !item.string("id").isEmpty ? item.string("id") : item.string("uuid")
+        let bookingId = item.int("booking_id", default: item.int("order_id"))
 
         let rawName = !peer.string("name").isEmpty ? peer.string("name")
             : (!providerStaff.string("name").isEmpty ? providerStaff.string("name")
@@ -2019,7 +2023,7 @@ struct ConversationRow: View {
         let sanitizedName = rawName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "google"
             ? "Lipslay Receptionist"
             : rawName
-        let name = sanitizedName.isEmpty ? "Lipslay Specialist" : sanitizedName
+        let name = sanitizedName.isEmpty ? (bookingId > 0 ? "Service Expert" : "Lipslay User") : sanitizedName
 
         let avatar = !peer.string("avatar").isEmpty ? peer.string("avatar")
             : (!item.string("avatar").isEmpty ? item.string("avatar")
@@ -2053,9 +2057,12 @@ struct ConversationRow: View {
         let unread = item.int("unread_count") + item.int("unread")
         let peerUid = peer.int("id") != 0 ? peer.int("id") : item.int("peer_id")
         let isOnline = realtime.isUserOnline(peerUid) || item.bool("is_online", default: peer.bool("is_online", default: false))
-        let bookingId = item.int("booking_id", default: item.int("order_id"))
         let isGroup = item.bool("is_group") || item.string("type").lowercased() == "group"
         let roleBadge = item.string("role_badge")
+        let roleLower = roleBadge.lowercased()
+        let isPeerSpecialist = peer.bool("is_expert") || peer.bool("is_staff")
+            || item.bool("is_expert") || item.bool("is_staff")
+            || ["specialist", "expert", "staff"].contains(where: { roleLower.contains($0) })
         let uuidStr = item.string("uuid", default: item.string("conversation_uuid")).lowercased()
         let isConciergeSealed = roleBadge.caseInsensitiveCompare("Concierge") == .orderedSame
             || uuidStr.hasPrefix("wa_lead_")
@@ -2114,8 +2121,16 @@ struct ConversationRow: View {
                             .padding(.vertical, 1.5)
                             .background(LipslayPalette.navBlue.opacity(0.14))
                             .clipShape(Capsule())
-                    } else {
+                    } else if isPeerSpecialist {
                         Text("Specialist")
+                            .font(.system(size: 9.5, weight: .bold))
+                            .foregroundColor(Color(hex: 0x10B981))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1.5)
+                            .background(Color(hex: 0x10B981).opacity(0.14))
+                            .clipShape(Capsule())
+                    } else if !roleBadge.isEmpty && !["customer", "member", "user", "friend"].contains(roleLower) {
+                        Text(roleBadge)
                             .font(.system(size: 9.5, weight: .bold))
                             .foregroundColor(Color(hex: 0x10B981))
                             .padding(.horizontal, 6)
@@ -4296,7 +4311,7 @@ struct CustomerNewGroupSheet: View {
 
     private var filteredContacts: [LipslayJSON] {
         contacts.filter { c in
-            let cName = c.string("name", default: "Specialist")
+            let cName = c.string("name", default: "Lipslay User")
             let cPhone = c.string("phone", default: c.string("mobile"))
             let cRole = c.string("role", default: "Customer")
             let matchesQuery = memberSearch.isEmpty ||
@@ -4422,7 +4437,7 @@ struct CustomerNewGroupSheet: View {
                     LazyVStack(spacing: 6) {
                         ForEach(Array(filteredContacts.enumerated()), id: \.offset) { _, c in
                             let uid = c.int("id") != 0 ? c.int("id") : c.int("user_id")
-                            let cName = c.string("name", default: "Specialist")
+                            let cName = c.string("name", default: "Lipslay User")
                             let selected = selectedIds.contains(uid)
                             Button {
                                 if selected { selectedIds.remove(uid) } else if uid > 0 { selectedIds.insert(uid) }

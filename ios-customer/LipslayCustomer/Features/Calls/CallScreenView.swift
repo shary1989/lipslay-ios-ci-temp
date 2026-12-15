@@ -425,12 +425,12 @@ struct ActiveCallView: View {
                             }
                         }
 
-                        Text(session.callerName.isEmpty ? "Lipslay Specialist" : session.callerName)
+                        Text(session.callerName.isEmpty ? "Lipslay User" : session.callerName)
                             .font(.headlineMedium)
                             .foregroundColor(.white)
                     } else if controlsVisible {
                         HStack {
-                            Text(session.callerName.isEmpty ? "Lipslay Specialist" : session.callerName)
+                            Text(session.callerName.isEmpty ? "Lipslay User" : session.callerName)
                                 .font(.titleMedium)
                                 .foregroundColor(.white)
                                 .shadow(radius: 4)
@@ -506,65 +506,15 @@ struct ActiveCallView: View {
 
                     if controlsVisible || !hasRemoteVideoActive {
                         // Secondary Telecom Controls Row: Hold, Low Data, Voice Msg, React, Screen Share
-                        HStack(spacing: 8) {
-                            miniControlPill(
-                                icon: callCenter.isOnHold ? "play.fill" : "pause.fill",
-                                label: callCenter.isOnHold ? "Resume" : "Hold",
-                                active: callCenter.isOnHold
-                            ) {
-                                bumpControlsAutoHide()
-                                callCenter.toggleHold()
-                            }
+                        ViewThatFits(in: .horizontal) {
+                            secondaryControlsRow(spacing: 6)
+                                .padding(.horizontal, 12)
 
-                            miniControlPill(
-                                icon: "antenna.radiowaves.left.and.right",
-                                label: "Low Data",
-                                active: callCenter.isLowDataMode
-                            ) {
-                                bumpControlsAutoHide()
-                                callCenter.isLowDataMode.toggle()
-                            }
-
-                            miniControlPill(
-                                icon: "face.smiling",
-                                label: "React",
-                                active: showReactionBar
-                            ) {
-                                bumpControlsAutoHide()
-                                withAnimation(.spring(response: 0.25)) {
-                                    showReactionBar.toggle()
-                                }
-                            }
-
-                            miniControlPill(
-                                icon: "waveform",
-                                label: "Voice Msg",
-                                active: showVoiceMsgRecorder
-                            ) {
-                                bumpControlsAutoHide()
-                                showVoiceMsgRecorder.toggle()
-                            }
-
-                            if session.video || callCenter.cameraOn {
-                                ZStack {
-                                    miniControlPill(
-                                        icon: "rectangle.on.rectangle.angled",
-                                        label: callCenter.isScreenSharing ? "Sharing" : "Share",
-                                        active: callCenter.isScreenSharing
-                                    ) {
-                                        bumpControlsAutoHide()
-                                        callCenter.toggleScreenShare()
-                                    }
-                                    CustomerScreenBroadcastPickerRepresentable {
-                                        bumpControlsAutoHide()
-                                        callCenter.toggleScreenShare()
-                                    }
-                                    .frame(width: 74, height: 30)
-                                    .opacity(0.02)
-                                }
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                secondaryControlsRow(spacing: 6)
+                                    .padding(.horizontal, 12)
                             }
                         }
-                        .padding(.horizontal, 12)
 
                         // Primary Call Controls Row
                         HStack(spacing: 26) {
@@ -806,19 +756,81 @@ struct ActiveCallView: View {
         }
     }
 
+    @ViewBuilder
+    private func secondaryControlsRow(spacing: CGFloat) -> some View {
+        HStack(spacing: spacing) {
+            miniControlPill(
+                icon: callCenter.isOnHold ? "play.fill" : "pause.fill",
+                label: callCenter.isOnHold ? "Resume" : "Hold",
+                active: callCenter.isOnHold
+            ) {
+                bumpControlsAutoHide()
+                callCenter.toggleHold()
+            }
+
+            miniControlPill(
+                icon: "antenna.radiowaves.left.and.right",
+                label: "Low Data",
+                active: callCenter.isLowDataMode
+            ) {
+                bumpControlsAutoHide()
+                callCenter.isLowDataMode.toggle()
+            }
+
+            miniControlPill(
+                icon: "face.smiling",
+                label: "React",
+                active: showReactionBar
+            ) {
+                bumpControlsAutoHide()
+                withAnimation(.spring(response: 0.25)) {
+                    showReactionBar.toggle()
+                }
+            }
+
+            miniControlPill(
+                icon: "waveform",
+                label: "Voice Msg",
+                active: showVoiceMsgRecorder
+            ) {
+                bumpControlsAutoHide()
+                showVoiceMsgRecorder.toggle()
+            }
+
+            if session.video || callCenter.cameraOn {
+                ZStack {
+                    miniControlPill(
+                        icon: "rectangle.on.rectangle.angled",
+                        label: callCenter.isScreenSharing ? "Sharing" : "Share",
+                        active: callCenter.isScreenSharing
+                    ) {
+                        bumpControlsAutoHide()
+                        callCenter.toggleScreenShare()
+                    }
+                    CustomerScreenBroadcastPickerRepresentable {
+                        bumpControlsAutoHide()
+                        callCenter.toggleScreenShare()
+                    }
+                    .frame(width: 74, height: 30)
+                    .opacity(0.02)
+                }
+            }
+        }
+    }
+
     private func miniControlPill(icon: String, label: String, active: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            HStack(spacing: 4) {
+            HStack(spacing: 3.5) {
                 Image(systemName: icon)
-                    .font(.system(size: 11, weight: .bold))
+                    .font(.system(size: 10.5, weight: .bold))
                 Text(label)
-                    .font(.system(size: 11, weight: .bold))
+                    .font(.system(size: 10.5, weight: .bold))
                     .lineLimit(1)
-                    .minimumScaleFactor(0.8)
             }
+            .fixedSize(horizontal: true, vertical: false)
             .foregroundColor(active ? .black : .white)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 7)
+            .padding(.horizontal, 8.5)
+            .padding(.vertical, 6.5)
             .background(active ? Color.white : Color.white.opacity(0.16))
             .clipShape(Capsule())
         }
