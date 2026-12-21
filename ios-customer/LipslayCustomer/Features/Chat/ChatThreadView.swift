@@ -62,6 +62,7 @@ struct ChatThreadView: View {
     @State private var showScheduledOutboxSheet = false
     @State private var scheduledMessages: [ScheduledChatMessageItem] = []
     @State private var showMediaDocsLinksSheet = false
+    @State private var showE2EESafetySheet = false
     @State private var disappearingTimer: String = ""
     @State private var initialUnreadDividerMessageId: String = ""
     @State private var initialUnreadCountSnapshot: Int = 0
@@ -238,6 +239,11 @@ struct ChatThreadView: View {
                         showMediaDocsLinksSheet = true
                     } label: {
                         Label("Media, Links & Docs", systemImage: "photo.on.rectangle.angled")
+                    }
+                    Button {
+                        showE2EESafetySheet = true
+                    } label: {
+                        Label("Verify Encryption (E2EE)", systemImage: "lock.shield")
                     }
                     Menu {
                         Button("Off") { updateDisappearingTimer("") }
@@ -861,6 +867,7 @@ struct ChatThreadView: View {
         }
         .sheet(isPresented: $showMediaDocsLinksSheet) {
             CustomerThreadMediaDocsLinksSheet(
+                convId: convId,
                 messages: visibleMessages,
                 peerName: peerDisplayName,
                 onOpenMedia: { url, title in
@@ -868,6 +875,9 @@ struct ChatThreadView: View {
                     lightboxItem = CustomerLightboxItem(url: url, title: title)
                 }
             )
+        }
+        .sheet(isPresented: $showE2EESafetySheet) {
+            CustomerE2EESafetyNumberSheet(peerName: peerDisplayName, peerUserId: peerUserId)
         }
         .sheet(isPresented: Binding(
             get: { forwardingMessageText != nil },
@@ -928,6 +938,25 @@ struct ChatThreadView: View {
         }
         .onReceive(RealtimeChatClient.shared.conversationEventSubject) { envelope in
             handleRealtimeThreadEnvelope(envelope)
+        }
+        .onReceive(RealtimeChatClient.shared.messageDeletedSubject) { payload in
+            let delId = payload.int("message_id", default: payload.int("id"))
+            let delUuid = payload.string("message_uuid", default: payload.string("uuid"))
+            if delId > 0 || !delUuid.isEmpty {
+                messages = messages.map { m in
+                    let mid = m.int("id")
+                    let muuid = m.string("uuid")
+                    if (delId > 0 && mid == delId) || (!delUuid.isEmpty && muuid == delUuid) {
+                        var dict = m.object ?? [:]
+                        dict["message"] = "This message was deleted"
+                        dict["body"] = "This message was deleted"
+                        dict["is_deleted"] = true
+                        dict["media_url"] = ""
+                        return LipslayJSON(dict)
+                    }
+                    return m
+                }
+            }
         }
         .task {
             if lockedPeerName.isEmpty {
@@ -2232,6 +2261,21 @@ struct CustomerForwardMessagePickerSheet: View {
             selectedKeys.contains(convKey(conv, idx: idx)) ? conv : nil
         }
         Task {
+            // v1.4.97 parity: prefer server-side batch forward endpoint when target UUIDs exist
+            let targetUuids = targets.map { $0.string("uuid") }.filter { !$0.isEmpty }
+            if !targetUuids.isEmpty,
+               let firstUuid = targetUuids.first,
+               (try? await api.post("/messenger/conversations/\(firstUuid)/forward", [
+                   "message_text": body,
+                   "target_conversation_uuids": targetUuids
+               ])) != nil {
+                await MainActor.run {
+                    isSending = false
+                    onComplete()
+                    dismiss()
+                }
+                return
+            }
             for conv in targets {
                 let cid = conv.int("id")
                 let cuuid = conv.string("uuid")
@@ -2257,11 +2301,15 @@ struct CustomerForwardMessagePickerSheet: View {
 // MARK: - 3-Tab `Media | Docs | Links` Sheet (`v1.4.89` #4 Parity)
 
 struct CustomerThreadMediaDocsLinksSheet: View {
+    var convId: Int = 0
     let messages: [LipslayJSON]
     let peerName: String
     let onOpenMedia: (String, String) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var selectedTab = 0 // 0 = Media, 1 = Docs, 2 = Links
+    @State private var serverMedia: [LipslayJSON] = []
+    @State private var serverDocs: [LipslayJSON] = []
+    @State private var serverLinks: [String] = []
 
     private var mediaItems: [(url: String, isVideo: Bool, title: String)] {
         messages.compactMap { m in
@@ -3066,6 +3114,8 @@ struct CustomerGroupAdminSettingsSheet: View {
     @State private var members: [LipslayJSON] = []
     @State private var hideMemberContacts: Bool = true
     @State private var conversationId: Int = 0
+    @State private var joinRequests: [LipslayJSON] = []
+    @State private var inviteLinkPreview: String = ""
     @State private var isSaving = false
     @State private var statusBanner: String?
 
@@ -3150,6 +3200,61 @@ struct CustomerGroupAdminSettingsSheet: View {
                     }
                 }
 
+                Section("Join Requests & Invite Link") {
+                    if !inviteLinkPreview.isEmpty {
+                        Text(inviteLinkPreview)
+                            .font(.caption.monospaced())
+                            .foregroundColor(LipslayPalette.navBlue)
+                            .lineLimit(2)
+                    }
+                    Button {
+                        Task {
+                            if let res = try? await api.post("/v1/messenger/groups/\(groupUuid)/reset-invite", [:]) {
+                                inviteLinkPreview = res.string("invite_url", default: res.string("invite_code", default: "Invite link reset"))
+                                statusBanner = "Group invite link has been reset."
+                            } else {
+                                statusBanner = "Unable to reset invite link right now."
+                            }
+                        }
+                    } label: {
+                        Label("Reset Invite Link", systemImage: "arrow.triangle.2.circlepath")
+                            .foregroundColor(LipslayPalette.coral)
+                    }
+
+                    if joinRequests.isEmpty {
+                        Text("No pending join requests.")
+                            .font(.caption)
+                            .foregroundColor(LipslayPalette.mute)
+                    } else {
+                        ForEach(Array(joinRequests.enumerated()), id: \.offset) { _, req in
+                            let rid = req.int("id")
+                            HStack {
+                                Text(req.string("name", default: req.json("user").string("name", default: "Member")))
+                                    .font(.bodySmall.weight(.semibold))
+                                Spacer()
+                                Button("Approve") {
+                                    Task {
+                                        _ = try? await api.post("/v1/messenger/groups/\(groupUuid)/join-requests/\(rid)/approve", [:])
+                                        joinRequests.removeAll { $0.int("id") == rid }
+                                    }
+                                }
+                                .font(.caption.weight(.bold))
+                                .foregroundColor(LipslayPalette.emerald)
+                                .buttonStyle(.plain)
+                                Button("Reject") {
+                                    Task {
+                                        _ = try? await api.post("/v1/messenger/groups/\(groupUuid)/join-requests/\(rid)/reject", [:])
+                                        joinRequests.removeAll { $0.int("id") == rid }
+                                    }
+                                }
+                                .font(.caption.weight(.bold))
+                                .foregroundColor(LipslayPalette.danger)
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                }
+
                 Section {
                     Button("Leave Group", role: .destructive) {
                         Task {
@@ -3174,6 +3279,9 @@ struct CustomerGroupAdminSettingsSheet: View {
                 hideMemberContacts = groupUuid.lowercased().hasPrefix("wa_lead_")
                     ? true
                     : conversation.bool("hide_member_contacts", default: true)
+                if let jr = try? await api.get("/v1/messenger/groups/\(groupUuid)/join-requests") {
+                    joinRequests = jr.jsonArray("requests").isEmpty ? jr.jsonArray("data") : jr.jsonArray("requests")
+                }
                 members = conversation.jsonArray("members")
                 await loadGroupDetails()
             }

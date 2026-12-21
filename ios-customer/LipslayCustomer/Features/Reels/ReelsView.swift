@@ -93,6 +93,7 @@ enum ReelH264VideoCompressor {
 enum ReelsFeedTab: String, CaseIterable, Identifiable {
     case forYou = "For You"
     case following = "Following"
+    case friends = "Friends"
 
     var id: String { rawValue }
 }
@@ -529,6 +530,8 @@ final class ReelsViewModel: ObservableObject {
             case .following:
                 let f = base.filter { $0.isFollowing }
                 return f.isEmpty ? base.filter { $0.isFollowing } : f
+            case .friends:
+                return base.filter { $0.isFollowing || (SessionStore.shared.userId > 0 && $0.authorId == SessionStore.shared.userId) }
             }
         }()
 
@@ -550,7 +553,13 @@ final class ReelsViewModel: ObservableObject {
         hasMorePages = true
         defer { isLoading = false }
 
-        let feedParam = feedTab == .following ? "&feed=following&following=1" : ""
+        let feedParam: String = {
+            switch feedTab {
+            case .following: return "&feed=following&following=1"
+            case .friends: return "&tab=friends&feed=friends"
+            case .forYou: return ""
+            }
+        }()
         do {
             let v2Root = try? await api.get("/reels/v2/feed?page=1&slim=1&compact=1\(feedParam)", ttlSeconds: forceRefresh ? 0 : 20)
             let v2Parsed = v2Root.map { Self.parseReels(from: $0, hd: isHDQuality) } ?? []
@@ -585,7 +594,13 @@ final class ReelsViewModel: ObservableObject {
         defer { isLoadingMore = false }
 
         let nextPage = currentPage + 1
-        let feedParam = feedTab == .following ? "&feed=following&following=1" : ""
+        let feedParam: String = {
+            switch feedTab {
+            case .following: return "&feed=following&following=1"
+            case .friends: return "&tab=friends&feed=friends"
+            case .forYou: return ""
+            }
+        }()
         let v2Root = try? await api.get("/reels/v2/feed?page=\(nextPage)&slim=1&compact=1\(feedParam)", ttlSeconds: 0)
         let v2Parsed = v2Root.map { Self.parseReels(from: $0, hd: isHDQuality) } ?? []
         let parsed: [BeautyReelItem]
@@ -3963,5 +3978,155 @@ struct CustomerReelsSearchSheet: View {
             )
         }
         matchedTags = tags
+    }
+}
+
+// MARK: - Creator Reels Analytics Sheet (v1.4.97/v1.4.98 LOCK-207 Parity)
+
+struct CustomerReelsAnalyticsSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var windowDays: Int = 7
+    @State private var isLoading: Bool = true
+    @State private var totalViews: Int = 0
+    @State private var totalLikes: Int = 0
+    @State private var totalComments: Int = 0
+    @State private var totalShares: Int = 0
+    @State private var topReels: [LipslayJSON] = []
+    @State private var statusMessage: String? = nil
+
+    private let api = AppEnvironment.shared.api
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: 16) {
+                    Picker("Timeframe", selection: $windowDays) {
+                        Text("Last 7 Days").tag(7)
+                        Text("Last 30 Days").tag(30)
+                    }
+                    .pickerStyle(.segmented)
+                    .padding(.horizontal, 16)
+                    .padding(.top, 8)
+                    .onChange(of: windowDays) { _, _ in
+                        Task { await loadAnalytics() }
+                    }
+
+                    if !SessionStore.shared.isLoggedIn {
+                        LipslayEmptyState(
+                            icon: "chart.bar.xaxis",
+                            title: "Sign in for Creator Analytics",
+                            subtitle: "View your Reel plays, likes, comments, shares, and top-performing videos."
+                        )
+                        .padding(.top, 36)
+                    } else if isLoading {
+                        ProgressView("Loading analytics…")
+                            .padding(.top, 48)
+                    } else {
+                        LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
+                            kpiCard("Total Views", value: "\(totalViews)", icon: "play.fill", color: LipslayPalette.navBlue)
+                            kpiCard("Total Likes", value: "\(totalLikes)", icon: "heart.fill", color: LipslayPalette.coral)
+                            kpiCard("Comments", value: "\(totalComments)", icon: "bubble.right.fill", color: LipslayPalette.emerald)
+                            kpiCard("Shares", value: "\(totalShares)", icon: "arrowshape.turn.up.right.fill", color: LipslayPalette.atelierGoldAccent)
+                        }
+                        .padding(.horizontal, 16)
+
+                        if let statusMessage {
+                            Text(statusMessage)
+                                .font(.caption)
+                                .foregroundColor(LipslayPalette.mute)
+                                .padding(.horizontal, 16)
+                        }
+
+                        if !topReels.isEmpty {
+                            VStack(alignment: .leading, spacing: 10) {
+                                Text("Top Performing Reels")
+                                    .font(.titleSmall)
+                                    .foregroundColor(LipslayPalette.ink)
+                                ForEach(Array(topReels.enumerated()), id: \.offset) { idx, row in
+                                    HStack(spacing: 12) {
+                                        Text("#\(idx + 1)")
+                                            .font(.caption.weight(.heavy))
+                                            .foregroundColor(LipslayPalette.coral)
+                                            .frame(width: 24)
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(row.string("caption", default: row.string("title", default: "Lipslay Reel")))
+                                                .font(.bodySmall.weight(.semibold))
+                                                .foregroundColor(LipslayPalette.ink)
+                                                .lineLimit(1)
+                                            Text("\(row.int("views_count", default: row.int("views"))) views • \(row.int("likes_count", default: row.int("likes"))) likes")
+                                                .font(.caption2)
+                                                .foregroundColor(LipslayPalette.mute)
+                                        }
+                                        Spacer()
+                                    }
+                                    .padding(12)
+                                    .background(LipslayPalette.surface2)
+                                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                }
+                            }
+                            .padding(.horizontal, 16)
+                        }
+                    }
+                }
+                .padding(.bottom, 28)
+            }
+            .background(LipslayPalette.pageBg.ignoresSafeArea())
+            .navigationTitle("Creator Analytics")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Done") { dismiss() }
+                }
+            }
+            .task {
+                await loadAnalytics()
+            }
+        }
+    }
+
+    private func kpiCard(_ title: String, value: String, icon: String, color: Color) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Image(systemName: icon)
+                .font(.system(size: 16, weight: .bold))
+                .foregroundColor(color)
+            Text(value)
+                .font(.system(size: 24, weight: .heavy))
+                .foregroundColor(LipslayPalette.ink)
+            Text(title)
+                .font(.caption)
+                .foregroundColor(LipslayPalette.mute)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(14)
+        .background(LipslayPalette.surface2)
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
+
+    private func loadAnalytics() async {
+        guard SessionStore.shared.isLoggedIn else {
+            isLoading = false
+            return
+        }
+        isLoading = true
+        defer { isLoading = false }
+        statusMessage = nil
+        let paths = [
+            "/v1/reels/creator/analytics?days=\(windowDays)",
+            "/reels/creator/analytics?days=\(windowDays)",
+            "/discover/reels/creator/analytics?days=\(windowDays)"
+        ]
+        for path in paths {
+            if let res = try? await api.get(path) {
+                let d = res.json("data").object != nil ? res.json("data") : res
+                let s = d.json("summary").object != nil ? d.json("summary") : d
+                totalViews = s.int("total_views", default: s.int("views"))
+                totalLikes = s.int("total_likes", default: s.int("likes"))
+                totalComments = s.int("total_comments", default: s.int("comments"))
+                totalShares = s.int("total_shares", default: s.int("shares"))
+                topReels = !d.jsonArray("top_reels").isEmpty ? d.jsonArray("top_reels") : d.jsonArray("reels")
+                return
+            }
+        }
+        statusMessage = "Publish a Reel to start tracking live engagement insights."
     }
 }

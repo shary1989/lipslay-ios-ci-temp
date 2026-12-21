@@ -527,6 +527,46 @@ final class LipslayCameraStudioController: NSObject, ObservableObject {
         }
     }
 
+    enum StudioColorFilter: String, CaseIterable, Identifiable {
+        case original = "Original"
+        case warm = "Warm"
+        case noir = "Noir"
+        case vivid = "Vivid"
+        case rose = "Rose"
+        var id: String { rawValue }
+    }
+
+    @Published var selectedFilter: StudioColorFilter = .original
+    @Published var focusIndicatorPoint: CGPoint? = nil
+
+    func focus(at devicePoint: CGPoint, viewPoint: CGPoint) {
+        focusIndicatorPoint = viewPoint
+        let box = self.box
+        sessionQueue.async {
+            guard let device = box.currentVideoInput?.device else { return }
+            do {
+                try device.lockForConfiguration()
+                if device.isFocusPointOfInterestSupported {
+                    device.focusPointOfInterest = devicePoint
+                    device.focusMode = .autoFocus
+                }
+                if device.isExposurePointOfInterestSupported {
+                    device.exposurePointOfInterest = devicePoint
+                    device.exposureMode = .autoExpose
+                }
+                device.unlockForConfiguration()
+            } catch {
+                // Ignore unsupported focus point
+            }
+        }
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 1_200_000_000)
+            if self?.focusIndicatorPoint == viewPoint {
+                self?.focusIndicatorPoint = nil
+            }
+        }
+    }
+
     nonisolated private static func applyBeautyGlowFilter(to data: Data) -> Data {
         guard let ciImage = CIImage(data: data) else { return data }
         let context = CIContext(options: nil)
@@ -636,18 +676,36 @@ struct LipslayCameraStudioView: View {
 
             // Live Camera Viewfinder or Simulator Studio Backdrop
             if controller.isHardwareAvailable {
-                CameraPreviewContainer(session: controller.captureSession, framingMode: controller.framingMode)
-                    .scaleEffect(controller.framingMode == .nat ? 1.06 : 1.0)
-                    .ignoresSafeArea()
-                    .gesture(
-                        MagnificationGesture()
-                            .onChanged { val in
-                                controller.handlePinchChanged(val)
-                            }
-                            .onEnded { _ in
-                                controller.handlePinchEnded()
-                            }
-                    )
+                GeometryReader { camGeo in
+                    ZStack {
+                        CameraPreviewContainer(session: controller.captureSession, framingMode: controller.framingMode)
+                            .scaleEffect(controller.framingMode == .nat ? 1.06 : 1.0)
+                            .colorMultiply(filterTint(for: controller.selectedFilter))
+                            .saturation(controller.selectedFilter == .noir ? 0.0 : (controller.selectedFilter == .vivid ? 1.35 : 1.0))
+                        if let pt = controller.focusIndicatorPoint {
+                            RoundedRectangle(cornerRadius: 6)
+                                .stroke(Color(hex: 0xFACC15), lineWidth: 2)
+                                .frame(width: 64, height: 64)
+                                .position(pt)
+                        }
+                    }
+                    .contentShape(Rectangle())
+                    .onTapGesture { location in
+                        let nx = max(0, min(1, location.x / max(1, camGeo.size.width)))
+                        let ny = max(0, min(1, location.y / max(1, camGeo.size.height)))
+                        controller.focus(at: CGPoint(x: nx, y: ny), viewPoint: location)
+                    }
+                }
+                .ignoresSafeArea()
+                .gesture(
+                    MagnificationGesture()
+                        .onChanged { val in
+                            controller.handlePinchChanged(val)
+                        }
+                        .onEnded { _ in
+                            controller.handlePinchEnded()
+                        }
+                )
             } else {
                 LinearGradient(
                     colors: [Color(hex: 0x1E1B4B), Color(hex: 0x4C0519), Color(hex: 0x090D16)],
@@ -751,6 +809,16 @@ struct LipslayCameraStudioView: View {
     }
 
     // MARK: - Live Controls Overlay
+
+    private func filterTint(for filter: LipslayCameraStudioController.StudioColorFilter) -> Color {
+        switch filter {
+        case .original: return .white
+        case .warm: return Color(red: 1.0, green: 0.90, blue: 0.78)
+        case .noir: return Color(white: 0.95)
+        case .vivid: return Color(red: 1.0, green: 0.96, blue: 0.98)
+        case .rose: return Color(red: 1.0, green: 0.84, blue: 0.88)
+        }
+    }
 
     private var liveStudioControlsOverlay: some View {
         VStack(spacing: 14) {
@@ -908,6 +976,30 @@ struct LipslayCameraStudioView: View {
                             }
                         }
                     }
+                }
+            }
+
+            // Live Filter LUT Strip (Original | Warm | Noir | Vivid | Rose)
+            if !controller.isRecording {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(LipslayCameraStudioController.StudioColorFilter.allCases) { f in
+                            let active = controller.selectedFilter == f
+                            Button {
+                                controller.selectedFilter = f
+                            } label: {
+                                Text(f.rawValue)
+                                    .font(.system(size: 11, weight: .bold))
+                                    .foregroundColor(active ? .black : .white)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 5)
+                                    .background(active ? Color(hex: 0xFDE047) : Color.black.opacity(0.45))
+                                    .clipShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.horizontal, 18)
                 }
             }
 

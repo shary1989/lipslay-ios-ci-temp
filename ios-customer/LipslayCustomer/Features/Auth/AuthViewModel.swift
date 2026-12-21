@@ -17,6 +17,12 @@ final class AuthViewModel: ObservableObject {
     @Published var isRegister = false
     @Published var signInMethod: SignInMethod = .email
     @Published var otpSent = false
+    @Published var emailOtpSent = false
+    @Published var useEmailOtp = false
+    @Published var simVerifyToken = ""
+    @Published var whatsappInstantVerifyUrl = ""
+    @Published var accountExists: Bool? = nil
+    @Published var accountFirstName = ""
     @Published var forgot = false
     @Published var resetStep = 1
     @Published var resetMessage: String?
@@ -88,20 +94,32 @@ final class AuthViewModel: ObservableObject {
         }
     }
 
-    // MARK: - Phone OTP Login / Signup
+    // MARK: - Phone OTP Login / Signup (v1.4.95/v1.4.96 WhatsApp SIM Loopback + SMS AutoFill)
 
-    func sendPhoneOtp(numberE164: String) async -> Bool {
+    func sendPhoneOtp(numberE164: String, preferSms: Bool = false) async -> Bool {
         isBusy = true
         errorMessage = nil
         defer { isBusy = false }
-        let payload: [String: Any] = ["phone": numberE164, "number": numberE164, "number_e164": numberE164]
-        let paths = ["/auth/otp/send", "/v1/auth/otp/send", "/customer-phone-otp/send"]
+        var payload: [String: Any] = ["phone": numberE164, "number": numberE164, "number_e164": numberE164]
+        if preferSms { payload["prefer_sms"] = true }
+        let paths = ["/auth/phone/send-otp", "/auth/otp/send", "/v1/auth/otp/send", "/customer-phone-otp/send"]
         var lastError: Error?
         for path in paths {
             do {
-                _ = try await api.post(path, payload)
+                let res = try await api.post(path, payload)
+                simVerifyToken = res.string("sim_verify_token")
+                whatsappInstantVerifyUrl = res.string("whatsapp_instant_verify_url")
+                if res.raw != nil, let dict = res.object {
+                    if let ex = dict["account_exists"] as? Bool { accountExists = ex }
+                    else if let exInt = dict["account_exists"] as? Int { accountExists = exInt != 0 }
+                }
+                accountFirstName = res.string("account_first_name")
                 otpSent = true
-                resetMessage = "Verification code sent to \(numberE164)."
+                if accountExists == true && !accountFirstName.isEmpty {
+                    resetMessage = "Welcome back, \(accountFirstName)! Code sent to \(numberE164)."
+                } else {
+                    resetMessage = "Verification code sent to \(numberE164)."
+                }
                 return true
             } catch {
                 lastError = error
@@ -111,37 +129,102 @@ final class AuthViewModel: ObservableObject {
         return false
     }
 
-    func verifyPhoneOtp(numberE164: String, code: String, referralCode: String = "") async -> Bool {
-        isBusy = true
-        errorMessage = nil
-        defer { isBusy = false }
+    /// Returns `true` when authenticated; returns `false` with `errorMessage == nil` when polling `sim_verify_token` is still pending.
+    func verifyPhoneOtp(numberE164: String, code: String = "", simVerifyToken: String? = nil, referralCode: String = "") async -> Bool {
+        let isSimPoll = !(simVerifyToken ?? "").isEmpty && code.isEmpty
+        if !isSimPoll {
+            isBusy = true
+            errorMessage = nil
+        }
+        defer { if !isSimPoll { isBusy = false } }
         var payload: [String: Any] = [
             "phone": numberE164,
             "number": numberE164,
-            "number_e164": numberE164,
-            "otp": code,
-            "code": code
+            "number_e164": numberE164
         ]
+        if let st = simVerifyToken, !st.isEmpty {
+            payload["sim_verify_token"] = st
+        }
+        if !code.isEmpty {
+            payload["otp"] = code
+            payload["code"] = code
+        }
         let cleanRef = referralCode.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
         if !cleanRef.isEmpty {
             payload["referral_code"] = cleanRef
             payload["invite_code"] = cleanRef
         }
-        let paths = ["/auth/otp/verify", "/v1/auth/otp/verify", "/customer-phone-otp/verify"]
+        let paths = ["/auth/phone/verify-otp", "/auth/otp/verify", "/v1/auth/otp/verify", "/customer-phone-otp/verify"]
         var lastError: Error?
         for path in paths {
             do {
                 let obj = try await api.post(path, payload)
+                if obj.bool("pending") && obj.string("token").isEmpty && obj.string("access_token").isEmpty {
+                    return false
+                }
                 try persistSession(obj)
                 otpSent = false
+                self.simVerifyToken = ""
+                self.whatsappInstantVerifyUrl = ""
                 authenticated = true
                 return true
             } catch {
                 lastError = error
             }
         }
-        errorMessage = lastError.map { Self.userMessage($0) } ?? "Invalid or expired OTP code."
+        if !isSimPoll {
+            errorMessage = lastError.map { Self.userMessage($0) } ?? "Invalid or expired OTP code."
+        }
         return false
+    }
+
+    // MARK: - Passwordless Email OTP (v1.4.96 Parity)
+
+    func sendEmailOtp(email: String) async -> Bool {
+        isBusy = true
+        errorMessage = nil
+        defer { isBusy = false }
+        let clean = email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !clean.isEmpty, clean.contains("@") else {
+            errorMessage = "Please enter a valid email address."
+            return false
+        }
+        do {
+            let res = try await api.post("/auth/email/send-otp", ["email": clean])
+            if let dict = res.object, let ex = dict["account_exists"] as? Bool { accountExists = ex }
+            accountFirstName = res.string("account_first_name")
+            emailOtpSent = true
+            resetMessage = accountExists == true && !accountFirstName.isEmpty
+                ? "Welcome back, \(accountFirstName)! Check \(clean) for your 6-digit code."
+                : "6-digit sign-in code sent to \(clean)."
+            return true
+        } catch {
+            errorMessage = Self.userMessage(error)
+            return false
+        }
+    }
+
+    func verifyEmailOtp(email: String, code: String, referralCode: String = "") async -> Bool {
+        isBusy = true
+        errorMessage = nil
+        defer { isBusy = false }
+        let clean = email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        var payload: [String: Any] = ["email": clean, "code": code, "otp": code]
+        let cleanRef = referralCode.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        if !cleanRef.isEmpty {
+            payload["referral_code"] = cleanRef
+            payload["invite_code"] = cleanRef
+        }
+        do {
+            let obj = try await api.post("/auth/email/verify-otp", payload)
+            try persistSession(obj)
+            emailOtpSent = false
+            authenticated = true
+            return true
+        } catch {
+            errorMessage = Self.userMessage(error)
+            return false
+        }
     }
 
     // MARK: - Google & Sign in with Apple

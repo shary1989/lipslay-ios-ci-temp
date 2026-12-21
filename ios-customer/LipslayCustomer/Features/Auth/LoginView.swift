@@ -20,6 +20,9 @@ struct LoginView: View {
     @State private var referralCode = ""
     @State private var showPassword = false
     @State private var selectedCountry = CountryCode.ae
+    @State private var awaitingWhatsAppVerify = false
+    @State private var waPollCount = 0
+    @Environment(\.scenePhase) private var scenePhase
 
     init(vm: AuthViewModel, onGuest: @escaping () -> Void) {
         self.vm = vm
@@ -121,13 +124,97 @@ struct LoginView: View {
                         field("Referral / Invite Code (Optional, e.g. VIP30)", text: $referralCode)
                     } else if vm.signInMethod == .phoneOtp {
                         phoneInputRow
+                        if let exists = vm.accountExists, vm.otpSent {
+                            Text(
+                                exists
+                                    ? (vm.accountFirstName.isEmpty ? "Welcome back! Enter your code or verify via WhatsApp." : "Welcome back, \(vm.accountFirstName)!")
+                                    : "New account will be created automatically — no password needed."
+                            )
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(LipslayPalette.emerald)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        }
                         if vm.otpSent {
-                            field("6-digit OTP verification code", text: $otpCode, keyboard: .numberPad)
+                            if !vm.whatsappInstantVerifyUrl.isEmpty,
+                               let waUrl = URL(string: vm.whatsappInstantVerifyUrl) {
+                                Button {
+                                    awaitingWhatsAppVerify = true
+                                    waPollCount = 0
+                                    UIApplication.shared.open(waUrl)
+                                } label: {
+                                    HStack(spacing: 8) {
+                                        Image(systemName: "message.fill")
+                                        Text(awaitingWhatsAppVerify ? "Checking WhatsApp Verification…" : "1-Tap Instant Verify via WhatsApp")
+                                    }
+                                    .font(.system(size: 13.5, weight: .bold))
+                                    .foregroundColor(.white)
+                                    .frame(maxWidth: .infinity)
+                                    .frame(height: 44)
+                                    .background(Color(hex: 0x16A34A))
+                                    .clipShape(RoundedRectangle(cornerRadius: Radius.xs, style: .continuous))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            TextField("6-digit OTP verification code", text: $otpCode)
+                                .textFieldStyle(.plain)
+                                .keyboardType(.numberPad)
+                                .textContentType(.oneTimeCode)
+                                .autocapitalization(.none)
+                                .disableAutocorrection(true)
+                                .padding(.horizontal, 16)
+                                .frame(height: 50)
+                                .background(LipslayPalette.surface2)
+                                .clipShape(RoundedRectangle(cornerRadius: Radius.xs))
+                            Button {
+                                Task { _ = await vm.sendPhoneOtp(numberE164: resolvedE164(), preferSms: true) }
+                            } label: {
+                                Text("Resend via SMS instead")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundColor(LipslayPalette.navBlue)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .trailing)
                         }
                         field("Referral Code (Optional for new accounts)", text: $referralCode)
                     } else if vm.signInMethod == .email {
                         field("Email or mobile number", text: $identifier, keyboard: .emailAddress)
-                        passwordInputRow
+                        if vm.useEmailOtp {
+                            if vm.emailOtpSent {
+                                TextField("6-digit email verification code", text: $otpCode)
+                                    .textFieldStyle(.plain)
+                                    .keyboardType(.numberPad)
+                                    .textContentType(.oneTimeCode)
+                                    .autocapitalization(.none)
+                                    .disableAutocorrection(true)
+                                    .padding(.horizontal, 16)
+                                    .frame(height: 50)
+                                    .background(LipslayPalette.surface2)
+                                    .clipShape(RoundedRectangle(cornerRadius: Radius.xs))
+                            }
+                            Button {
+                                vm.useEmailOtp = false
+                                vm.emailOtpSent = false
+                                vm.errorMessage = nil
+                                vm.resetMessage = nil
+                            } label: {
+                                Text("Use password instead")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundColor(LipslayPalette.navBlue)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .trailing)
+                        } else {
+                            passwordInputRow
+                            Button {
+                                vm.useEmailOtp = true
+                                vm.emailOtpSent = false
+                                vm.errorMessage = nil
+                                vm.resetMessage = nil
+                            } label: {
+                                Text("Sign in with Email OTP (No Password)")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundColor(LipslayPalette.emerald)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .trailing)
+                        }
                     } else {
                         phoneInputRow
                         passwordInputRow
@@ -233,8 +320,21 @@ struct LoginView: View {
         }
         .onChange(of: vm.authenticated) { _, authed in
             if authed {
+                awaitingWhatsAppVerify = false
                 UserDefaults.standard.removeObject(forKey: "pending_referral_code")
                 onGuest()
+            }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active && awaitingWhatsAppVerify && !vm.simVerifyToken.isEmpty && waPollCount < 8 {
+                waPollCount += 1
+                Task {
+                    let ok = await vm.verifyPhoneOtp(numberE164: resolvedE164(), simVerifyToken: vm.simVerifyToken, referralCode: referralCode)
+                    if ok {
+                        awaitingWhatsAppVerify = false
+                        onGuest()
+                    }
+                }
             }
         }
     }
@@ -322,6 +422,9 @@ struct LoginView: View {
         if vm.signInMethod == .phoneOtp {
             return vm.otpSent ? "Verify OTP & Sign In" : "Send OTP Code"
         }
+        if vm.signInMethod == .email && vm.useEmailOtp {
+            return vm.emailOtpSent ? "Verify Email Code & Sign In" : "Send Email OTP"
+        }
         return "Sign In"
     }
 
@@ -365,6 +468,13 @@ struct LoginView: View {
                 if ok {
                     BiometricService.shared.saveCredentials(username: e164, password: password)
                     onGuest()
+                }
+            } else if vm.signInMethod == .email && vm.useEmailOtp {
+                if !vm.emailOtpSent {
+                    _ = await vm.sendEmailOtp(email: identifier)
+                } else {
+                    let ok = await vm.verifyEmailOtp(email: identifier, code: otpCode, referralCode: referralCode)
+                    if ok { onGuest() }
                 }
             } else {
                 let ok = await vm.login(username: identifier, password: password)
@@ -425,6 +535,7 @@ struct LoginView: View {
 
     @MainActor
     private func signInWithGoogle() async {
+        // v1.4.96 parity: strictly native in-app Google Sign-In for Customer App (no external browser redirect).
         if GoogleSignInService.hasValidIOSClientID,
            let presenter = StripeService.topViewController() {
             do {
@@ -436,14 +547,11 @@ struct LoginView: View {
                 }
                 return
             } catch {
-                // Fall through to web OAuth fallback
+                vm.errorMessage = "Google Sign-In cancelled or unavailable. Try Email/Phone OTP above."
+                return
             }
         }
-        let ok = await vm.startWebGoogleFallback()
-        if ok {
-            BiometricService.shared.recordLoginOrActivity()
-            onGuest()
-        }
+        vm.errorMessage = "Native Google Sign-In is unavailable on this build. Use Sign in with Apple or Phone/Email OTP above."
     }
 }
 

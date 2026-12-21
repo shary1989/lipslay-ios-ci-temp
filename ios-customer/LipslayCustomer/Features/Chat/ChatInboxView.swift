@@ -48,6 +48,7 @@ struct ChatInboxView: View {
     @State private var isLoading = false
     @State private var error: String?
     @State private var searchQuery = ""
+    @FocusState private var isSearchFocused: Bool
     @State private var searchMode = "Local" // "Local" or "Specialists"
     @State private var selectedFilter = "All"
 
@@ -155,11 +156,37 @@ struct ChatInboxView: View {
         return result
     }
 
+    static func isInternalSystemTag(_ raw: String) -> Bool {
+        let lower = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let prefixes = [
+            "grp_uuid:", "grp_id:", "pinned_by_", "deleted_by_", "muted_by_",
+            "cleared_by_", "cleared_at_", "archived_by_", "ops_desk_", "ops_dispatch"
+        ]
+        return prefixes.contains(where: { lower.hasPrefix($0) })
+    }
+
+    static func isGhostOrTestStoryAccount(_ item: LipslayJSON) -> Bool {
+        let u = item.json("user")
+        let name = [item.string("user_name"), u.string("name"), item.string("author_name")]
+            .first(where: { !$0.isEmpty })?.lowercased().trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let email = u.string("email", default: item.string("email")).lowercased()
+        let badTokens = ["qa test", "reviewer test", "customer app (", "website guest", "ls_"]
+        if name == "qa" || name == "test" || badTokens.contains(where: { name.contains($0) }) { return true }
+        if email.contains("@device.lipslay") || email.contains("@chat.lipslay") { return true }
+        return false
+    }
+
+    static func isCrmBulkContactName(_ raw: String) -> Bool {
+        let u = raw.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        return u.hasPrefix("LS_") || u.hasPrefix("LS DXB") || u.hasPrefix("LS SHJ") || u.hasPrefix("LS AUH") || u.hasPrefix("LS AJM")
+    }
+
     // LOCK-147 Pillar 2: Filter out status items older than 24 hours & group into multi-item user bundles
     private var activeStories24h: [LipslayJSON] {
         let now = Date().timeIntervalSince1970
         let iso = ISO8601DateFormatter()
         return stories.filter { s in
+            if Self.isGhostOrTestStoryAccount(s) { return false }
             let raw = s.string("created_at")
             if raw.isEmpty { return true }
             if let dt = iso.date(from: raw) {
@@ -1246,8 +1273,10 @@ struct ChatInboxView: View {
     // MARK: - Authenticated Inbox Content
 
     private var authenticatedInboxContent: some View {
-        VStack(spacing: 0) {
-            // Stories / 24h Status Carousel (LOCK-147 Pillar 2 + LOCK-152..157: Server sync via /messenger/status & Hold-to-Pause Viewer)
+        let collapseHeaderForSearch = isSearchFocused || !searchQuery.isEmpty
+        return VStack(spacing: 0) {
+            // Stories / 24h Status Carousel (collapsed when searching / IME open — v1.4.94 parity)
+            if !collapseHeaderForSearch {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 14) {
                     Button {
@@ -1301,14 +1330,17 @@ struct ChatInboxView: View {
                 .padding(.horizontal, 16)
                 .padding(.bottom, 8)
             }
+            }
 
             // AI Prompt Pill Bar ("Ask Lipslay AI or search services...")
+            if !collapseHeaderForSearch {
             ChatInboxAiPromptBarView { prompt in
                 LipslayAiConciergeSheet.stashInitialPrompt(prompt)
                 activeInboxSheet = .aiConcierge
             }
             .padding(.horizontal, 16)
             .padding(.bottom, 8)
+            }
 
             // Compact 40pt Pill Search Bar + Local/Specialists Toggle (LOCK-141/142)
             HStack(spacing: 8) {
@@ -1322,6 +1354,7 @@ struct ChatInboxView: View {
                     )
                     .font(.subheadline)
                     .textInputAutocapitalization(.never)
+                    .focused($isSearchFocused)
                     .onChange(of: searchQuery) { _, q in
                         if searchMode == "Specialists" && q.count >= 2 {
                             Task { await searchSpecialists(query: q) }
@@ -1365,6 +1398,7 @@ struct ChatInboxView: View {
             .padding(.horizontal, 16)
 
             // Mutually Exclusive Filter Pills with Deduplicated Counts (LOCK-142 + LOCK-143)
+            if !collapseHeaderForSearch {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 7) {
                     ForEach(filters, id: \.self) { f in
@@ -1422,6 +1456,7 @@ struct ChatInboxView: View {
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 8)
+            }
             }
 
             ScrollView {
@@ -1749,9 +1784,19 @@ struct ChatInboxView: View {
         if !silent && conversations.isEmpty { isLoading = true }
         defer { if !silent { isLoading = false } }
         var combined: [LipslayJSON] = []
-        if let v1Obj = try? await api.get("/v1/chat/conversations") {
-            let v1List = v1Obj.jsonArray("data").isEmpty ? v1Obj.jsonArray("conversations") : v1Obj.jsonArray("data")
-            combined.append(contentsOf: v1List)
+        var skippedViaETag = false
+        if let etagResult = try? await api.getWithETag("/v1/chat/conversations", etagKey: "customer_inbox_v2") {
+            switch etagResult {
+            case .notModified:
+                skippedViaETag = true
+            case .modified(let v1Obj):
+                let v1List = v1Obj.jsonArray("data").isEmpty ? v1Obj.jsonArray("conversations") : v1Obj.jsonArray("data")
+                combined.append(contentsOf: v1List)
+            }
+        }
+        if silent && skippedViaETag && !conversations.isEmpty {
+            error = nil
+            return
         }
         if let msgObj = try? await api.get("/messenger/inbox") {
             let msgList = msgObj.jsonArray("conversations").isEmpty ? msgObj.jsonArray("data") : msgObj.jsonArray("conversations")
@@ -2159,7 +2204,7 @@ struct ConversationRow: View {
                         .font(.system(size: 13, weight: hasDraft ? .semibold : .regular))
                         .foregroundColor(
                             hasDraft
-                            ? Color(hex: 0xE11D48)
+                            ? Color(hex: 0x059669)
                             : (isMissedCallSnippet ? LipslayPalette.danger : (unread > 0 ? LipslayPalette.ink : LipslayPalette.mute))
                         )
                         .lineLimit(1)
@@ -3254,6 +3299,8 @@ struct CustomerContactsAndNewChatSheet: View {
     @State private var activeSheet: ActiveContactsSheet? = nil
     @State private var showContactsSettingsAlert = false
     @State private var addingFriendIds: Set<Int> = []
+    @State private var renameTarget: (userId: Int, phone: String, currentName: String)? = nil
+    @State private var renameInput: String = ""
     @State private var statusBanner: String? = nil
 
     private let api = AppEnvironment.shared.api
@@ -3539,6 +3586,19 @@ struct CustomerContactsAndNewChatSheet: View {
                                         }
 
                                         Button {
+                                            renameInput = displayName
+                                            renameTarget = (userId: uid, phone: phone, currentName: displayName)
+                                        } label: {
+                                            Image(systemName: "pencil")
+                                                .font(.system(size: 11, weight: .bold))
+                                                .foregroundColor(LipslayPalette.navBlue)
+                                                .frame(width: 28, height: 28)
+                                                .background(LipslayPalette.surface2)
+                                                .clipShape(Circle())
+                                        }
+                                        .buttonStyle(.plain)
+
+                                        Button {
                                             Task { await openCall(userId: uid, name: displayName, avatar: avatar, video: false) }
                                         } label: {
                                             Image(systemName: "phone.fill")
@@ -3669,6 +3729,38 @@ struct CustomerContactsAndNewChatSheet: View {
             } message: {
                 Text("Contacts permission is turned off in iOS Settings. Open iOS Settings to enable Contacts access for Lipslay.")
             }
+            .alert(
+                "Rename Saved Friend",
+                isPresented: Binding(
+                    get: { renameTarget != nil },
+                    set: { if !$0 { renameTarget = nil } }
+                )
+            ) {
+                TextField("Alias / Display Name", text: $renameInput)
+                Button("Save") {
+                    if let target = renameTarget {
+                        let newName = renameInput.trimmingCharacters(in: .whitespacesAndNewlines)
+                        renameTarget = nil
+                        if !newName.isEmpty {
+                            Task {
+                                let parts = newName.split(separator: " ", maxSplits: 1).map(String.init)
+                                _ = try? await api.post("/v1/chat/contacts", [
+                                    "first_name": parts.first ?? newName,
+                                    "last_name": parts.count > 1 ? parts[1] : "",
+                                    "phone": target.phone,
+                                    "contact_user_id": target.userId
+                                ])
+                                api.invalidateMemoryCache(prefix: "/v1/core-chat/contacts-circle")
+                                statusBanner = "Renamed to \(newName)"
+                                await loadContactsCircleAndDirectory()
+                            }
+                        }
+                    }
+                }
+                Button("Cancel", role: .cancel) { renameTarget = nil }
+            } message: {
+                Text("Update how this friend appears in your Lipslay Contacts.")
+            }
             .task {
                 isLoading = true
                 // LOCK-147 Pillar 5: Populate local device contacts immediately if already authorized
@@ -3726,7 +3818,7 @@ struct CustomerContactsAndNewChatSheet: View {
             for entry in deviceEntries.prefix(1500) {
                 let nm = (entry["name"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                 let ph = (entry["phone"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                if !ph.isEmpty && !nm.uppercased().hasPrefix("LS_") {
+                if !ph.isEmpty && !ChatInboxView.isCrmBulkContactName(nm) {
                     phoneEntries.append(["name": nm, "phone": ph])
                 }
             }
@@ -3839,14 +3931,13 @@ struct CustomerMyQrCodeSheet: View {
     private let context = CIContext()
 
     private var qrUrlString: String {
-        let phone = session.phone.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !phone.isEmpty {
-            let clean = phone.filter { $0.isNumber || $0 == "+" }
-            return "https://lipslay.ae/c/\(clean)"
-        }
         let uid = session.userId
-        return uid > 0 ? "https://lipslay.ae/r/LIPS\(uid)" : "https://lipslay.ae"
+        if uid > 0 {
+            return "https://lipslay.ae/chat/LIPS\(uid)"
+        }
+        return "https://lipslay.ae"
     }
+    @State private var copiedQrLink = false
 
     private var qrImage: UIImage? {
         let filter = CIFilter.qrCodeGenerator()
@@ -3885,14 +3976,31 @@ struct CustomerMyQrCodeSheet: View {
                     .font(.caption.monospaced())
                     .foregroundColor(LipslayPalette.navBlue)
 
-                ShareLink(item: qrUrlString) {
-                    Label("Share My Chat Link", systemImage: "square.and.arrow.up")
-                        .font(.titleSmall)
-                        .foregroundColor(.white)
-                        .padding(.horizontal, 24)
-                        .padding(.vertical, 12)
-                        .background(LipslayPalette.coral)
-                        .clipShape(Capsule())
+                HStack(spacing: 12) {
+                    Button {
+                        UIPasteboard.general.string = qrUrlString
+                        withAnimation(.easeInOut(duration: 0.2)) { copiedQrLink = true }
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
+                            withAnimation(.easeOut(duration: 0.2)) { copiedQrLink = false }
+                        }
+                    } label: {
+                        Label(copiedQrLink ? "Copied!" : "Copy Link", systemImage: copiedQrLink ? "checkmark" : "doc.on.doc")
+                            .font(.titleSmall)
+                            .foregroundColor(LipslayPalette.ink)
+                            .padding(.horizontal, 18)
+                            .padding(.vertical, 12)
+                            .background(LipslayPalette.surface2)
+                            .clipShape(Capsule())
+                    }
+                    ShareLink(item: qrUrlString) {
+                        Label("Share My Chat Link", systemImage: "square.and.arrow.up")
+                            .font(.titleSmall)
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 20)
+                            .padding(.vertical, 12)
+                            .background(LipslayPalette.coral)
+                            .clipShape(Capsule())
+                    }
                 }
                 Spacer()
             }

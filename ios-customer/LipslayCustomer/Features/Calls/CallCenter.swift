@@ -186,6 +186,7 @@ final class CallCenter: NSObject, ObservableObject {
     private var iceDisconnectRecoveryTask: Task<Void, Never>?
     private var sessionRenewalTask: Task<Void, Never>?
     private var terminalClearTask: Task<Void, Never>?
+    private var incomingExpiryTask: Task<Void, Never>?
     private var outgoingDialTask: Task<Void, Never>?
     private var ringtonePlayer: AVAudioPlayer?
     private var routeObserver: NSObjectProtocol?
@@ -1007,6 +1008,19 @@ final class CallCenter: NSObject, ObservableObject {
             playRingtone(mode: .incomingRingtone)
         }
         startSignalWatcher(for: session.callId, isOutgoing: false)
+        // v1.4.94 parity: auto-expire stale unanswered incoming calls after 45s
+        incomingExpiryTask?.cancel()
+        let expiringCallId = session.callId
+        incomingExpiryTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 45_000_000_000)
+            guard !Task.isCancelled, let self else { return }
+            if self.incomingSession?.callId == expiringCallId && self.activeSession == nil {
+                self.stopRingtone()
+                CallKitProvider.shared.endCurrentCall()
+                self.clear()
+                NotificationCenter.default.post(name: .lipslayCallHistoryDidChange, object: nil)
+            }
+        }
     }
 
     private func handleSessionTransition(oldActive: CallSession?, newActive: CallSession?) {
@@ -1174,11 +1188,16 @@ final class CallCenter: NSObject, ObservableObject {
     }
 
     private func performDecline(notifyCallKit: Bool) {
+        // v1.4.94 parity: clear incoming UI & ringtone immediately before network signaling
+        incomingExpiryTask?.cancel()
+        incomingExpiryTask = nil
+        let session = incomingSession ?? activeSession
         stopRingtone()
         if notifyCallKit {
             CallKitProvider.shared.endCurrentCall()
         }
-        let session = incomingSession ?? activeSession
+        clear()
+        updateScreenWakeAndProximityPolicy()
         if let session, !session.callId.isEmpty, !session.callId.hasPrefix("dialing_") {
             let cid = session.callId
             markCallHandled(cid)
@@ -1192,7 +1211,6 @@ final class CallCenter: NSObject, ObservableObject {
                 }
             }
         }
-        clear()
     }
 
     func end() {

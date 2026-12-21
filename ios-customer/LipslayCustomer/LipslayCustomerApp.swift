@@ -186,6 +186,10 @@ struct CustomerDebugUITourHostView: View {
             CustomerAddContactSheet(onSavedAndOpenChat: { _ in })
         case "my_qr":
             CustomerMyQrCodeSheet()
+        case "e2ee_safety":
+            CustomerE2EESafetyNumberSheet(peerName: "Lipslay Concierge", peerUserId: 12394)
+        case "reels_analytics":
+            CustomerReelsAnalyticsSheet()
         case "webrtc_call":
             ActiveCallView(
                 session: CallSession(

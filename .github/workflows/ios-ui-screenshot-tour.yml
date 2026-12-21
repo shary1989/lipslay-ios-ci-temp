@@ -159,6 +159,8 @@ jobs:
                 "20_customer_contacts_circle|contacts_circle|light|3"
                 "21_customer_add_contact_paste|add_contact|light|3"
                 "22_customer_my_qr_code|my_qr|dark|3"
+                "23_customer_e2ee_safety_number|e2ee_safety|light|3"
+                "24_customer_reels_analytics|reels_analytics|light|3"
               )
               ;;
             staff)

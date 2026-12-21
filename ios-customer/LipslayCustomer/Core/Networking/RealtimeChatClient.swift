@@ -45,6 +45,7 @@ final class RealtimeChatClient: NSObject, ObservableObject {
 
     /// Broadcast subjects for decoupled SwiftUI / ViewModel listeners.
     let inboxMessageSubject = PassthroughSubject<LipslayJSON, Never>()
+    let messageDeletedSubject = PassthroughSubject<LipslayJSON, Never>()
     let conversationEventSubject = PassthroughSubject<RealtimeEnvelope, Never>()
     let callSignalSubject = PassthroughSubject<LipslayJSON, Never>()
     let callRingingSubject = PassthroughSubject<LipslayJSON, Never>()
@@ -463,6 +464,8 @@ final class RealtimeChatClient: NSObject, ObservableObject {
                     }
                 }
                 inboxMessageSubject.send(payload)
+            } else if ["MessageDeleted", "message.deleted", "messenger.message.deleted", "MessengerMessageDeleted"].contains(cleanEvent) {
+                messageDeletedSubject.send(payload)
             }
             return
         }
@@ -480,6 +483,8 @@ final class RealtimeChatClient: NSObject, ObservableObject {
                         _ = try? await AppEnvironment.shared.api.post("/messenger/conversations/\(convUuid)/delivered", [:])
                     }
                 }
+            } else if ["MessageDeleted", "message.deleted", "messenger.message.deleted", "MessengerMessageDeleted"].contains(cleanEvent) {
+                messageDeletedSubject.send(payload)
             }
             conversationEventSubject.send(RealtimeEnvelope(channel: channel, event: cleanEvent, payload: payload))
         }

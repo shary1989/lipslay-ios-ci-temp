@@ -32,7 +32,13 @@ class ApiClient {
     private let baseURL: String
     private let httpSession: URLSession
     private var memoryCache: [String: (timestamp: TimeInterval, json: LipslayJSON)] = [:]
+    private var etagCache: [String: String] = [:]
     private let cacheLock = NSLock()
+
+    enum ETagResult {
+        case modified(LipslayJSON)
+        case notModified
+    }
 
     init(session: SessionStore, baseURL: String = AppConfig.apiBase) {
         self.session = session
@@ -131,6 +137,60 @@ class ApiClient {
         cacheLock.withLock {
             memoryCache[path] = (Date().timeIntervalSince1970, json)
         }
+    }
+
+    func invalidateETag(for key: String) {
+        cacheLock.withLock {
+            etagCache.removeValue(forKey: key)
+        }
+    }
+
+    func invalidateMemoryCache(prefix: String) {
+        cacheLock.withLock {
+            for k in memoryCache.keys where k.hasPrefix(prefix) {
+                memoryCache.removeValue(forKey: k)
+            }
+        }
+    }
+
+    /// HTTP ETag / `If-None-Match` conditional GET (returns `.notModified` on HTTP 304 with 0 B parse).
+    func getWithETag(_ path: String, etagKey: String) async throws -> ETagResult {
+        var req = URLRequest(url: url(path))
+        req.httpMethod = "GET"
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        req.setValue("ios", forHTTPHeaderField: "X-App-Platform")
+        req.setValue("customer", forHTTPHeaderField: "X-Lipslay-App")
+        req.setValue(Self.isAppInForeground ? "1" : "0", forHTTPHeaderField: "X-App-Foreground")
+        if let token = session.token, !token.isEmpty {
+            req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        }
+        if let savedETag = cacheLock.withLock({ etagCache[etagKey] }), !savedETag.isEmpty {
+            req.setValue(savedETag, forHTTPHeaderField: "If-None-Match")
+        }
+        let (data, response) = try await httpSession.data(for: req)
+        let http = response as? HTTPURLResponse
+        let status = http?.statusCode ?? 0
+        if status == 304 {
+            return .notModified
+        }
+        let json = Self.parse(data)
+        if status == 401 && !path.hasSuffix("/logout") {
+            let lowerPath = path.lowercased()
+            let isNonFatalBackgroundPath = Self.nonFatal401PathFragments.contains(where: { lowerPath.contains($0) })
+            await MainActor.run {
+                if session.isLoggedIn && !isNonFatalBackgroundPath && !BiometricService.shared.isWithinOneHourKeepAlive {
+                    AuthEvents.shared.loggedOut = true
+                    session.clear()
+                }
+            }
+        }
+        guard (200..<300).contains(status) else {
+            throw ApiError(message: Self.message(json, fallback: "Request failed"), code: status)
+        }
+        if let respETag = http?.value(forHTTPHeaderField: "ETag"), !respETag.isEmpty {
+            cacheLock.withLock { etagCache[etagKey] = respETag }
+        }
+        return .modified(json)
     }
 
     func get(_ path: String, ttlSeconds: TimeInterval = 0) async throws -> LipslayJSON {
