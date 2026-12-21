@@ -11,17 +11,6 @@ public struct VelCallApp: App {
             VelCallRootView()
                 .environmentObject(store)
                 .preferredColorScheme(store.preferredColorScheme)
-                .onOpenURL { url in
-                    guard let comps = URLComponents(url: url, resolvingAgainstBaseURL: false),
-                          let sid = comps.queryItems?.first(where: { $0.name == "session_id" })?.value,
-                          sid.hasPrefix("cs_") else { return }
-                    Task {
-                        if (try? await VelCallAPI.shared.verifyPlusCheckout(sessionId: sid)) == true {
-                            await store.loadPlusData()
-                            store.showToast("VelCall Plus activated!")
-                        }
-                    }
-                }
         }
     }
 }

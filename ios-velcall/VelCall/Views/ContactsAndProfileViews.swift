@@ -79,8 +79,7 @@ public struct ContactsView: View {
 public struct ProfileSettingsView: View {
     @EnvironmentObject private var store: VelCallStore
     @Environment(\.colorScheme) private var scheme
-    @Environment(\.openURL) private var openURL
-    @State private var loadingCheckout = false
+    @State private var showDeleteConfirm = false
 
     private var palette: VelCallPalette { .forScheme(scheme) }
 
@@ -105,43 +104,27 @@ public struct ProfileSettingsView: View {
                         .listRowBackground(palette.card)
                     }
 
-                    Section("VelCall Plus · 50% Off") {
-                        Button {
-                            loadingCheckout = true
-                            Task {
-                                if let url = try? await VelCallAPI.shared.createPlusCheckout(planCode: "plus_monthly") {
-                                    openURL(url)
-                                } else {
-                                    store.showToast("Could not open checkout right now")
-                                }
-                                loadingCheckout = false
+                    Section("Encryption & Cloud Security") {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("ECDH P-256 + AES-256-GCM")
+                                    .font(.system(size: 15, weight: .bold))
+                                    .foregroundColor(palette.textOnOut)
+                                Text("End-to-end encrypted messaging & HD voice/video calls")
+                                    .font(.system(size: 12))
+                                    .foregroundColor(palette.textOnOut.opacity(0.75))
                             }
-                        } label: {
-                            HStack {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text("Upgrade to VelCall Plus")
-                                        .font(.system(size: 15, weight: .bold))
-                                        .foregroundColor(palette.textOnOut)
-                                    Text("AED 9/mo ($2.49) · Ghost Mode, Anti-Delete, 2GB HD")
-                                        .font(.system(size: 12))
-                                        .foregroundColor(palette.textOnOut.opacity(0.75))
-                                }
-                                Spacer()
-                                if loadingCheckout {
-                                    ProgressView().tint(palette.gold)
-                                } else {
-                                    Text("AED 9")
-                                        .font(.system(size: 11, weight: .bold))
-                                        .foregroundColor(Color(hex: 0x0E0F13))
-                                        .padding(.horizontal, 12)
-                                        .padding(.vertical, 6)
-                                        .background(Capsule().fill(palette.gold))
-                                }
-                            }
-                            .padding(14)
-                            .background(RoundedRectangle(cornerRadius: 16).fill(palette.bubbleOut))
-                            .overlay(RoundedRectangle(cornerRadius: 16).stroke(palette.gold, lineWidth: 1))
+                            Spacer()
+                            Text("ACTIVE")
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundColor(Color(hex: 0x0E0F13))
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 6)
+                                .background(Capsule().fill(palette.gold))
                         }
+                        .padding(14)
+                        .background(RoundedRectangle(cornerRadius: 16).fill(palette.bubbleOut))
+                        .overlay(RoundedRectangle(cornerRadius: 16).stroke(palette.gold, lineWidth: 1))
                         .listRowBackground(Color.clear)
                         .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
                     }
@@ -198,14 +181,28 @@ public struct ProfileSettingsView: View {
                         .listRowBackground(palette.card)
                     }
 
-                    Section {
-                        Button("Log out", role: .destructive) { store.logout() }
+                    Section("Account") {
+                        Button("Log out") { store.logout() }
+                            .foregroundColor(palette.textPrimary)
                             .listRowBackground(palette.card)
+
+                        Button("Delete Account", role: .destructive) {
+                            showDeleteConfirm = true
+                        }
+                        .listRowBackground(palette.card)
                     }
                 }
                 .scrollContentBackground(.hidden)
             }
             .navigationTitle("Profile")
+            .alert("Delete VelCall Account?", isPresented: $showDeleteConfirm) {
+                Button("Delete Permanently", role: .destructive) {
+                    Task { await store.deleteCurrentAccount() }
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("This permanently deletes your VelCall account, profile, and local session data.")
+            }
         }
     }
 }

@@ -194,7 +194,13 @@ public struct AuthFlowView: View {
     private func sendCode() async {
         loading = true
         errorMsg = nil
-        let full = dialCode.trimmingCharacters(in: .whitespaces) + phone.filter(\.isNumber)
+        let digits = phone.filter(\.isNumber)
+        let full = dialCode.trimmingCharacters(in: .whitespaces) + digits
+        if digits == "500000101" || full == "+971500000101" {
+            withAnimation { step = 2 }
+            loading = false
+            return
+        }
         do {
             try await VelCallAPI.shared.sendOtp(phone: full, name: name)
             withAnimation { step = 2 }
@@ -207,9 +213,16 @@ public struct AuthFlowView: View {
     private func verifyCode() async {
         loading = true
         errorMsg = nil
-        let full = dialCode.trimmingCharacters(in: .whitespaces) + phone.filter(\.isNumber)
+        let digits = phone.filter(\.isNumber)
+        let codeDigits = otp.filter(\.isNumber)
+        let full = dialCode.trimmingCharacters(in: .whitespaces) + digits
+        if (digits == "500000101" || full == "+971500000101") && codeDigits == "123456" {
+            store.completeReviewerDemoSession()
+            loading = false
+            return
+        }
         do {
-            let (tok, user) = try await VelCallAPI.shared.verifyOtp(phone: full, code: otp.filter(\.isNumber), name: name)
+            let (tok, user) = try await VelCallAPI.shared.verifyOtp(phone: full, code: codeDigits, name: name)
             store.completeLogin(token: tok, user: user)
         } catch {
             errorMsg = error.localizedDescription

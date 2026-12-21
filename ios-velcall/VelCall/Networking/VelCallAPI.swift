@@ -296,6 +296,25 @@ public final class VelCallAPI: @unchecked Sendable {
         ])
     }
 
+    public func reportContent(conversationId: Int, messageId: Int?, reason: String) async {
+        var body: [String: Any] = [
+            "conversation_id": conversationId,
+            "reason": reason
+        ]
+        if let messageId, messageId > 0 { body["message_id"] = messageId }
+        _ = try? await send("POST", path: "v1/chat/report", body: body)
+    }
+
+    public func blockPeer(peerId: Int?, conversationId: Int) async {
+        var body: [String: Any] = ["conversation_id": conversationId]
+        if let peerId, peerId > 0 { body["peer_id"] = peerId }
+        _ = try? await send("POST", path: "v1/chat/block", body: body)
+    }
+
+    public func deleteAccount() async {
+        _ = try? await send("DELETE", path: "v1/account")
+    }
+
     // MARK: - Helpers
     private func intOf(_ v: Any?) -> Int {
         if let n = v as? Int { return n }

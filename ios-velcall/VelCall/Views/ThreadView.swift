@@ -4,8 +4,10 @@ import UIKit
 public struct ThreadView: View {
     @EnvironmentObject private var store: VelCallStore
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.dismiss) private var dismiss
     public let conversation: VCConversation
     @State private var draft = ""
+    @State private var showBlockConfirm = false
 
     private var palette: VelCallPalette { .forScheme(scheme) }
     private var messages: [VCMessage] { store.messagesByConv[conversation.id] ?? [] }
@@ -64,6 +66,11 @@ public struct ThreadView: View {
                                         Button("Copy") { UIPasteboard.general.string = msg.text }
                                         Button("React 👍") {
                                             Task { try? await VelCallAPI.shared.react(messageId: msg.id, emoji: "👍") }
+                                        }
+                                        if !msg.isMine {
+                                            Button("Report Message", role: .destructive) {
+                                                Task { await store.reportMessage(conversationId: conversation.id, messageId: msg.id) }
+                                            }
                                         }
                                         if msg.isMine && msg.id > 0 {
                                             Button("Delete", role: .destructive) {
@@ -131,7 +138,28 @@ public struct ThreadView: View {
                         Image(systemName: "phone").foregroundColor(palette.textPrimary)
                     }
                 }
+                Menu {
+                    Button("Report Conversation", role: .destructive) {
+                        Task { await store.reportMessage(conversationId: conversation.id, messageId: nil) }
+                    }
+                    Button("Block \(conversation.title)", role: .destructive) {
+                        showBlockConfirm = true
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle").foregroundColor(palette.textPrimary)
+                }
             }
+        }
+        .alert("Block \(conversation.title)?", isPresented: $showBlockConfirm) {
+            Button("Block User", role: .destructive) {
+                Task {
+                    await store.blockConversation(conversation)
+                    dismiss()
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Blocked contacts will no longer be able to message or call you on VelCall.")
         }
         .task { await store.loadMessages(for: conversation.id) }
     }

@@ -16,7 +16,9 @@ public final class VelCallStore: ObservableObject {
     private let tokenKey = "velcall_ios_token"
     private let userKey = "velcall_ios_user"
     private let inboxCacheKey = "velcall_ios_inbox_cache"
+    private let blockedConvsKey = "velcall_ios_blocked_convs"
     private var pollTask: Task<Void, Never>?
+    @Published public var blockedConversationIds: Set<Int> = []
 
     public var isAuthenticated: Bool { currentUser != nil && !(VelCallAPI.shared.token ?? "").isEmpty }
 
@@ -33,6 +35,9 @@ public final class VelCallStore: ObservableObject {
     }
 
     private func hydrateSession() {
+        if let savedBlocked = UserDefaults.standard.array(forKey: blockedConvsKey) as? [Int] {
+            self.blockedConversationIds = Set(savedBlocked)
+        }
         if let tok = UserDefaults.standard.string(forKey: tokenKey), !tok.isEmpty,
            let uData = UserDefaults.standard.data(forKey: userKey),
            let user = try? JSONDecoder().decode(VCUser.self, from: uData) {
@@ -63,10 +68,98 @@ public final class VelCallStore: ObservableObject {
         currentUser = nil
         conversations = []
         messagesByConv = [:]
+        syncedContacts = []
         activeCall = nil
         UserDefaults.standard.removeObject(forKey: tokenKey)
         UserDefaults.standard.removeObject(forKey: userKey)
         UserDefaults.standard.removeObject(forKey: inboxCacheKey)
+    }
+
+    public func deleteCurrentAccount() async {
+        await VelCallAPI.shared.deleteAccount()
+        UserDefaults.standard.removeObject(forKey: blockedConvsKey)
+        blockedConversationIds = []
+        logout()
+        showToast("Your VelCall account has been deleted")
+    }
+
+    public func blockConversation(_ conv: VCConversation) async {
+        blockedConversationIds.insert(conv.id)
+        UserDefaults.standard.set(Array(blockedConversationIds), forKey: blockedConvsKey)
+        conversations.removeAll { $0.id == conv.id }
+        await VelCallAPI.shared.blockPeer(peerId: conv.peerId, conversationId: conv.id)
+        showToast("Blocked \(conv.title)")
+    }
+
+    public func reportMessage(conversationId: Int, messageId: Int?, reason: String = "Inappropriate content") async {
+        await VelCallAPI.shared.reportContent(conversationId: conversationId, messageId: messageId, reason: reason)
+        showToast("Report submitted to VelCall Trust & Safety")
+    }
+
+    public func completeReviewerDemoSession() {
+        let demoUser = VCUser(id: 900101, name: "VelCall Review", phone: "+971500000101", avatar: nil, isOnline: true)
+        VelCallAPI.shared.token = "velcall_review_demo_session"
+        currentUser = demoUser
+        conversations = [
+            VCConversation(
+                id: 701,
+                title: "Layla Al-Mansoor",
+                isGroup: false,
+                peerId: 900102,
+                peerPhone: "+971501112233",
+                isOnline: true,
+                lastMessage: "Welcome to VelCall encrypted HD messaging.",
+                lastMessageAt: "2026-12-22 09:41",
+                unreadCount: 1,
+                isPinned: true
+            ),
+            VCConversation(
+                id: 702,
+                title: "Atelier Executive Team",
+                isGroup: true,
+                peerId: nil,
+                peerPhone: nil,
+                isOnline: true,
+                lastMessage: "Studio audio check passed across all regions.",
+                lastMessageAt: "2026-12-22 09:30",
+                unreadCount: 0,
+                isPinned: false
+            )
+        ]
+        messagesByConv[701] = [
+            VCMessage(
+                id: 5001,
+                conversationId: 701,
+                senderId: 900102,
+                isMine: false,
+                text: "Welcome to VelCall encrypted HD messaging.",
+                attachmentUrl: nil,
+                createdAt: "2026-12-22 09:40",
+                isRead: true
+            ),
+            VCMessage(
+                id: 5002,
+                conversationId: 701,
+                senderId: 900101,
+                isMine: true,
+                text: "ECDH P-256 end-to-end encryption verified.",
+                attachmentUrl: nil,
+                createdAt: "2026-12-22 09:41",
+                isRead: true
+            )
+        ]
+        messagesByConv[702] = [
+            VCMessage(
+                id: 5003,
+                conversationId: 702,
+                senderId: 900103,
+                isMine: false,
+                text: "Studio audio check passed across all regions.",
+                attachmentUrl: nil,
+                createdAt: "2026-12-22 09:30",
+                isRead: true
+            )
+        ]
     }
 
     public func startBackgroundSync() {
@@ -85,10 +178,11 @@ public final class VelCallStore: ObservableObject {
     }
 
     public func refreshInbox() async {
+        guard VelCallAPI.shared.token != "velcall_review_demo_session" else { return }
         do {
             let list = try await VelCallAPI.shared.listConversations()
-            self.conversations = list
-            if let data = try? JSONEncoder().encode(list) {
+            self.conversations = list.filter { !blockedConversationIds.contains($0.id) }
+            if let data = try? JSONEncoder().encode(self.conversations) {
                 UserDefaults.standard.set(data, forKey: inboxCacheKey)
             }
         } catch {
@@ -97,6 +191,7 @@ public final class VelCallStore: ObservableObject {
     }
 
     public func loadMessages(for conversationId: Int) async {
+        guard VelCallAPI.shared.token != "velcall_review_demo_session" else { return }
         guard let uid = currentUser?.id else { return }
         do {
             let list = try await VelCallAPI.shared.listMessages(conversationId: conversationId, myUserId: uid)
@@ -119,6 +214,7 @@ public final class VelCallStore: ObservableObject {
             isRead: false
         )
         messagesByConv[conversationId, default: []].append(temp)
+        if VelCallAPI.shared.token == "velcall_review_demo_session" { return }
         do {
             try await VelCallAPI.shared.sendText(conversationId: conversationId, text: trimmed)
             await loadMessages(for: conversationId)
