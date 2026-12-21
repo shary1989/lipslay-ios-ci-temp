@@ -1,0 +1,160 @@
+name: VelCall iOS Xcode Simulator Compile, UI Smoke Test & Device Archive
+
+on:
+  push:
+    paths:
+      - "ios-velcall/**"
+      - ".github/workflows/ios-velcall-ci.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  velcall-xcode-build:
+    name: VelCall iOS (XcodeGen + Simulator + Release Archive)
+    runs-on: macos-latest
+    timeout-minutes: 35
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Select Xcode & Install XcodeGen
+        working-directory: ios-velcall
+        run: |
+          sudo xcode-select -s /Applications/Xcode.app
+          xcodebuild -version
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodegen --version
+
+      - name: Generate VelCall.xcodeproj & Build on iPhone Simulator (0 Errors Check)
+        working-directory: ios-velcall
+        run: |
+          set -euo pipefail
+          mkdir -p build screenshots
+          xcodegen generate
+          zip -qry build/VelCall.xcodeproj.zip VelCall.xcodeproj
+
+          SIM_INFO=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          d = json.load(sys.stdin).get("devices", {})
+          ip16, pref, fallback = [], [], []
+          for runtime, devs in sorted(d.items(), reverse=True):
+              if "iOS" not in runtime:
+                  continue
+              for x in devs:
+                  name = x.get("name", "")
+                  if not x.get("isAvailable") or "iPhone" not in name:
+                      continue
+                  item = (x["udid"], name, runtime)
+                  if name == "iPhone 16":
+                      ip16.append(item)
+                  elif "16" in name or "15" in name:
+                      pref.append(item)
+                  elif "SE" not in name:
+                      fallback.append(item)
+                  else:
+                      fallback.append(item)
+          chosen = (ip16 or pref or fallback)[0]
+          print(f"{chosen[0]}|{chosen[1]}|{chosen[2]}")
+          ')
+          SIM_UDID=$(echo "$SIM_INFO" | cut -d'|' -f1)
+          SIM_NAME=$(echo "$SIM_INFO" | cut -d'|' -f2)
+          SIM_RUNTIME=$(echo "$SIM_INFO" | cut -d'|' -f3)
+          echo "Selected Simulator: $SIM_NAME ($SIM_UDID) [$SIM_RUNTIME]"
+
+          xcrun simctl boot "$SIM_UDID" || true
+
+          xcodebuild build \
+            -project VelCall.xcodeproj \
+            -scheme VelCall \
+            -configuration Debug \
+            -destination "id=$SIM_UDID" \
+            -derivedDataPath build/sim \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            DEVELOPMENT_TEAM="" 2>&1 | tee build/sim_xcodebuild.log
+
+          echo "=== SIMULATOR BUILD SUCCEEDED ==="
+          grep -E "warning:|error:|BUILD SUCCEEDED" build/sim_xcodebuild.log || true
+
+          xcrun simctl bootstatus "$SIM_UDID" -b
+          SIM_APP="build/sim/Build/Products/Debug-iphonesimulator/VelCall.app"
+          SIM_BUNDLE=$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$SIM_APP/Info.plist")
+          xcrun simctl install "$SIM_UDID" "$SIM_APP"
+
+          xcrun simctl status_bar "$SIM_UDID" override \
+            --time "9:41" \
+            --batteryState charged \
+            --batteryLevel 100 \
+            --cellularMode active \
+            --cellularBars 4 \
+            --wifiBars 3 || true
+
+          # 1. Glacier Pearl Light Mode Launch & Screenshot
+          xcrun simctl ui "$SIM_UDID" appearance light || true
+          LAUNCH_LIGHT=$(xcrun simctl launch "$SIM_UDID" "$SIM_BUNDLE")
+          PID_LIGHT=$(echo "$LAUNCH_LIGHT" | awk -F': ' '{print $2}' | tr -d '[:space:]')
+          sleep 4
+          if ! kill -0 "$PID_LIGHT" 2>/dev/null; then
+            echo "ERROR: VelCall crashed in Light Mode (PID $PID_LIGHT)!"
+            exit 1
+          fi
+          xcrun simctl io "$SIM_UDID" screenshot --display=internal screenshots/01_velcall_glacier_pearl_light.png 2>/dev/null || \
+            xcrun simctl io "$SIM_UDID" screenshot screenshots/01_velcall_glacier_pearl_light.png
+
+          # 2. Noir Titanium Dark Mode Launch & Screenshot
+          xcrun simctl terminate "$SIM_UDID" "$SIM_BUNDLE" 2>/dev/null || true
+          sleep 1
+          xcrun simctl ui "$SIM_UDID" appearance dark || true
+          LAUNCH_DARK=$(xcrun simctl launch "$SIM_UDID" "$SIM_BUNDLE")
+          PID_DARK=$(echo "$LAUNCH_DARK" | awk -F': ' '{print $2}' | tr -d '[:space:]')
+          sleep 4
+          if ! kill -0 "$PID_DARK" 2>/dev/null; then
+            echo "ERROR: VelCall crashed in Dark Mode (PID $PID_DARK)!"
+            exit 1
+          fi
+          xcrun simctl io "$SIM_UDID" screenshot --display=internal screenshots/02_velcall_noir_titanium_dark.png 2>/dev/null || \
+            xcrun simctl io "$SIM_UDID" screenshot screenshots/02_velcall_noir_titanium_dark.png
+
+          xcrun simctl shutdown "$SIM_UDID" || true
+          echo "=== LIVE UI SMOKE TEST PASSED (Glacier Pearl Light PID=$PID_LIGHT, Noir Titanium Dark PID=$PID_DARK) ==="
+
+      - name: Build Release iOS Device Archive (VelCall.xcarchive & IPA)
+        working-directory: ios-velcall
+        run: |
+          set -euo pipefail
+          mkdir -p build/Payload
+          xcodebuild archive \
+            -project VelCall.xcodeproj \
+            -scheme VelCall \
+            -configuration Release \
+            -destination "generic/platform=iOS" \
+            -archivePath build/VelCall.xcarchive \
+            -derivedDataPath build/device \
+            DEVELOPMENT_TEAM="" \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            AD_HOC_CODE_SIGNING_ALLOWED=YES 2>&1 | tee build/archive_xcodebuild.log
+
+          echo "=== RELEASE ARCHIVE SUCCEEDED ==="
+          cp -R build/VelCall.xcarchive/Products/Applications/VelCall.app build/Payload/
+          (cd build && zip -qry "VelCall-v1.0.0-unsigned.ipa" Payload && zip -qry "VelCall.xcarchive.zip" VelCall.xcarchive)
+          ls -lh build/VelCall.xcarchive.zip build/VelCall-v1.0.0-unsigned.ipa build/VelCall.xcodeproj.zip
+
+      - name: Upload VelCall Archive, IPA, Xcodeproj & Screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: velcall-ios-build-bundle
+          path: |
+            ios-velcall/build/VelCall.xcarchive.zip
+            ios-velcall/build/VelCall-v1.0.0-unsigned.ipa
+            ios-velcall/build/VelCall.xcodeproj.zip
+            ios-velcall/build/sim_xcodebuild.log
+            ios-velcall/build/archive_xcodebuild.log
+            ios-velcall/screenshots/*.png
