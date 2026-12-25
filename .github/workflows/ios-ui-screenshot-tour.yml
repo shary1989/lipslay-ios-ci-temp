@@ -76,14 +76,14 @@ jobs:
           set -e
           mkdir -p build screenshots
           xcodegen generate
-          xcodebuild -list -project "${SCHEME}.xcodeproj"
+          xcodebuild -list -project "${SCHEME}.xcodeproj" -clonedSourcePackagesDirPath build/device/SourcePackages -disableAutomaticPackageResolution || true
 
-          # Verify on iPhone SE (when customer) in addition to current iPhone Simulator
+          # Verify on iPhone SE / compact iPhone (when customer) in addition to current iPhone Simulator
           if [ "$APP_ID" = "customer" ]; then
             SE_INFO=$(xcrun simctl list devices available -j | python3 -c '
           import json, sys
           d = json.load(sys.stdin).get("devices", {})
-          se, fallback = [], []
+          se, compact, fallback = [], [], []
           for runtime, devs in sorted(d.items(), reverse=True):
               if "iOS" not in runtime:
                   continue
@@ -93,15 +93,17 @@ jobs:
                       continue
                   if "SE" in name:
                       se.append((x["udid"], name, runtime))
+                  elif name.endswith("e") or "mini" in name.lower():
+                      compact.append((x["udid"], name, runtime))
                   elif "Duo" not in name and "Fold" not in name:
                       fallback.append((x["udid"], name, runtime))
-          chosen = (se or fallback)[0]
+          chosen = (se or compact or fallback)[0]
           print(f"{chosen[0]}|{chosen[1]}|{chosen[2]}")
           ')
             SE_UDID=$(echo "$SE_INFO" | cut -d'|' -f1)
             SE_NAME=$(echo "$SE_INFO" | cut -d'|' -f2)
             SE_RT=$(echo "$SE_INFO" | cut -d'|' -f3)
-            echo "Selected iPhone SE Simulator: $SE_NAME ($SE_RT, $SE_UDID)"
+            echo "Selected Compact/SE Simulator: $SE_NAME ($SE_RT, $SE_UDID)"
             xcrun simctl boot "$SE_UDID" || true
             xcodebuild build \
               -quiet \
@@ -126,7 +128,7 @@ jobs:
             xcrun simctl io "$SE_UDID" screenshot --display=internal "screenshots/00_se_chats_light.png" 2>/dev/null || \
               xcrun simctl io "$SE_UDID" screenshot "screenshots/00_se_chats_light.png"
             sips -Z 1280 "screenshots/00_se_chats_light.png" >/dev/null 2>&1 || true
-            echo "[PASS] iPhone SE smoke check: ${SE_NAME} (PID ${SE_PID})"
+            echo "[PASS] Compact/SE smoke check: ${SE_NAME} (PID ${SE_PID})"
             xcrun simctl terminate "$SE_UDID" "$SE_BUNDLE" 2>/dev/null || true
             xcrun simctl shutdown "$SE_UDID" || true
           fi

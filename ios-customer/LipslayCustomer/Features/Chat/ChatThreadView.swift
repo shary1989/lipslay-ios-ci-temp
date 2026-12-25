@@ -3423,6 +3423,7 @@ struct CustomerGroupAdminSettingsSheet: View {
                     ForEach(Array(members.enumerated()), id: \.offset) { _, m in
                         let mid = m.int("id", default: m.int("user_id"))
                         let isAdmin = m.bool("is_admin") || m.string("role").lowercased() == "admin"
+                        let memberPhone = m.string("phone", default: m.string("mobile"))
                         HStack {
                             LipslayAsyncImage(path: m.string("avatar"))
                                 .frame(width: 34, height: 34)
@@ -3430,7 +3431,6 @@ struct CustomerGroupAdminSettingsSheet: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(m.string("name", default: "Member"))
                                     .font(.bodyMedium.weight(.medium))
-                                let memberPhone = m.string("phone", default: m.string("mobile"))
                                 if !hideMemberContacts && !memberPhone.isEmpty {
                                     Text(memberPhone)
                                         .font(.caption2)
