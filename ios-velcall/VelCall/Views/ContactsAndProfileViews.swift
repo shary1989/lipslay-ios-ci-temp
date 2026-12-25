@@ -950,7 +950,7 @@ public struct ProfileSettingsView: View {
     private func startPlusCheckout(plan: VCPlusPlan) {
         plusCheckoutInProgress = true
         Task {
-            if let url = await VelCallAPI.shared.createPlusCheckout(planCode: plan.code) {
+            if let url = try? await VelCallAPI.shared.createPlusCheckout(planCode: plan.code) {
                 await MainActor.run {
                     UIApplication.shared.open(url)
                     plusCheckoutInProgress = false

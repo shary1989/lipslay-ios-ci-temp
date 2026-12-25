@@ -328,7 +328,7 @@ private struct ChannelPostView: View {
             if let mediaUrl = post.mediaUrl {
                 TurboCachedImage(
                     urlString: mediaUrl,
-                    placeholder: Color.gray.opacity(0.2)
+                    placeholder: { Color.gray.opacity(0.2) }
                 )
                 .frame(height: 160)
                 .cornerRadius(8)

@@ -251,7 +251,7 @@ public struct ChatsSettingsDetailView: View {
         .onChange(of: autoReplyText) { newValue in
             store.prefs.autoReplyText = newValue
             Task {
-                await VelCallAPI.shared.updateAutoReply(enabled: store.prefs.autoReplyEnabled, text: newValue)
+                try? await VelCallAPI.shared.updateAutoReply(enabled: store.prefs.autoReplyEnabled, text: newValue)
             }
         }
     }
@@ -335,7 +335,7 @@ public struct TwoStepPinSettingsView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("60-Digit Safety Number")
                         .font(.subheadline.weight(.semibold))
-                    Text(VelCallE2EE.safetyNumber)
+                    Text(VelCallE2EE.safetyNumber(pubA: store.currentUser?.phone ?? "velcall-local", pubB: "velcall-cloud-p256"))
                         .font(.system(.caption, design: .monospaced))
                         .foregroundStyle(palette.textSecondary)
                         .textSelection(.enabled)
