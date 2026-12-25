@@ -890,8 +890,10 @@ public final class VelCallAPI: @unchecked Sendable {
     }
 
     public func fetchStatusViewers(slideId: String) async -> [VCStatusViewerEntry] {
-        let res = (try? await send("GET", path: "messenger/status-feed/\(slideId)/viewers"))
-            ?? (try? await send("GET", path: "messenger/status/\(slideId)/viewers"))
+        var res = try? await send("GET", path: "messenger/status-feed/\(slideId)/viewers")
+        if res == nil {
+            res = try? await send("GET", path: "messenger/status/\(slideId)/viewers")
+        }
         guard let res else { return [] }
         let arr = (res["viewers"] as? [[String: Any]]) ?? (res["data"] as? [[String: Any]]) ?? []
         return arr.enumerated().map { idx, v in
@@ -1132,8 +1134,10 @@ public final class VelCallAPI: @unchecked Sendable {
     // MARK: - Real WebRTC 1:1 & Group Mesh Signaling (100% Parity with Android MessengerCallEngine & GroupCallEngine)
     public func fetchRtcIceServersJSON() async -> String {
         let fallback = "[{\"urls\":[\"stun:stun.l.google.com:19302\",\"stun:stun1.l.google.com:19302\"]}]"
-        let res = (try? await send("GET", path: "messenger/rtc-config"))
-            ?? (try? await send("GET", path: "v1/calls/ice-servers"))
+        var res = try? await send("GET", path: "messenger/rtc-config")
+        if res == nil {
+            res = try? await send("GET", path: "v1/calls/ice-servers")
+        }
         guard let res else { return fallback }
         let servers = (res["ice_servers"] as? [[String: Any]])
             ?? ((res["data"] as? [String: Any])?["ice_servers"] as? [[String: Any]])
