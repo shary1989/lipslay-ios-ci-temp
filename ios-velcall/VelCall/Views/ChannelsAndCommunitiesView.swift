@@ -108,11 +108,11 @@ private struct AtelierPillSwitcher: View {
                     }
                 } label: {
                     Text(mode == .channels ? store.tr("channels") : store.tr("communities"))
-                        .font(.subheadline.weight(.medium))
+                        .font(.subheadline.weight(.semibold))
                         .padding(.vertical, 8)
                         .frame(maxWidth: .infinity)
                         .background(selection == mode ? store.palette.gold : Color.clear)
-                        .foregroundColor(selection == mode ? .white : store.palette.textSecondary)
+                        .foregroundColor(selection == mode ? store.palette.onGold : store.palette.textSecondary)
                 }
                 .buttonStyle(.plain)
             }
@@ -212,7 +212,7 @@ private struct ChannelCard: View {
                                     .foregroundColor(store.palette.gold)
                             }
                         }
-                        Text("@\(channel.handle)")
+                        Text(channel.handle.hasPrefix("@") ? channel.handle : "@\(channel.handle)")
                             .font(.subheadline)
                             .foregroundColor(store.palette.textSecondary)
                         Text(channel.description)
@@ -239,7 +239,7 @@ private struct ChannelCard: View {
                             .padding(.horizontal, 16)
                             .padding(.vertical, 6)
                             .background(channel.isFollowing ? store.palette.goldSoft : store.palette.gold)
-                            .foregroundColor(channel.isFollowing ? store.palette.goldInk : .white)
+                            .foregroundColor(channel.isFollowing ? store.palette.goldInk : store.palette.onGold)
                             .clipShape(Capsule())
                     }
                     .buttonStyle(.plain)

@@ -175,19 +175,36 @@ private struct ThreadInlineRichContentView: View {
     
     @ViewBuilder
     private func pollView(_ poll: VCPollPayload) -> some View {
+        let totalVotes = max(1, poll.options.reduce(0) { $0 + $1.votes })
         VStack(alignment: .leading, spacing: 8) {
-            Text(poll.question).font(.subheadline.bold())
+            HStack(spacing: 6) {
+                Image(systemName: "chart.bar.fill")
+                    .font(.caption.bold())
+                    .foregroundColor(palette.gold)
+                Text(poll.question)
+                    .font(.subheadline.bold())
+            }
             ForEach(poll.options) { option in
-                HStack {
-                    Image(systemName: option.isSelected ? "checkmark.circle.fill" : "circle")
-                    Text(option.text)
-                    Spacer()
-                    Text("\(option.votes)")
+                let pct = Int(round((Double(option.votes) / Double(totalVotes)) * 100))
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack {
+                        Image(systemName: option.isSelected ? "checkmark.circle.fill" : "circle")
+                            .foregroundColor(option.isSelected ? palette.gold : palette.textSecondary)
+                        Text(option.text)
+                            .font(.footnote.weight(.medium))
+                        Spacer(minLength: 8)
+                        Text("\(option.votes) (\(pct)%)")
+                            .font(.caption2.monospacedDigit())
+                            .foregroundColor(message.isMine ? palette.textOnOut.opacity(0.75) : palette.textSecondary)
+                    }
+                    ProgressView(value: Double(option.votes), total: Double(totalVotes))
+                        .tint(palette.gold)
                 }
-                .font(.caption)
                 .padding(8)
-                .background(palette.surface2)
-                .clipShape(RoundedRectangle(cornerRadius: 8))
+                .background(
+                    RoundedRectangle(cornerRadius: 10)
+                        .fill(message.isMine ? Color.white.opacity(0.08) : palette.card)
+                )
             }
         }
     }
@@ -242,22 +259,26 @@ private struct ThreadInlineRichContentView: View {
     
     @ViewBuilder
     private func voiceView() -> some View {
-        HStack(spacing: 8) {
-            Image(systemName: "waveform")
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Voice message").font(.caption)
-                HStack(spacing: 2) {
-                    ForEach(Array(message.waveform.prefix(24).enumerated()), id: \.offset) { _, value in
-                        RoundedRectangle(cornerRadius: 1)
-                            .fill(palette.textSecondary)
-                            .frame(width: 3, height: max(4, CGFloat(value) * 18))
+        HStack(spacing: 10) {
+            Image(systemName: "play.fill")
+                .font(.system(size: 13, weight: .bold))
+                .foregroundColor(palette.onGold)
+                .frame(width: 34, height: 34)
+                .background(Circle().fill(palette.gold))
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 2.5) {
+                    ForEach(Array(message.waveform.prefix(20).enumerated()), id: \.offset) { idx, value in
+                        RoundedRectangle(cornerRadius: 1.5)
+                            .fill(idx < 9 ? palette.gold : (message.isMine ? palette.textOnOut.opacity(0.45) : palette.textSecondary.opacity(0.45)))
+                            .frame(width: 3, height: max(5, CGFloat(value) * 20))
                     }
                 }
+                Text(String(format: "0:%02d · HD Voice", message.voiceDurationSec))
+                    .font(.caption2.monospacedDigit())
+                    .foregroundColor(message.isMine ? palette.textOnOut.opacity(0.75) : palette.textSecondary)
             }
-            Text("\(message.voiceDurationSec)s")
-                .font(.caption.monospacedDigit())
         }
-        .padding(10)
+        .padding(.vertical, 2)
     }
     
     @ViewBuilder
@@ -366,61 +387,83 @@ private struct MessageRowView: View {
             }
             
             HStack(alignment: .bottom, spacing: 6) {
-                if message.isMine { Spacer(minLength: 24) }
+                if message.isMine { Spacer(minLength: 44) }
                 
                 let bubbleShape = AtelierBubbleShape(isMine: message.isMine, position: position)
-                bubbleShape
-                    .fill(bubbleFill)
-                    .overlay(
-                        bubbleShape.strokeBorder(
-                            message.isMine ? palette.bubbleOutBorder.opacity(0.4) : Color.clear,
-                            lineWidth: 0.5
-                        )
-                    )
-                    .overlay(
-                        VStack(alignment: .leading, spacing: 6) {
-                            ThreadInlineRichContentView(
-                                message: message,
-                                palette: palette,
-                                searchHighlight: searchQuery,
-                                onOpenMedia: onOpenMedia
-                            )
-                            
-                            HStack(spacing: 6) {
-                                if message.isEdited {
-                                    Text("Edited")
-                                        .font(.caption2)
-                                        .foregroundColor(message.isMine ? palette.textOnOut.opacity(0.7) : palette.textSecondary)
-                                }
-                                if message.isStarred {
-                                    Image(systemName: "star.fill")
-                                        .font(.caption2)
-                                        .foregroundColor(palette.gold)
-                                }
-                                Text(timeString(from: message.createdAt))
-                                    .font(.caption2.monospacedDigit())
-                                    .foregroundColor(message.isMine ? palette.textOnOut.opacity(0.7) : palette.textSecondary)
-                                if message.isMine {
-                                    if message.isFailed {
-                                        Button("Retry") {
-                                            Task { await store.retryMessage(message) }
-                                        }
-                                        .font(.caption2.bold())
-                                        .foregroundColor(palette.danger)
-                                    } else {
-                                        Image(systemName: message.isRead ? "checkmark.circle.fill" : "checkmark.circle")
-                                            .font(.caption2)
-                                            .foregroundColor(message.isRead ? palette.blue : palette.textSecondary)
-                                    }
-                                }
+                VStack(alignment: .leading, spacing: 6) {
+                    if let rSender = message.replyToSender, let rPrev = message.replyToPreview, !rPrev.isEmpty {
+                        HStack(spacing: 6) {
+                            RoundedRectangle(cornerRadius: 1.5)
+                                .fill(palette.gold)
+                                .frame(width: 3, height: 28)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(rSender)
+                                    .font(.caption2.weight(.bold))
+                                    .foregroundColor(palette.gold)
+                                Text(rPrev)
+                                    .font(.caption2)
+                                    .foregroundColor(message.isMine ? palette.textOnOut.opacity(0.75) : palette.textSecondary)
+                                    .lineLimit(1)
                             }
-                            .frame(maxWidth: .infinity, alignment: .trailing)
                         }
-                        .padding(10)
+                        .padding(6)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(
+                            RoundedRectangle(cornerRadius: 8)
+                                .fill(message.isMine ? Color.white.opacity(0.08) : palette.card.opacity(0.7))
+                        )
+                    }
+
+                    ThreadInlineRichContentView(
+                        message: message,
+                        palette: palette,
+                        searchHighlight: searchQuery,
+                        onOpenMedia: onOpenMedia
                     )
-                    .frame(maxWidth: 300, alignment: message.isMine ? .trailing : .leading)
+                    
+                    HStack(spacing: 5) {
+                        if message.isEdited {
+                            Text("Edited")
+                                .font(.caption2)
+                                .foregroundColor(message.isMine ? palette.textOnOut.opacity(0.7) : palette.textSecondary)
+                        }
+                        if message.isStarred {
+                            Image(systemName: "star.fill")
+                                .font(.system(size: 9))
+                                .foregroundColor(palette.gold)
+                        }
+                        Text(timeString(from: message.createdAt))
+                            .font(.system(size: 10).monospacedDigit())
+                            .foregroundColor(message.isMine ? palette.textOnOut.opacity(0.7) : palette.textSecondary)
+                        if message.isMine {
+                            if message.isFailed {
+                                Button("Retry") {
+                                    Task { await store.retryMessage(message) }
+                                }
+                                .font(.caption2.bold())
+                                .foregroundColor(palette.danger)
+                            } else {
+                                Image(systemName: message.isRead ? "checkmark.circle.fill" : "checkmark")
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundColor(message.isRead ? palette.gold : palette.textOnOut.opacity(0.7))
+                            }
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                }
+                .padding(.horizontal, 13)
+                .padding(.vertical, 10)
+                .frame(maxWidth: 292, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+                .background(bubbleShape.fill(bubbleFill))
+                .overlay(
+                    bubbleShape.strokeBorder(
+                        message.isMine ? palette.bubbleOutBorder : palette.hairline,
+                        lineWidth: 1
+                    )
+                )
                 
-                if !message.isMine { Spacer(minLength: 24) }
+                if !message.isMine { Spacer(minLength: 44) }
             }
             .frame(maxWidth: .infinity, alignment: message.isMine ? .trailing : .leading)
             

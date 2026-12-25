@@ -245,28 +245,33 @@ public struct AtelierBubbleShape: InsettableShape {
                                       bottomLeft: CGFloat,
                                       bottomRight: CGFloat) -> Path {
         var path = Path()
+        let maxR = max(0, min(rect.width, rect.height) / 2)
+        let tl = min(topLeft, maxR)
+        let tr = min(topRight, maxR)
+        let bl = min(bottomLeft, maxR)
+        let br = min(bottomRight, maxR)
         let minX = rect.minX
         let minY = rect.minY
         let maxX = rect.maxX
         let maxY = rect.maxY
 
-        path.move(to: CGPoint(x: minX + topLeft, y: minY))
-        path.addLine(to: CGPoint(x: maxX - topRight, y: minY))
+        path.move(to: CGPoint(x: minX + tl, y: minY))
+        path.addLine(to: CGPoint(x: maxX - tr, y: minY))
         path.addArc(tangent1End: CGPoint(x: maxX, y: minY),
-                    tangent2End: CGPoint(x: maxX, y: minY + topRight),
-                    radius: topRight)
-        path.addLine(to: CGPoint(x: maxX, y: maxY - bottomRight))
+                    tangent2End: CGPoint(x: maxX, y: minY + tr),
+                    radius: tr)
+        path.addLine(to: CGPoint(x: maxX, y: maxY - br))
         path.addArc(tangent1End: CGPoint(x: maxX, y: maxY),
-                    tangent2End: CGPoint(x: maxX - bottomRight, y: maxY),
-                    radius: bottomRight)
-        path.addLine(to: CGPoint(x: minX + bottomLeft, y: maxY))
+                    tangent2End: CGPoint(x: maxX - br, y: maxY),
+                    radius: br)
+        path.addLine(to: CGPoint(x: minX + bl, y: maxY))
         path.addArc(tangent1End: CGPoint(x: minX, y: maxY),
-                    tangent2End: CGPoint(x: minX, y: maxY - bottomLeft),
-                    radius: bottomLeft)
-        path.addLine(to: CGPoint(x: minX, y: minY + topLeft))
+                    tangent2End: CGPoint(x: minX, y: maxY - bl),
+                    radius: bl)
+        path.addLine(to: CGPoint(x: minX, y: minY + tl))
         path.addArc(tangent1End: CGPoint(x: minX, y: minY),
-                    tangent2End: CGPoint(x: minX + topLeft, y: minY),
-                    radius: topLeft)
+                    tangent2End: CGPoint(x: minX + tl, y: minY),
+                    radius: tl)
         path.closeSubpath()
         return path
     }
