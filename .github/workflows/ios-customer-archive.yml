@@ -61,8 +61,8 @@ jobs:
           BVER=$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$REL_APP/Info.plist")
           echo "Verified Archive Info.plist: id=$BID version=$SVER ($BVER)"
           test "$BID" = "com.lipslay.Customerapp"
-          test "$SVER" = "1.5.10"
-          test "$BVER" = "1533"
+          test "$SVER" = "1.5.11"
+          test "$BVER" = "1534"
 
           # Verify key Section 1-4 symbols exist in Release binary
           for sym in "DeviceContactsMemoryCache" "offerPriceGold" "source_group_id" "View Included Services"; do
