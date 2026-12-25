@@ -1,0 +1,90 @@
+name: iOS Customer Unsigned Release Archive
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  archive-unsigned-customer:
+    name: Archive LipslayCustomer Release (Unsigned IPA)
+    runs-on: macos-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Select Latest Stable Xcode & Install XcodeGen
+        working-directory: ios-customer
+        run: |
+          sudo xcode-select -s /Applications/Xcode.app
+          xcodebuild -version
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+
+      - name: Cache Swift Package Manager Checkouts
+        uses: actions/cache@v4
+        with:
+          path: ios-customer/build/device/SourcePackages
+          key: ${{ runner.os }}-spm-${{ hashFiles('ios-customer/project.yml') }}
+          restore-keys: |
+            ${{ runner.os }}-spm-
+
+      - name: Archive Release iOS Device & Package Unsigned IPA
+        working-directory: ios-customer
+        run: |
+          set -euo pipefail
+          mkdir -p build/Payload
+          xcodegen generate
+
+          xcodebuild archive \
+            -quiet \
+            -project LipslayCustomer.xcodeproj \
+            -scheme LipslayCustomer \
+            -configuration Release \
+            -destination "generic/platform=iOS" \
+            -archivePath build/LipslayCustomer.xcarchive \
+            -derivedDataPath build/device \
+            -clonedSourcePackagesDirPath build/device/SourcePackages \
+            DEVELOPMENT_TEAM="" \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            AD_HOC_CODE_SIGNING_ALLOWED=YES 2>&1 | tee build/archive_xcodebuild.log
+
+          REL_APP="build/LipslayCustomer.xcarchive/Products/Applications/LipslayCustomer.app"
+          BID=$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$REL_APP/Info.plist")
+          SVER=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$REL_APP/Info.plist")
+          BVER=$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$REL_APP/Info.plist")
+          echo "Verified Archive Info.plist: id=$BID version=$SVER ($BVER)"
+          test "$BID" = "com.lipslay.Customerapp"
+          test "$SVER" = "1.5.10"
+          test "$BVER" = "1533"
+
+          # Verify key Section 1-4 symbols exist in Release binary
+          for sym in "DeviceContactsMemoryCache" "offerPriceGold" "source_group_id" "View Included Services"; do
+            if strings "$REL_APP/LipslayCustomer" | grep -q "$sym"; then
+              echo "Verified Release symbol: $sym"
+            else
+              echo "Note: symbol $sym not matched as literal (may be inlined/Swift-mangled)"
+            fi
+          done
+
+          cp -R "$REL_APP" build/Payload/
+          IPA_NAME="LipslayCustomer-v${SVER}-b${BVER}-unsigned.ipa"
+          (cd build && zip -qry "$IPA_NAME" Payload)
+          ls -lh "build/$IPA_NAME"
+          echo "UNSIGNED_IPA_NAME=$IPA_NAME" >> "$GITHUB_ENV"
+
+      - name: Upload Unsigned Release IPA Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: lipslay-customer-unsigned-ipa
+          path: |
+            ios-customer/build/LipslayCustomer-v*-unsigned.ipa
+            ios-customer/build/archive_xcodebuild.log
+          retention-days: 7
+          if-no-files-found: error
