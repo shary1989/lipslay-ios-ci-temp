@@ -86,6 +86,8 @@ public struct ProfileQRCodeSheetView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var qrImage: UIImage?
     @State private var link: String = ""
+    @State private var qrTab: Int = 0
+    @State private var manualScanText: String = ""
     private var palette: VelCallPalette { store.palette }
 
     public init() {}
@@ -93,9 +95,9 @@ public struct ProfileQRCodeSheetView: View {
     public var body: some View {
         ZStack {
             palette.bg.ignoresSafeArea()
-            VStack(spacing: 20) {
+            VStack(spacing: 18) {
                 HStack {
-                    Text("My QR Code")
+                    Text(qrTab == 0 ? store.tr("my_qr") : store.tr("scan_qr"))
                         .font(.title2.weight(.semibold))
                         .foregroundStyle(palette.textPrimary)
                     Spacer()
@@ -110,55 +112,120 @@ public struct ProfileQRCodeSheetView: View {
                 .padding(.horizontal)
                 .padding(.top, 20)
 
-                if let qrImage {
-                    Image(uiImage: qrImage)
-                        .interpolation(.none)
-                        .resizable()
-                        .scaledToFit()
-                        .frame(width: 280, height: 280)
-                        .padding(20)
-                        .background(palette.card)
-                        .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 28, style: .continuous)
-                                .stroke(palette.gold.opacity(0.4), lineWidth: 2)
-                        )
-                        .shadow(color: palette.gold.opacity(0.15), radius: 20, y: 10)
+                Picker("QR Mode", selection: $qrTab) {
+                    Text(store.tr("my_qr")).tag(0)
+                    Text(store.tr("scan_qr")).tag(1)
                 }
-
-                Text(link)
-                    .font(.caption)
-                    .foregroundStyle(palette.textSecondary)
-                    .minimumScaleFactor(0.8)
-                    .lineLimit(1)
-                    .padding(.horizontal)
-
-                HStack(spacing: 12) {
-                    Button {
-                        UIPasteboard.general.string = link
-                        store.showToast("Link copied")
-                    } label: {
-                        Label("Copy Link", systemImage: "doc.on.doc")
-                            .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(palette.goldInk)
-
-                    ShareLink(item: link) {
-                        Label("Share", systemImage: "square.and.arrow.up")
-                            .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.bordered)
-                    .tint(palette.goldInk)
-                }
+                .pickerStyle(.segmented)
                 .padding(.horizontal)
-                .padding(.bottom, 20)
+
+                if qrTab == 0 {
+                    if let qrImage {
+                        Image(uiImage: qrImage)
+                            .interpolation(.none)
+                            .resizable()
+                            .scaledToFit()
+                            .frame(width: 260, height: 260)
+                            .padding(20)
+                            .background(palette.card)
+                            .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 28, style: .continuous)
+                                    .stroke(palette.gold.opacity(0.4), lineWidth: 2)
+                            )
+                            .shadow(color: palette.gold.opacity(0.15), radius: 20, y: 10)
+                    }
+
+                    Text(link)
+                        .font(.caption)
+                        .foregroundStyle(palette.textSecondary)
+                        .minimumScaleFactor(0.8)
+                        .lineLimit(1)
+                        .padding(.horizontal)
+
+                    HStack(spacing: 12) {
+                        Button {
+                            UIPasteboard.general.string = link
+                            store.showToast("Link copied")
+                        } label: {
+                            Label("Copy Link", systemImage: "doc.on.doc")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(palette.goldInk)
+
+                        ShareLink(item: link) {
+                            Label("Share", systemImage: "square.and.arrow.up")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(palette.goldInk)
+                    }
+                    .padding(.horizontal)
+                } else {
+                    VStack(spacing: 14) {
+                        QRCodeScannerRepresentable { code in
+                            handleScannedCode(code)
+                        }
+                        .frame(width: 260, height: 260)
+                        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 24, style: .continuous)
+                                .stroke(palette.gold, lineWidth: 2)
+                        )
+
+                        Text("Point your camera at a VelCall QR code, or paste a profile/call link below:")
+                            .font(.caption)
+                            .foregroundStyle(palette.textSecondary)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal)
+
+                        HStack(spacing: 8) {
+                            TextField("https://velcall.com/u/+971…", text: $manualScanText)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                                .padding(10)
+                                .background(RoundedRectangle(cornerRadius: 12).fill(palette.card))
+                            Button {
+                                handleScannedCode(manualScanText)
+                            } label: {
+                                Text("Open")
+                                    .font(.subheadline.bold())
+                                    .foregroundStyle(palette.onGold)
+                                    .padding(.horizontal, 16)
+                                    .padding(.vertical, 10)
+                                    .background(Capsule().fill(palette.gold))
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(manualScanText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        }
+                        .padding(.horizontal)
+                    }
+                }
+                Spacer(minLength: 0)
             }
         }
         .task {
             let phoneOrId = store.currentUser?.phone ?? String(store.currentUser?.id ?? 0)
             link = "https://velcall.com/u/\(phoneOrId)"
             qrImage = generateQRCode(from: link)
+        }
+    }
+
+    private func handleScannedCode(_ raw: String) {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        VelCallHaptics.success()
+        if let url = URL(string: trimmed), url.scheme != nil {
+            dismiss()
+            Task { await store.handleDeepLink(url) }
+        } else {
+            dismiss()
+            Task {
+                if let conv = await store.startChatWithPhone(name: trimmed, rawPhone: trimmed) {
+                    store.activeThreadJumpConversation = conv
+                }
+            }
         }
     }
 
@@ -332,6 +399,33 @@ public struct TwoStepPinSettingsView: View {
                         showSetupSheet = true
                     }
                 }
+            }
+            Section(header: Text("Biometric App Lock & Call Data")) {
+                Toggle(
+                    isOn: Binding(
+                        get: { store.prefs.faceIdAppLockEnabled ?? false },
+                        set: { newVal in
+                            store.prefs.faceIdAppLockEnabled = newVal
+                            store.savePreferences()
+                        }
+                    )
+                ) {
+                    Label(store.tr("app_lock"), systemImage: "faceid")
+                }
+                .tint(palette.goldInk)
+
+                Toggle(
+                    isOn: Binding(
+                        get: { store.prefs.lowDataCallMode ?? false },
+                        set: { newVal in
+                            store.prefs.lowDataCallMode = newVal
+                            store.savePreferences()
+                        }
+                    )
+                ) {
+                    Label("Low-Data Call Mode", systemImage: "antenna.radiowaves.left.and.right")
+                }
+                .tint(palette.goldInk)
             }
             Section(header: Text("End-to-End Encryption")) {
                 VStack(alignment: .leading, spacing: 8) {

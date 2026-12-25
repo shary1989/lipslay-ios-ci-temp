@@ -2,6 +2,7 @@ import Foundation
 import SwiftUI
 import UIKit
 import AVFoundation
+import ImageIO
 
 // MARK: - VelCallLocalCache
 
@@ -127,6 +128,30 @@ public actor VelCallLocalCache {
     public func saveStarredMessages(_ list: [VCMessage]) {
         save(list, key: "starred_messages")
     }
+    public func loadPendingOutbox() -> [VCPendingOutboxItem] {
+        load([VCPendingOutboxItem].self, key: "pending_outbox_v1") ?? []
+    }
+    public func savePendingOutbox(_ list: [VCPendingOutboxItem]) {
+        save(list, key: "pending_outbox_v1")
+    }
+    public func loadScheduledCalls() -> [VCScheduledCallItem] {
+        load([VCScheduledCallItem].self, key: "scheduled_calls_v1") ?? []
+    }
+    public func saveScheduledCalls(_ list: [VCScheduledCallItem]) {
+        save(list, key: "scheduled_calls_v1")
+    }
+    public func loadBroadcastLists() -> [VCBroadcastList] {
+        load([VCBroadcastList].self, key: "broadcast_lists_v1") ?? []
+    }
+    public func saveBroadcastLists(_ list: [VCBroadcastList]) {
+        save(list, key: "broadcast_lists_v1")
+    }
+    public func loadDrafts() -> [Int: String] {
+        load([Int: String].self, key: "chat_drafts_v1") ?? [:]
+    }
+    public func saveDrafts(_ map: [Int: String]) {
+        save(map, key: "chat_drafts_v1")
+    }
 }
 
 // MARK: - VelCallMediaCache
@@ -187,6 +212,23 @@ public final class VelCallMediaCache: @unchecked Sendable {
         memoryCache.object(forKey: urlString as NSString)
     }
 
+    private static func decodeDownsampledImage(from data: Data, maxPixelSize: CGFloat = 1080) -> UIImage? {
+        let sourceOptions: [CFString: Any] = [kCGImageSourceShouldCache: false]
+        guard let source = CGImageSourceCreateWithData(data as CFData, sourceOptions as CFDictionary) else {
+            return UIImage(data: data)
+        }
+        let downsampleOptions: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixelSize
+        ]
+        if let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, downsampleOptions as CFDictionary) {
+            return UIImage(cgImage: cgImage)
+        }
+        return UIImage(data: data)
+    }
+
     // MARK: - Fetch Image
 
     public func fetchImage(urlString: String) async -> UIImage? {
@@ -199,7 +241,7 @@ public final class VelCallMediaCache: @unchecked Sendable {
 
         if fileManager.fileExists(atPath: localURL.path),
            let data = try? Data(contentsOf: localURL),
-           let image = UIImage(data: data) {
+           let image = Self.decodeDownsampledImage(from: data) {
             memoryCache.setObject(
                 image,
                 forKey: urlString as NSString,
@@ -214,7 +256,7 @@ public final class VelCallMediaCache: @unchecked Sendable {
             let (data, response) = try await URLSession.shared.data(from: url)
             guard let http = response as? HTTPURLResponse,
                   (200..<300).contains(http.statusCode),
-                  let image = UIImage(data: data) else {
+                  let image = Self.decodeDownsampledImage(from: data) else {
                 return nil
             }
             try? data.write(to: localURL, options: [.atomic])

@@ -11,6 +11,8 @@ public struct ChatsView: View {
     @State private var filter: VCInboxFilter = .all
     @State private var didInitialLoad: Bool = false
     @State private var showNewConversation: Bool = false
+    @State private var showArchivedSheet: Bool = false
+    @State private var showBroadcastSheet: Bool = false
     @State private var showPINPrompt: Bool = false
     @State private var pinInput: String = ""
 
@@ -36,6 +38,24 @@ public struct ChatsView: View {
         store.conversations.filter { $0.isLocked && !$0.isArchived }
     }
 
+    private var archivedConversations: [VCConversation] {
+        store.conversations.filter { $0.isArchived }
+    }
+
+    private var globalMatchedMessages: [(conv: VCConversation, msg: VCMessage)] {
+        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard q.count >= 2 else { return [] }
+        var hits: [(conv: VCConversation, msg: VCMessage)] = []
+        for conv in scopedConversations where !conv.isLocked {
+            let msgs = store.messagesByConversation[conv.id] ?? []
+            for m in msgs.reversed() where m.text.lowercased().contains(q) {
+                hits.append((conv, m))
+                if hits.count >= 10 { return hits }
+            }
+        }
+        return hits
+    }
+
     private var displayedConversations: [VCConversation] {
         var list = scopedConversations
         if !groupsOnly {
@@ -46,6 +66,9 @@ public struct ChatsView: View {
             }
             if filter == .unread {
                 list = list.filter { $0.unreadCount > 0 }
+            }
+            if filter == .favourites {
+                list = list.filter { $0.isFavourite }
             }
             if filter == .groups {
                 list = list.filter { $0.isGroup }
@@ -83,6 +106,10 @@ public struct ChatsView: View {
         !groupsOnly && filter != .locked && !lockedConversations.isEmpty
     }
 
+    private var showsArchivedRow: Bool {
+        !groupsOnly && filter == .all && !archivedConversations.isEmpty
+    }
+
     // MARK: - Body
 
     public var body: some View {
@@ -98,6 +125,14 @@ public struct ChatsView: View {
             .toolbar(.hidden, for: .navigationBar)
             .sheet(isPresented: $showNewConversation) {
                 NewConversationSheet(palette: palette)
+                    .environmentObject(store)
+            }
+            .sheet(isPresented: $showArchivedSheet) {
+                ArchivedChatsSheetView(palette: palette)
+                    .environmentObject(store)
+            }
+            .sheet(isPresented: $showBroadcastSheet) {
+                BroadcastListsSheetView(palette: palette)
                     .environmentObject(store)
             }
             .alert(store.tr("locked_chats"), isPresented: $showPINPrompt) {
@@ -134,6 +169,19 @@ public struct ChatsView: View {
 
                 Spacer(minLength: 0)
 
+                if !groupsOnly {
+                    Button {
+                        VelCallHaptics.selection()
+                        showBroadcastSheet = true
+                    } label: {
+                        Image(systemName: "megaphone.fill")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundColor(palette.textPrimary)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Broadcast lists")
+                }
+
                 Button {
                     quickVideoCall()
                 } label: {
@@ -168,7 +216,13 @@ public struct ChatsView: View {
             if showsLockedRow {
                 lockedRow
             }
+            if showsArchivedRow {
+                archivedRow
+            }
             contentRows
+            if !globalMatchedMessages.isEmpty {
+                globalMessageMatchesSection
+            }
             Color.clear
                 .frame(height: 76)
                 .listRowInsets(EdgeInsets())
@@ -395,6 +449,9 @@ public struct ChatsView: View {
         if item == .unread {
             return pool.filter { !$0.isLocked && $0.unreadCount > 0 }.count
         }
+        if item == .favourites {
+            return pool.filter { !$0.isLocked && $0.isFavourite }.count
+        }
         if item == .groups {
             return pool.filter { !$0.isLocked && $0.isGroup }.count
         }
@@ -434,6 +491,80 @@ public struct ChatsView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .listRowInsets(EdgeInsets())
+        .listRowSeparator(.hidden)
+        .listRowBackground(Color.clear)
+    }
+
+    private var archivedRow: some View {
+        Button {
+            VelCallHaptics.selection()
+            showArchivedSheet = true
+        } label: {
+            HStack(spacing: 12) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(palette.surface2)
+                        .frame(width: 44, height: 44)
+                    Image(systemName: "archivebox.fill")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundColor(palette.gold)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(store.tr("archived_chats"))
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundColor(palette.textPrimary)
+                    Text("\(archivedConversations.count)")
+                        .font(.system(size: 12, weight: .medium).monospacedDigit())
+                        .foregroundColor(palette.textTertiary)
+                }
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundColor(palette.textTertiary)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 6)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .listRowInsets(EdgeInsets())
+        .listRowSeparator(.hidden)
+        .listRowBackground(Color.clear)
+    }
+
+    private var globalMessageMatchesSection: some View {
+        let matches = globalMatchedMessages
+        return VStack(alignment: .leading, spacing: 6) {
+            Text("MESSAGES")
+                .font(.system(size: 11, weight: .bold))
+                .foregroundColor(palette.gold)
+                .padding(.horizontal, 16)
+                .padding(.top, 10)
+            ForEach(matches.indices, id: \.self) { idx in
+                let hit = matches[idx]
+                NavigationLink(destination: ThreadView(conversation: hit.conv)) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack {
+                            Text(hit.conv.title)
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundColor(palette.textPrimary)
+                            Spacer()
+                            Text(formattedTimestamp(hit.msg.createdAt))
+                                .font(.system(size: 10, weight: .medium).monospacedDigit())
+                                .foregroundColor(palette.textTertiary)
+                        }
+                        Text(hit.msg.text)
+                            .font(.system(size: 12))
+                            .foregroundColor(palette.textSecondary)
+                            .lineLimit(1)
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 8)
+                }
+                .buttonStyle(.plain)
+            }
+        }
         .listRowInsets(EdgeInsets())
         .listRowSeparator(.hidden)
         .listRowBackground(Color.clear)
@@ -519,7 +650,18 @@ public struct ChatsView: View {
         .listRowInsets(EdgeInsets())
         .listRowSeparator(.hidden)
         .listRowBackground(Color.clear)
-        .swipeActions(edge: .leading, allowsFullSwipe: false) {
+        .swipeActions(edge: .leading, allowsFullSwipe: true) {
+            Button {
+                VelCallHaptics.selection()
+                store.toggleMarkUnread(conv)
+            } label: {
+                Label(
+                    conv.unreadCount > 0 ? store.tr("mark_read") : store.tr("mark_unread"),
+                    systemImage: conv.unreadCount > 0 ? "envelope.open.fill" : "envelope.badge.fill"
+                )
+            }
+            .tint(palette.blue)
+
             Button {
                 Task { await store.togglePin(conv) }
             } label: {
@@ -598,6 +740,16 @@ public struct ChatsView: View {
                                 .font(.system(size: 13, weight: .medium))
                                 .foregroundColor(palette.goldInk)
                                 .lineLimit(1)
+                        } else if let draft = store.draftByConv[conv.id], !draft.isEmpty {
+                            HStack(spacing: 4) {
+                                Text("\(store.tr("draft")):")
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundColor(palette.goldInk)
+                                Text(draft)
+                                    .font(.system(size: 13, weight: .regular))
+                                    .foregroundColor(palette.textSecondary)
+                                    .lineLimit(1)
+                            }
                         } else {
                             Text(conv.lastMessage.isEmpty ? "\u{2014}" : conv.lastMessage)
                                 .font(.system(size: 13, weight: .regular))

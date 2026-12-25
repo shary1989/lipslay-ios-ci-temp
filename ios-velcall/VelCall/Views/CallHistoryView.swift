@@ -9,6 +9,7 @@ public struct CallHistoryView: View {
 
     @State private var filter: CallFilter = .all
     @State private var showGroupSheet: Bool = false
+    @State private var showScheduleSheet: Bool = false
     @State private var groupTitle: String = ""
     @State private var groupCode: String = ""
     @State private var groupVideo: Bool = true
@@ -72,6 +73,10 @@ public struct CallHistoryView: View {
             .sheet(isPresented: $showGroupSheet) {
                 groupSheet
             }
+            .sheet(isPresented: $showScheduleSheet) {
+                ScheduleCallSheetView(palette: palette)
+                    .environmentObject(store)
+            }
         }
     }
 
@@ -98,6 +103,19 @@ public struct CallHistoryView: View {
                     .lineLimit(1)
 
                 Spacer(minLength: 8)
+
+                Button {
+                    VelCallHaptics.selection()
+                    showScheduleSheet = true
+                } label: {
+                    Image(systemName: "calendar.badge.plus")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundColor(goldText)
+                        .frame(width: 36, height: 36)
+                        .background(Circle().fill(palette.goldSoft))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Schedule call")
 
                 Button {
                     showGroupSheet = true
@@ -139,6 +157,13 @@ public struct CallHistoryView: View {
                 .listRowSeparator(.hidden)
                 .listRowBackground(Color.clear)
 
+            if !store.scheduledCalls.isEmpty {
+                scheduledCallsSection
+                    .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 4, trailing: 16))
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
+            }
+
             quickCallSection
                 .listRowInsets(EdgeInsets(top: 10, leading: 0, bottom: 4, trailing: 0))
                 .listRowSeparator(.hidden)
@@ -173,6 +198,67 @@ public struct CallHistoryView: View {
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
         .background(palette.bg)
+    }
+
+    private var scheduledCallsSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Image(systemName: "calendar")
+                    .font(.caption.bold())
+                    .foregroundColor(goldText)
+                Text("Scheduled Calls (\(store.scheduledCalls.count))")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(palette.textSecondary)
+                Spacer()
+            }
+            ForEach(store.scheduledCalls.prefix(4)) { sc in
+                HStack(spacing: 10) {
+                    Image(systemName: sc.isVideo ? "video.fill" : "phone.fill")
+                        .foregroundColor(goldText)
+                        .frame(width: 32, height: 32)
+                        .background(Circle().fill(palette.goldSoft))
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(sc.title)
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundColor(palette.textPrimary)
+                            .lineLimit(1)
+                        Text(sc.roomCode)
+                            .font(.system(size: 11, weight: .medium, design: .monospaced))
+                            .foregroundColor(palette.textTertiary)
+                    }
+                    Spacer()
+                    ShareLink(item: sc.shareUrl) {
+                        Image(systemName: "square.and.arrow.up")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundColor(palette.textPrimary)
+                            .frame(width: 30, height: 30)
+                            .background(Circle().fill(palette.surface2))
+                    }
+                    Button {
+                        Task { await store.startOrJoinGroupCall(code: sc.roomCode, title: sc.title, isVideo: sc.isVideo) }
+                    } label: {
+                        Text("Join")
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundColor(onGold)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(Capsule().fill(palette.gold))
+                    }
+                    .buttonStyle(.plain)
+                    Button {
+                        store.deleteScheduledCall(sc.id)
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundColor(palette.textTertiary)
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(10)
+                .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(palette.card))
+                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(palette.hairline, lineWidth: 1))
+            }
+        }
     }
 
     private var createLinkCard: some View {

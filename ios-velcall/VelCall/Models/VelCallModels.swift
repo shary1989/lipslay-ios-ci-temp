@@ -43,6 +43,7 @@ public struct VCUser: Codable, Equatable, Sendable, Identifiable {
 public enum VCInboxFilter: String, CaseIterable, Codable, Sendable {
     case all
     case unread
+    case favourites
     case groups
     case locked
 }
@@ -815,6 +816,8 @@ public struct VCAppPreferences: Codable, Equatable, Sendable {
     public var statusPrivacyMode: String
     public var twoStepPinEnabled: Bool
     public var lastBackupAt: String?
+    public var faceIdAppLockEnabled: Bool?
+    public var lowDataCallMode: Bool?
 
     public init(
         language: String = "en",
@@ -832,7 +835,9 @@ public struct VCAppPreferences: Codable, Equatable, Sendable {
         autoDownloadRoaming: Bool = false,
         statusPrivacyMode: String = "contacts",
         twoStepPinEnabled: Bool = false,
-        lastBackupAt: String? = nil
+        lastBackupAt: String? = nil,
+        faceIdAppLockEnabled: Bool? = nil,
+        lowDataCallMode: Bool? = nil
     ) {
         self.language = language
         self.enterIsSend = enterIsSend
@@ -850,6 +855,8 @@ public struct VCAppPreferences: Codable, Equatable, Sendable {
         self.statusPrivacyMode = statusPrivacyMode
         self.twoStepPinEnabled = twoStepPinEnabled
         self.lastBackupAt = lastBackupAt
+        self.faceIdAppLockEnabled = faceIdAppLockEnabled
+        self.lowDataCallMode = lowDataCallMode
     }
 
     public static let `default` = VCAppPreferences()

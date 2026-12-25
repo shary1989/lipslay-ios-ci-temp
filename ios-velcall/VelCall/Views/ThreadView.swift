@@ -111,6 +111,7 @@ private struct ThreadInlineRichContentView: View {
     @EnvironmentObject private var store: VelCallStore
     @State private var isPlayingVoice = false
     @State private var voiceProgressBars: Int = 9
+    @State private var voicePlaybackSpeed: Float = 1.0
     @State private var voiceTimer: Timer?
     @State private var voicePlayer: AVAudioPlayer?
     
@@ -143,21 +144,39 @@ private struct ThreadInlineRichContentView: View {
     
     @ViewBuilder
     private func highlightedText(_ text: String) -> some View {
+        let fontSize = CGFloat(15.5 * max(0.85, min(1.3, store.prefs.fontSizeScale)))
         if searchHighlight.isEmpty {
-            Text(text)
+            markdownStyledText(text)
+                .font(.system(size: fontSize))
         } else {
             highlightParts(text: text, query: searchHighlight)
+                .font(.system(size: fontSize))
         }
+    }
+
+    private func markdownStyledText(_ raw: String) -> Text {
+        // Support WhatsApp-style *bold* and ~strikethrough~ inline formatting
+        var md = raw
+        if let boldRegex = try? NSRegularExpression(pattern: "(?<!\\*)\\*([^\\*\\n]+)\\*(?!\\*)") {
+            let range = NSRange(md.startIndex..<md.endIndex, in: md)
+            md = boldRegex.stringByReplacingMatches(in: md, options: [], range: range, withTemplate: "**$1**")
+        }
+        if let strikeRegex = try? NSRegularExpression(pattern: "~([^~\\n]+)~") {
+            let range = NSRange(md.startIndex..<md.endIndex, in: md)
+            md = strikeRegex.stringByReplacingMatches(in: md, options: [], range: range, withTemplate: "~~$1~~")
+        }
+        if let attr = try? AttributedString(markdown: md, options: AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)) {
+            return Text(attr)
+        }
+        return Text(raw)
     }
     
     private func highlightParts(text: String, query: String) -> Text {
         var result = Text("")
-        let lowercasedText = text.lowercased()
-        let lowercasedQuery = query.lowercased()
-        var searchRange = lowercasedText.startIndex..<lowercasedText.endIndex
+        var searchRange = text.startIndex..<text.endIndex
         var currentIndex = text.startIndex
         
-        while let range = lowercasedText.range(of: lowercasedQuery, options: [.caseInsensitive], range: searchRange) {
+        while let range = text.range(of: query, options: [.caseInsensitive], range: searchRange) {
             let lowerBound = range.lowerBound
             let upperBound = range.upperBound
             if currentIndex < lowerBound {
@@ -169,8 +188,8 @@ private struct ThreadInlineRichContentView: View {
                 .bold()
             result = result + highlight
             currentIndex = upperBound
-            searchRange = upperBound..<lowercasedText.endIndex
-            if upperBound == lowercasedText.endIndex { break }
+            searchRange = upperBound..<text.endIndex
+            if upperBound == text.endIndex { break }
         }
         if currentIndex < text.endIndex {
             let suffix = Text(String(text[currentIndex..<text.endIndex]))
@@ -224,13 +243,29 @@ private struct ThreadInlineRichContentView: View {
     @ViewBuilder
     private func eventView(_ event: VCEventPayload) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(event.title).font(.subheadline.bold())
+            HStack(spacing: 6) {
+                Image(systemName: "calendar.badge.clock")
+                    .foregroundColor(palette.gold)
+                Text(event.title).font(.subheadline.bold())
+            }
             Text(event.startsAt).font(.caption)
             if !event.location.isEmpty { Text(event.location).font(.caption) }
             HStack {
                 Image(systemName: "person.2.fill")
-                Text("\(event.goingCount)")
-                if event.isGoing { Text("Going").font(.caption.bold()) }
+                Text("\(event.goingCount) going")
+                Spacer()
+                Button {
+                    VelCallHaptics.selection()
+                    store.toggleEventRsvp(message: message)
+                } label: {
+                    Text(event.isGoing ? "Going ✓" : "RSVP Going")
+                        .font(.caption2.bold())
+                        .foregroundColor(event.isGoing ? palette.goldInk : palette.onGold)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(Capsule().fill(event.isGoing ? palette.goldSoft : palette.gold))
+                }
+                .buttonStyle(.plain)
             }
             .font(.caption)
         }
@@ -241,27 +276,61 @@ private struct ThreadInlineRichContentView: View {
     
     @ViewBuilder
     private func locationView(_ location: VCLocationPayload) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Image(systemName: "mappin.circle.fill")
-                .font(.title2)
-            Text(location.label).font(.caption.bold())
-            Text("\(location.latitude), \(location.longitude)")
-                .font(.caption2)
-                .foregroundColor(palette.textSecondary)
+        Button {
+            VelCallHaptics.selection()
+            let q = location.label.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "Pin"
+            if let url = URL(string: "http://maps.apple.com/?ll=\(location.latitude),\(location.longitude)&q=\(q)") {
+                UIApplication.shared.open(url)
+            }
+        } label: {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    Image(systemName: "mappin.circle.fill")
+                        .font(.title3)
+                        .foregroundColor(palette.gold)
+                    Text(location.label).font(.caption.bold())
+                }
+                Text(String(format: "%.4f, %.4f · Open in Maps", location.latitude, location.longitude))
+                    .font(.caption2)
+                    .foregroundColor(palette.textSecondary)
+            }
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(palette.surface2)
+            .clipShape(RoundedRectangle(cornerRadius: 10))
         }
-        .padding(10)
-        .background(palette.surface2)
-        .clipShape(RoundedRectangle(cornerRadius: 10))
+        .buttonStyle(.plain)
     }
     
     @ViewBuilder
     private func contactView(_ contact: VCContactPayload) -> some View {
-        HStack(spacing: 10) {
-            Image(systemName: "person.crop.circle.fill")
-                .font(.title2)
-            VStack(alignment: .leading) {
-                Text(contact.name).font(.subheadline.bold())
-                Text(contact.phone).font(.caption)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 10) {
+                Image(systemName: "person.crop.circle.fill")
+                    .font(.title2)
+                    .foregroundColor(palette.gold)
+                VStack(alignment: .leading) {
+                    Text(contact.name).font(.subheadline.bold())
+                    Text(contact.phone).font(.caption)
+                }
+            }
+            if !contact.phone.isEmpty {
+                Button {
+                    VelCallHaptics.selection()
+                    Task {
+                        if let conv = await store.startChatWithPhone(name: contact.name, rawPhone: contact.phone) {
+                            store.activeThreadJumpConversation = conv
+                        }
+                    }
+                } label: {
+                    Text("Message")
+                        .font(.caption.bold())
+                        .foregroundColor(palette.goldInk)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 5)
+                        .background(RoundedRectangle(cornerRadius: 8).fill(palette.goldSoft))
+                }
+                .buttonStyle(.plain)
             }
         }
         .padding(10)
@@ -297,6 +366,27 @@ private struct ThreadInlineRichContentView: View {
                     .font(.caption2.monospacedDigit())
                     .foregroundColor(message.isMine ? palette.textOnOut.opacity(0.75) : palette.textSecondary)
             }
+
+            Button {
+                VelCallHaptics.selection()
+                if voicePlaybackSpeed == 1.0 {
+                    voicePlaybackSpeed = 1.5
+                } else if voicePlaybackSpeed == 1.5 {
+                    voicePlaybackSpeed = 2.0
+                } else {
+                    voicePlaybackSpeed = 1.0
+                }
+                voicePlayer?.enableRate = true
+                voicePlayer?.rate = voicePlaybackSpeed
+            } label: {
+                Text(voicePlaybackSpeed == 1.0 ? "1x" : (voicePlaybackSpeed == 1.5 ? "1.5x" : "2x"))
+                    .font(.system(size: 10, weight: .bold, design: .rounded))
+                    .foregroundColor(palette.goldInk)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 4)
+                    .background(Capsule().fill(palette.goldSoft))
+            }
+            .buttonStyle(.plain)
         }
         .padding(.vertical, 2)
         .onDisappear {
@@ -311,17 +401,20 @@ private struct ThreadInlineRichContentView: View {
         }
         isPlayingVoice = true
         voiceProgressBars = 0
+        let speed = max(1.0, Double(voicePlaybackSpeed))
         if let urlStr = message.attachmentUrl, let url = URL(string: urlStr) {
             Task {
                 if let (data, _) = try? await URLSession.shared.data(from: url) {
                     await MainActor.run {
                         voicePlayer = try? AVAudioPlayer(data: data)
+                        voicePlayer?.enableRate = true
+                        voicePlayer?.rate = voicePlaybackSpeed
                         voicePlayer?.play()
                     }
                 }
             }
         }
-        let stepSec = max(0.12, Double(max(2, message.voiceDurationSec)) / Double(barCount))
+        let stepSec = max(0.08, (Double(max(2, message.voiceDurationSec)) / Double(barCount)) / speed)
         voiceTimer = Timer.scheduledTimer(withTimeInterval: stepSec, repeats: true) { _ in
             if voiceProgressBars < barCount {
                 voiceProgressBars += 1
@@ -409,6 +502,8 @@ private struct MessageRowView: View {
     let onInfo: (VCMessage) -> Void
     let onOpenMedia: (String) -> Void
     @ObservedObject var store: VelCallStore
+    @State private var swipeReplyOffset: CGFloat = 0
+    @State private var firedSwipeHaptic = false
     
     private var bubbleFill: AnyShapeStyle {
         if message.isMine {
@@ -522,6 +617,43 @@ private struct MessageRowView: View {
                 if !message.isMine { Spacer(minLength: 44) }
             }
             .frame(maxWidth: .infinity, alignment: message.isMine ? .trailing : .leading)
+            .overlay(alignment: .leading) {
+                if swipeReplyOffset > 12 {
+                    Image(systemName: "arrowshape.turn.up.left.circle.fill")
+                        .font(.system(size: 22))
+                        .foregroundColor(palette.gold)
+                        .opacity(min(1.0, Double(swipeReplyOffset / 48.0)))
+                        .padding(.leading, 8)
+                }
+            }
+            .offset(x: swipeReplyOffset)
+            .onTapGesture(count: 2) {
+                VelCallHaptics.light()
+                Task { await store.reactToMessage(message, emoji: "❤️") }
+            }
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 22, coordinateSpace: .local)
+                    .onChanged { value in
+                        guard value.translation.width > 0,
+                              abs(value.translation.width) > abs(value.translation.height) * 1.4 else { return }
+                        let clamped = min(64, value.translation.width * 0.72)
+                        swipeReplyOffset = clamped
+                        if clamped >= 46 && !firedSwipeHaptic {
+                            firedSwipeHaptic = true
+                            VelCallHaptics.selection()
+                        }
+                    }
+                    .onEnded { _ in
+                        let shouldReply = swipeReplyOffset >= 46
+                        withAnimation(.spring(response: 0.26, dampingFraction: 0.76)) {
+                            swipeReplyOffset = 0
+                        }
+                        firedSwipeHaptic = false
+                        if shouldReply {
+                            onReply(message)
+                        }
+                    }
+            )
             
             if !message.reactions.isEmpty {
                 HStack(spacing: 4) {
@@ -711,6 +843,9 @@ public struct ThreadView: View {
     @State private var selectedInfoMessage: VCMessage?
     @State private var showDisappearingSheet = false
     @State private var showStarredInChatSheet = false
+    @State private var showContactInfoSheet = false
+    @State private var isComposerVideoNoteMode = false
+    @State private var showVideoNotePicker = false
     @State private var disappearingTimerOption: String = "Off"
     @State private var mediaViewerURL: String?
     @State private var linkPreview: ThreadLinkPreview?
@@ -753,12 +888,16 @@ public struct ThreadView: View {
             
             composer
         }
-        .background(palette.bg)
+        .background(threadBackgroundColor)
         .onAppear {
             disappearingTimerOption = UserDefaults.standard.string(forKey: "velcall.disappearing.\(conversation.id)") ?? "Off"
+            if draft.isEmpty, let savedDraft = store.draftByConv[conversation.id] {
+                draft = savedDraft
+            }
             Task { await store.loadMessages(for: conversation.id) }
         }
         .onChange(of: draft) { newValue in
+            store.setDraft(conversationId: conversation.id, text: newValue)
             notifyTyping()
             detectLinkPreview(in: newValue)
         }
@@ -802,6 +941,18 @@ public struct ThreadView: View {
         .sheet(isPresented: $showStarredInChatSheet) {
             starredInChatSheet
         }
+        .sheet(isPresented: $showContactInfoSheet) {
+            ThreadContactInfoSheetView(
+                conversation: conversation,
+                palette: palette,
+                onTriggerSearch: { isSearchVisible = true },
+                onOpenMediaURL: { mediaViewerURL = $0 },
+                onShowSafetyNumber: { generateSafetyNumber() },
+                onShowDisappearing: { showDisappearingSheet = true },
+                onShowStarred: { showStarredInChatSheet = true }
+            )
+            .environmentObject(store)
+        }
         .fullScreenCover(isPresented: Binding(get: { mediaViewerURL != nil }, set: { if !$0 { mediaViewerURL = nil } })) {
             if let urlString = mediaViewerURL {
                 MediaLightboxViewer(
@@ -829,25 +980,36 @@ public struct ThreadView: View {
                         .foregroundColor(palette.textPrimary)
                 }
                 
-                LuxuryAvatarView(
-                    name: conversation.title,
-                    size: 38,
-                    isOnline: conversation.isOnline,
-                    palette: palette,
-                    userId: conversation.peerId ?? 0,
-                    avatarUrl: conversation.avatar,
-                    hasRing: false,
-                    ringSeen: false
-                )
-                
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(conversation.title)
-                        .font(.headline)
-                        .foregroundColor(palette.textPrimary)
-                    Text(subtitle)
-                        .font(.caption)
-                        .foregroundColor(palette.textSecondary)
+                Button {
+                    VelCallHaptics.selection()
+                    showContactInfoSheet = true
+                } label: {
+                    HStack(spacing: 10) {
+                        LuxuryAvatarView(
+                            name: conversation.title,
+                            size: 38,
+                            isOnline: conversation.isOnline,
+                            palette: palette,
+                            userId: conversation.peerId ?? 0,
+                            avatarUrl: conversation.avatar,
+                            hasRing: false,
+                            ringSeen: false
+                        )
+                        
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(conversation.title)
+                                .font(.headline)
+                                .foregroundColor(palette.textPrimary)
+                                .lineLimit(1)
+                            Text(subtitle)
+                                .font(.caption)
+                                .foregroundColor(palette.textSecondary)
+                                .lineLimit(1)
+                        }
+                    }
+                    .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
                 
                 Spacer()
                 
@@ -1027,60 +1189,121 @@ public struct ThreadView: View {
         }
     }
     
+    private var threadBackgroundColor: Color {
+        let customHex = store.chatWallpaperHex(for: conversation.id)
+        if !customHex.isEmpty {
+            return Color(hexString: customHex, fallback: palette.bg)
+        }
+        return palette.bg
+    }
+
+    private func daySeparatorLabel(for index: Int) -> String? {
+        guard messages.indices.contains(index) else { return nil }
+        let curDay = String(messages[index].createdAt.prefix(10))
+        guard curDay.count == 10 else { return nil }
+        if index > 0 {
+            let prevDay = String(messages[index - 1].createdAt.prefix(10))
+            if prevDay == curDay { return nil }
+        }
+        let fmt = DateFormatter()
+        fmt.locale = Locale(identifier: "en_US_POSIX")
+        fmt.dateFormat = "yyyy-MM-dd"
+        if let date = fmt.date(from: curDay) {
+            if Calendar.current.isDateInToday(date) { return "Today" }
+            if Calendar.current.isDateInYesterday(date) { return "Yesterday" }
+            let out = DateFormatter()
+            out.dateFormat = "d MMM yyyy"
+            return out.string(from: date)
+        }
+        return nil
+    }
+
     // MARK: - Messages Scroll View
     private var messagesScrollView: some View {
         ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    if !messages.isEmpty {
+            ZStack(alignment: .bottomTrailing) {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        if !messages.isEmpty {
+                            Button {
+                                Task { await store.loadMessages(for: conversation.id, beforeId: messages.first?.id) }
+                            } label: {
+                                Text(store.tr("Load older messages"))
+                                    .font(.caption)
+                                    .foregroundColor(palette.blue)
+                                    .padding(.vertical, 8)
+                                    .frame(maxWidth: .infinity)
+                            }
+                        }
+                        
                         Button {
-                            Task { await store.loadMessages(for: conversation.id, beforeId: messages.first?.id) }
+                            generateSafetyNumber()
                         } label: {
-                            Text(store.tr("Load older messages"))
-                                .font(.caption)
-                                .foregroundColor(palette.blue)
-                                .padding(.vertical, 8)
-                                .frame(maxWidth: .infinity)
+                            HStack(spacing: 6) {
+                                Image(systemName: "lock.shield")
+                                Text(store.tr("ECDH P-256 Verified"))
+                                Image(systemName: "chevron.right")
+                            }
+                            .font(.caption)
+                            .foregroundColor(palette.textSecondary)
+                            .padding(.vertical, 6)
+                            .frame(maxWidth: .infinity)
+                        }
+                        
+                        ForEach(Array(messages.enumerated()), id: \.element.id) { index, msg in
+                            if let dayText = daySeparatorLabel(for: index) {
+                                Text(dayText)
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundColor(palette.textSecondary)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 4)
+                                    .background(Capsule().fill(palette.card.opacity(0.9)))
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 6)
+                            }
+                            let pos = groupPosition(for: index)
+                            MessageRowView(
+                                message: msg,
+                                palette: palette,
+                                position: pos,
+                                conversation: conversation,
+                                searchQuery: searchQuery,
+                                onReply: { replyTarget = $0 },
+                                onEdit: { editTarget = $0; draft = $0.text },
+                                onForward: { selectedForwardMessage = $0; showForwardPicker = true },
+                                onInfo: { selectedInfoMessage = $0; showMessageInfo = true },
+                                onOpenMedia: { mediaViewerURL = $0 },
+                                store: store
+                            )
+                            .id(msg.id)
+                            .padding(.top, pos == .first || pos == .single ? 8 : 2)
+                            .padding(.bottom, pos == .last || pos == .single ? 4 : 0)
                         }
                     }
-                    
-                    Button {
-                        generateSafetyNumber()
-                    } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: "lock.shield")
-                            Text(store.tr("ECDH P-256 Verified"))
-                            Image(systemName: "chevron.right")
-                        }
-                        .font(.caption)
-                        .foregroundColor(palette.textSecondary)
-                        .padding(.vertical, 6)
-                        .frame(maxWidth: .infinity)
-                    }
-                    
-                    ForEach(Array(messages.enumerated()), id: \.element.id) { index, msg in
-                        let pos = groupPosition(for: index)
-                        MessageRowView(
-                            message: msg,
-                            palette: palette,
-                            position: pos,
-                            conversation: conversation,
-                            searchQuery: searchQuery,
-                            onReply: { replyTarget = $0 },
-                            onEdit: { editTarget = $0; draft = $0.text },
-                            onForward: { selectedForwardMessage = $0; showForwardPicker = true },
-                            onInfo: { selectedInfoMessage = $0; showMessageInfo = true },
-                            onOpenMedia: { mediaViewerURL = $0 },
-                            store: store
-                        )
-                        .id(msg.id)
-                        .padding(.top, pos == .first || pos == .single ? 8 : 2)
-                        .padding(.bottom, pos == .last || pos == .single ? 4 : 0)
-                    }
+                    .padding(.vertical, 12)
                 }
-                .padding(.vertical, 12)
+                .background(threadBackgroundColor)
+
+                if messages.count > 6, let lastId = messages.last?.id {
+                    Button {
+                        VelCallHaptics.selection()
+                        withAnimation(.easeOut(duration: 0.2)) {
+                            proxy.scrollTo(lastId, anchor: .bottom)
+                        }
+                    } label: {
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 13, weight: .bold))
+                            .foregroundColor(palette.textPrimary)
+                            .frame(width: 34, height: 34)
+                            .background(Circle().fill(palette.card))
+                            .overlay(Circle().stroke(palette.hairline, lineWidth: 1))
+                            .shadow(color: Color.black.opacity(0.18), radius: 6, y: 3)
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.trailing, 14)
+                    .padding(.bottom, 10)
+                }
             }
-            .background(palette.bg)
             .onChange(of: scrollTarget) { target in
                 if let target = target {
                     withAnimation { proxy.scrollTo(target, anchor: .center) }
@@ -1120,6 +1343,12 @@ public struct ThreadView: View {
                 
                 TextField(store.tr("Message"), text: $draft, axis: .vertical)
                     .lineLimit(1...5)
+                    .submitLabel(store.prefs.enterIsSend ? .send : .return)
+                    .onSubmit {
+                        if store.prefs.enterIsSend {
+                            Task { await sendDraft() }
+                        }
+                    }
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)
                     .background(palette.surface2)

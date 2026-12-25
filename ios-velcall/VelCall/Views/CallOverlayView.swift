@@ -351,6 +351,9 @@ public struct CallOverlayView: View {
     @State private var isCameraAuthorized = false
     @State private var isMuted = false
     @State private var isSpeakerOn = true
+    @State private var isTorchOn = false
+    @State private var showCallReactions = false
+    @State private var floatingReaction: String? = nil
     public let session: VCCallSession
 
     public init(session: VCCallSession) {
@@ -391,9 +394,33 @@ public struct CallOverlayView: View {
                 audioStage
             }
 
-            VStack(spacing: 0) {
+            VStack(spacing: 10) {
                 topBar
                 Spacer()
+                if let emoji = floatingReaction {
+                    Text(emoji)
+                        .font(.system(size: 54))
+                        .padding(14)
+                        .background(Circle().fill(.ultraThinMaterial))
+                        .transition(.scale.combined(with: .opacity))
+                }
+                if !isIncoming && showCallReactions {
+                    HStack(spacing: 12) {
+                        ForEach(["❤️", "👍", "😂", "😮", "👏", "✋"], id: \.self) { emoji in
+                            Button {
+                                triggerCallReaction(emoji)
+                            } label: {
+                                Text(emoji)
+                                    .font(.system(size: 24))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 8)
+                    .background(Capsule().fill(.ultraThinMaterial))
+                    .overlay(Capsule().stroke(palette.hairline, lineWidth: 0.5))
+                }
                 if isIncoming {
                     IncomingCallButtons(
                         palette: palette,
@@ -427,7 +454,9 @@ public struct CallOverlayView: View {
             }
         }
         .onDisappear {
-            VelCallAudioSession.deactivateCallAudio()
+            if store.activeCall == nil && store.activeGroupCall == nil {
+                VelCallAudioSession.deactivateCallAudio()
+            }
         }
         .onChange(of: session.phase) { newPhase in
             if (newPhase == "connected" || newPhase == "active") && connectedDate == nil {
@@ -469,42 +498,152 @@ public struct CallOverlayView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
+    private func triggerCallReaction(_ emoji: String) {
+        VelCallHaptics.light()
+        withAnimation(.spring(response: 0.3, dampingFraction: 0.7)) {
+            floatingReaction = emoji
+            showCallReactions = false
+        }
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 2_200_000_000)
+            withAnimation {
+                if floatingReaction == emoji {
+                    floatingReaction = nil
+                }
+            }
+        }
+    }
+
     private var topBar: some View {
         VStack(spacing: 8) {
-            HStack(alignment: .top) {
-                VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .center, spacing: 10) {
+                Button {
+                    VelCallHaptics.selection()
+                    withAnimation(.spring(response: 0.3, dampingFraction: 0.82)) {
+                        store.isCallMinimized = true
+                    }
+                } label: {
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 15, weight: .bold))
+                        .foregroundColor(palette.textPrimary)
+                        .frame(width: 36, height: 36)
+                        .background(Circle().fill(.ultraThinMaterial))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Minimize call")
+
+                VStack(alignment: .leading, spacing: 3) {
                     Text(session.peerName)
-                        .font(.title3.bold())
+                        .font(.headline.bold())
                         .foregroundColor(palette.textPrimary)
                         .lineLimit(1)
-                    TimelineView(.periodic(from: .now, by: 1)) { context in
-                        if isActive {
-                            if let start = connectedDate {
-                                let interval = max(0, Int(context.date.timeIntervalSince(start)))
-                                Text(String(format: "%02d:%02d", interval / 60, interval % 60))
-                                    .font(.system(.subheadline, design: .monospaced))
-                                    .foregroundColor(palette.textPrimary)
+                    HStack(spacing: 6) {
+                        TimelineView(.periodic(from: .now, by: 1)) { context in
+                            if isActive {
+                                if let start = connectedDate {
+                                    let interval = max(0, Int(context.date.timeIntervalSince(start)))
+                                    Text(String(format: "%02d:%02d", interval / 60, interval % 60))
+                                        .font(.system(.caption, design: .monospaced))
+                                        .foregroundColor(palette.textPrimary)
+                                } else {
+                                    Text("Connected")
+                                        .font(.caption)
+                                        .foregroundColor(palette.textSecondary)
+                                }
                             } else {
-                                Text("Connected")
-                                    .font(.subheadline)
+                                Text(statusText)
+                                    .font(.caption)
                                     .foregroundColor(palette.textSecondary)
                             }
-                        } else {
-                            Text(statusText)
-                                .font(.subheadline)
-                                .foregroundColor(palette.textSecondary)
+                        }
+                        HStack(spacing: 2) {
+                            Image(systemName: "cellularbars")
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundColor(palette.gold)
+                            Text(store.prefs.lowDataCallMode == true ? "Low Data" : "HD")
+                                .font(.system(size: 9, weight: .bold))
+                                .foregroundColor(palette.gold)
                         }
                     }
                 }
-                Spacer()
-                VStack(alignment: .trailing, spacing: 6) {
-                    E2EEBadge(isVideo: isVideo, palette: palette)
-                    if session.isScreenSharing {
-                        ScreenShareBanner(palette: palette)
+
+                Spacer(minLength: 4)
+
+                HStack(spacing: 8) {
+                    if !isIncoming {
+                        Button {
+                            VelCallHaptics.selection()
+                            showCallReactions.toggle()
+                        } label: {
+                            Image(systemName: "face.smiling")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundColor(showCallReactions ? palette.gold : palette.textPrimary)
+                                .frame(width: 34, height: 34)
+                                .background(Circle().fill(.ultraThinMaterial))
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            VelCallHaptics.selection()
+                            store.isCallMinimized = true
+                            if let cid = session.conversationId,
+                               let conv = store.conversations.first(where: { $0.id == cid }) {
+                                store.activeThreadJumpConversation = conv
+                            }
+                        } label: {
+                            Image(systemName: "bubble.left.fill")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundColor(palette.textPrimary)
+                                .frame(width: 34, height: 34)
+                                .background(Circle().fill(.ultraThinMaterial))
+                        }
+                        .buttonStyle(.plain)
+
+                        if isVideo && !session.isFrontCamera {
+                            Button {
+                                VelCallHaptics.light()
+                                isTorchOn = VelCallTorchController.setTorch(enabled: !isTorchOn)
+                            } label: {
+                                Image(systemName: isTorchOn ? "flashlight.on.fill" : "flashlight.off.fill")
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundColor(isTorchOn ? palette.gold : palette.textPrimary)
+                                    .frame(width: 34, height: 34)
+                                    .background(Circle().fill(.ultraThinMaterial))
+                            }
+                            .buttonStyle(.plain)
+                        }
+
+                        VelCallAudioRoutePickerButton(tint: palette.gold)
+                            .frame(width: 34, height: 34)
+                            .background(Circle().fill(.ultraThinMaterial))
                     }
                 }
             }
             .padding(.top, 8)
+
+            HStack {
+                E2EEBadge(isVideo: isVideo, palette: palette)
+                if session.isScreenSharing {
+                    ScreenShareBanner(palette: palette)
+                }
+                Spacer()
+                if !isIncoming {
+                    Button {
+                        VelCallHaptics.selection()
+                        Task {
+                            await store.startOrJoinGroupCall(code: nil, title: "\(session.peerName) Room", isVideo: session.isVideo)
+                        }
+                    } label: {
+                        Label("Add", systemImage: "person.badge.plus")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundColor(palette.gold)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(Capsule().fill(palette.glass))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
         }
     }
 
@@ -606,6 +745,7 @@ public struct GroupCallOverlayView: View {
     @EnvironmentObject private var store: VelCallStore
     @State private var isGroupMuted = false
     @State private var isGroupVideoOn = true
+    @State private var isHandRaised = false
     public let room: VCGroupCallRoom
 
     public init(room: VCGroupCallRoom) {
@@ -634,10 +774,30 @@ public struct GroupCallOverlayView: View {
 
     private var header: some View {
         VStack(spacing: 8) {
-            Text(room.title)
-                .font(.title2.bold())
-                .foregroundColor(palette.textPrimary)
-                .lineLimit(1)
+            HStack {
+                Button {
+                    VelCallHaptics.selection()
+                    store.isCallMinimized = true
+                } label: {
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundColor(palette.textPrimary)
+                        .frame(width: 34, height: 34)
+                        .background(Circle().fill(palette.surface2))
+                }
+                .buttonStyle(.plain)
+
+                Spacer()
+                Text(room.title)
+                    .font(.title3.bold())
+                    .foregroundColor(palette.textPrimary)
+                    .lineLimit(1)
+                Spacer()
+
+                VelCallAudioRoutePickerButton(tint: palette.gold)
+                    .frame(width: 34, height: 34)
+                    .background(Circle().fill(palette.surface2))
+            }
 
             HStack(spacing: 8) {
                 Text(room.code)
@@ -705,6 +865,14 @@ public struct GroupCallOverlayView: View {
                 VelCallHaptics.light()
                 isGroupVideoOn.toggle()
             }
+            CallControlButton(
+                icon: isHandRaised ? "hand.raised.fill" : "hand.raised",
+                tint: isHandRaised ? palette.gold : palette.textPrimary
+            ) {
+                VelCallHaptics.selection()
+                isHandRaised.toggle()
+                store.showToast(isHandRaised ? "✋ Hand raised" : "Hand lowered")
+            }
             CallControlButton(icon: "rectangle.on.rectangle.angled", tint: palette.textPrimary) {
                 VelCallHaptics.medium()
                 store.toggleCallScreenShare()
@@ -719,7 +887,7 @@ public struct GroupCallOverlayView: View {
                 Task { await store.leaveActiveGroupCall() }
             }
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, 14)
         .padding(.vertical, 14)
         .background(Capsule().fill(.ultraThinMaterial))
         .overlay(Capsule().stroke(palette.hairline, lineWidth: 0.5))
@@ -727,7 +895,9 @@ public struct GroupCallOverlayView: View {
             VelCallAudioSession.activateCallAudio(isVideo: isGroupVideoOn, speakerOn: true)
         }
         .onDisappear {
-            VelCallAudioSession.deactivateCallAudio()
+            if store.activeCall == nil && store.activeGroupCall == nil {
+                VelCallAudioSession.deactivateCallAudio()
+            }
         }
     }
 }

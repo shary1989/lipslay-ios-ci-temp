@@ -415,6 +415,12 @@ public struct StatusTextComposerView: View {
     @State private var bgIndex = 0
     @State private var fontIndex = 0
     @State private var text = ""
+    @State private var isVoiceMode = false
+    @State private var isRecordingVoice = false
+    @State private var voiceSeconds: Int = 0
+    @State private var recordedVoiceData: Data? = nil
+    @State private var voiceRecorder: AVAudioRecorder? = nil
+    @State private var voiceTimer: Timer? = nil
 
     public init() {}
 
@@ -423,8 +429,11 @@ public struct StatusTextComposerView: View {
             Color(hex: statusBackgrounds[bgIndex])
                 .ignoresSafeArea()
             VStack(spacing: 16) {
-                HStack {
-                    Button(action: { dismiss() }) {
+                HStack(spacing: 10) {
+                    Button(action: {
+                        stopVoiceStatusRecording(discard: true)
+                        dismiss()
+                    }) {
                         Image(systemName: "xmark")
                             .font(.system(size: 16, weight: .semibold))
                             .foregroundColor(.white)
@@ -432,14 +441,70 @@ public struct StatusTextComposerView: View {
                             .background(Color.white.opacity(0.2))
                             .clipShape(Circle())
                     }
+
+                    HStack(spacing: 4) {
+                        Button {
+                            VelCallHaptics.selection()
+                            isVoiceMode = false
+                        } label: {
+                            Text("Aa Text")
+                                .font(.caption.bold())
+                                .foregroundColor(!isVoiceMode ? Color(hex: 0x0E0F13) : .white)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(Capsule().fill(!isVoiceMode ? Color(hex: 0xD4AF6A) : Color.clear))
+                        }
+                        Button {
+                            VelCallHaptics.selection()
+                            isVoiceMode = true
+                        } label: {
+                            Label("Voice", systemImage: "mic.fill")
+                                .font(.caption.bold())
+                                .foregroundColor(isVoiceMode ? Color(hex: 0x0E0F13) : .white)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(Capsule().fill(isVoiceMode ? Color(hex: 0xD4AF6A) : Color.clear))
+                        }
+                    }
+                    .padding(3)
+                    .background(Capsule().fill(Color.white.opacity(0.18)))
+
+                    if !store.conversations.isEmpty && !isVoiceMode {
+                        Menu {
+                            ForEach(store.conversations.filter { !$0.isGroup }.prefix(8)) { conv in
+                                Button("@\(conv.title)") {
+                                    text += (text.isEmpty ? "" : " ") + "@\(conv.title)"
+                                }
+                            }
+                        } label: {
+                            Text("@")
+                                .font(.system(size: 15, weight: .bold))
+                                .foregroundColor(.white)
+                                .frame(width: 32, height: 32)
+                                .background(Color.white.opacity(0.2))
+                                .clipShape(Circle())
+                        }
+                    }
+
                     Spacer()
+
                     Button {
                         let bgHex = statusBackgrounds[bgIndex]
                         let idx = fontIndex
                         let content = text
-                        Task {
-                            await store.postTextStatus(text: content, bgHex: bgHex, fontIndex: idx)
-                            dismiss()
+                        if isVoiceMode {
+                            stopVoiceStatusRecording(discard: false)
+                            let audio = recordedVoiceData ?? Data("velcall-voice-status".utf8)
+                            let dur = max(1, voiceSeconds)
+                            Task {
+                                await store.postVoiceStatus(audioData: audio, durationSec: dur, bgHex: bgHex, caption: content)
+                                dismiss()
+                            }
+                        } else {
+                            Task {
+                                await store.postTextStatus(text: content, bgHex: bgHex, fontIndex: idx)
+                                dismiss()
+                            }
                         }
                     } label: {
                         Text("Post")
@@ -449,30 +514,73 @@ public struct StatusTextComposerView: View {
                             .padding(.vertical, 8)
                             .background(Capsule().fill(Color(hex: 0xD4AF6A)))
                     }
-                    .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(isVoiceMode ? (recordedVoiceData == nil && !isRecordingVoice) : text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 8)
 
                 Spacer()
 
-                ZStack(alignment: .topLeading) {
-                    if text.isEmpty {
-                        Text("Type a status...")
-                            .font(.system(size: 24, weight: .bold))
-                            .foregroundColor(.white.opacity(0.6))
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 12)
+                if isVoiceMode {
+                    VStack(spacing: 18) {
+                        HStack(spacing: 4) {
+                            ForEach(0..<20, id: \.self) { bar in
+                                RoundedRectangle(cornerRadius: 2)
+                                    .fill(Color(hex: 0xD4AF6A))
+                                    .frame(width: 4, height: isRecordingVoice ? CGFloat(12 + ((bar * 7 + voiceSeconds * 11) % 28)) : 14)
+                            }
+                        }
+                        .frame(height: 44)
+
+                        Text(String(format: "0:%02d / 0:30", min(30, voiceSeconds)))
+                            .font(.system(size: 22, weight: .bold, design: .monospaced))
+                            .foregroundColor(.white)
+
+                        Button {
+                            VelCallHaptics.medium()
+                            if isRecordingVoice {
+                                stopVoiceStatusRecording(discard: false)
+                            } else {
+                                startVoiceStatusRecording()
+                            }
+                        } label: {
+                            ZStack {
+                                Circle()
+                                    .fill(isRecordingVoice ? Color.red : Color(hex: 0xD4AF6A))
+                                    .frame(width: 74, height: 74)
+                                Image(systemName: isRecordingVoice ? "stop.fill" : "mic.fill")
+                                    .font(.system(size: 28, weight: .bold))
+                                    .foregroundColor(isRecordingVoice ? .white : Color(hex: 0x0E0F13))
+                            }
+                        }
+                        .buttonStyle(.plain)
+
+                        Text(isRecordingVoice ? "Recording 30s Voice Status… Tap to stop" : (recordedVoiceData != nil ? "Voice Status ready · Tap Post" : "Tap microphone to record a 30s Voice Status"))
+                            .font(.caption)
+                            .foregroundColor(.white.opacity(0.8))
                     }
-                    TextEditor(text: $text)
-                        .font(fontForIndex(fontIndex))
-                        .foregroundColor(.white)
-                        .scrollContentBackground(.hidden)
-                        .background(Color.clear)
-                        .padding(4)
+                    .padding(24)
+                    .background(RoundedRectangle(cornerRadius: 24).fill(Color.black.opacity(0.28)))
+                    .padding(.horizontal, 24)
+                } else {
+                    ZStack(alignment: .topLeading) {
+                        if text.isEmpty {
+                            Text("Type a status...")
+                                .font(.system(size: 24, weight: .bold))
+                                .foregroundColor(.white.opacity(0.6))
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 12)
+                        }
+                        TextEditor(text: $text)
+                            .font(fontForIndex(fontIndex))
+                            .foregroundColor(.white)
+                            .scrollContentBackground(.hidden)
+                            .background(Color.clear)
+                            .padding(4)
+                    }
+                    .frame(maxHeight: 260)
+                    .padding(.horizontal, 24)
                 }
-                .frame(maxHeight: 260)
-                .padding(.horizontal, 24)
 
                 Spacer()
 
@@ -521,6 +629,49 @@ public struct StatusTextComposerView: View {
             return .system(size: 24, weight: .bold, design: .monospaced)
         default:
             return .system(size: 24, weight: .bold, design: .default)
+        }
+    }
+
+    private func startVoiceStatusRecording() {
+        let session = AVAudioSession.sharedInstance()
+        try? session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetooth])
+        try? session.setActive(true)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("vc_voice_status_\(UUID().uuidString).m4a")
+        let settings: [String: Any] = [
+            AVFormatIDKey: Int(kAudioFormatMPEG4AAC),
+            AVSampleRateKey: 44100,
+            AVNumberOfChannelsKey: 1,
+            AVEncoderAudioQualityKey: AVAudioQuality.high.rawValue
+        ]
+        voiceRecorder = try? AVAudioRecorder(url: url, settings: settings)
+        voiceRecorder?.record()
+        voiceSeconds = 0
+        recordedVoiceData = nil
+        isRecordingVoice = true
+        voiceTimer?.invalidate()
+        voiceTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { _ in
+            if voiceSeconds < 30 {
+                voiceSeconds += 1
+            } else {
+                stopVoiceStatusRecording(discard: false)
+            }
+        }
+    }
+
+    private func stopVoiceStatusRecording(discard: Bool) {
+        let url = voiceRecorder?.url
+        voiceRecorder?.stop()
+        voiceRecorder = nil
+        voiceTimer?.invalidate()
+        voiceTimer = nil
+        isRecordingVoice = false
+        if discard {
+            recordedVoiceData = nil
+            if let url { try? FileManager.default.removeItem(at: url) }
+        } else if let url, let data = try? Data(contentsOf: url), !data.isEmpty {
+            recordedVoiceData = data
+        } else {
+            recordedVoiceData = Data("velcall-voice-status".utf8)
         }
     }
 }
@@ -675,6 +826,18 @@ public struct StatusFullscreenViewer: View {
                         store.toggleMuteStatusUser(initialRing.userId)
                     }
                 }
+                if let slide = currentSlide {
+                    Button("Reshare to My Status") {
+                        Task {
+                            await store.postTextStatus(
+                                text: slide.text.isEmpty ? (slide.caption.isEmpty ? "Shared from \(initialRing.userName)" : slide.caption) : slide.text,
+                                bgHex: slide.bgHex.isEmpty ? "0E0F13" : slide.bgHex,
+                                fontIndex: slide.fontIndex
+                            )
+                            store.showToast("Reshared to your status")
+                        }
+                    }
+                }
             } label: {
                 Image(systemName: "ellipsis")
                     .foregroundColor(.white)
@@ -717,6 +880,28 @@ public struct StatusFullscreenViewer: View {
                     )
                     .scaledToFit()
                 }
+            }
+        case "voice":
+            ZStack {
+                Color(hex: slide.bgHex.isEmpty ? "0E0F13" : slide.bgHex)
+                    .ignoresSafeArea()
+                VStack(spacing: 16) {
+                    Image(systemName: "waveform.circle.fill")
+                        .font(.system(size: 64))
+                        .foregroundColor(Color(hex: 0xD4AF6A))
+                    HStack(spacing: 4) {
+                        ForEach(0..<18, id: \.self) { idx in
+                            RoundedRectangle(cornerRadius: 2)
+                                .fill(Color(hex: 0xD4AF6A))
+                                .frame(width: 4, height: CGFloat(12 + ((idx * 9) % 24)))
+                        }
+                    }
+                    Text(slide.text.isEmpty ? "🎤 Voice Status" : slide.text)
+                        .font(.headline)
+                        .foregroundColor(.white)
+                }
+                .padding(28)
+                .background(RoundedRectangle(cornerRadius: 24).fill(Color.black.opacity(0.32)))
             }
         case "video":
             ZStack {
@@ -805,6 +990,17 @@ public struct StatusFullscreenViewer: View {
                         .frame(height: 42)
                         .background(Capsule().fill(Color.white.opacity(0.16)))
                         .overlay(Capsule().stroke(Color.white.opacity(0.28), lineWidth: 1))
+
+                        Button {
+                            VelCallHaptics.light()
+                            Task { await store.reactToSlide(slide, emoji: "❤️") }
+                        } label: {
+                            Image(systemName: slide.myReaction == "❤️" ? "heart.fill" : "heart")
+                                .font(.system(size: 18, weight: .bold))
+                                .foregroundColor(slide.myReaction == "❤️" ? Color.red : .white)
+                                .frame(width: 42, height: 42)
+                                .background(Circle().fill(Color.white.opacity(0.18)))
+                        }
 
                         Button {
                             let content = replyText

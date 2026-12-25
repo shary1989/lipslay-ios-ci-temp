@@ -126,16 +126,20 @@ public struct VelCallRootView: View {
                 }
             }
 
-            if let call = store.activeCall {
+            if let call = store.activeCall, !store.isCallMinimized {
                 CallOverlayView(session: call)
             }
 
-            if let room = store.activeGroupCall {
+            if let room = store.activeGroupCall, !store.isCallMinimized {
                 GroupCallOverlayView(room: room)
             }
 
             if store.requiresTwoStepVerification {
                 TwoStepGateModalView()
+            }
+
+            if store.isAppBiometricLocked {
+                AppBiometricLockCurtainView(palette: palette)
             }
 
             if let toast = store.toastMessage {
@@ -151,6 +155,12 @@ public struct VelCallRootView: View {
 
     private var mainTabbedScaffold: some View {
         VStack(spacing: 0) {
+            if (store.activeCall != nil || store.activeGroupCall != nil) && store.isCallMinimized {
+                MinimizedActiveCallPillView(palette: palette)
+                    .padding(.horizontal, 12)
+                    .padding(.top, 6)
+                    .padding(.bottom, 4)
+            }
             tabContent
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             AtelierGlassBottomBar(
@@ -159,6 +169,12 @@ public struct VelCallRootView: View {
                 unreadCount: store.totalUnreadChats,
                 labels: tabLabels
             )
+        }
+        .sheet(item: $store.activeThreadJumpConversation) { conv in
+            NavigationStack {
+                ThreadView(conversation: conv)
+                    .environmentObject(store)
+            }
         }
     }
 

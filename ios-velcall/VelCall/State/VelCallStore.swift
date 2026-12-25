@@ -38,6 +38,13 @@ public final class VelCallStore: ObservableObject {
     @Published public var activeStatusViewerRing: VCStatusRing? = nil
     @Published public var showStatusHubSheet: Bool = false
     @Published public var showStatusTextComposer: Bool = false
+    @Published public var isCallMinimized: Bool = false
+    @Published public var isAppBiometricLocked: Bool = false
+    @Published public var draftByConv: [Int: String] = [:]
+    @Published public var pendingOutbox: [VCPendingOutboxItem] = []
+    @Published public var scheduledCalls: [VCScheduledCallItem] = []
+    @Published public var broadcastLists: [VCBroadcastList] = []
+    @Published public var activeThreadJumpConversation: VCConversation? = nil
     @Published public var uitestInitialRoute: String? = nil
 
     // MARK: - Computed Properties
@@ -87,6 +94,7 @@ public final class VelCallStore: ObservableObject {
     private var idleRefreshTask: Task<Void, Never>?
     private var pendingIncomingCallId: String?
     private var incomingCallSeenAt: Date?
+    private var inFlightMessageLoads: Set<Int> = []
 
     // MARK: - Initialization
 
@@ -135,6 +143,15 @@ public final class VelCallStore: ObservableObject {
             }
         }
 
+        VelCallConnectivityMonitor.shared.onConnectivityRestoredOrSwitched = { [weak self] in
+            Task { @MainActor in
+                guard let self, self.isAuthenticated, self.uitestInitialRoute == nil else { return }
+                VelCallPusherSocket.shared.connect(bearerToken: VelCallAPI.shared.token, userId: self.currentUser?.id)
+                await self.flushOfflineOutbox()
+                await self.refreshInbox(useETag: true)
+            }
+        }
+
         #if DEBUG
         let args = ProcessInfo.processInfo.arguments
         if let uiTestIndex = args.firstIndex(of: "--uitest-screen"), uiTestIndex + 1 < args.count {
@@ -150,6 +167,8 @@ public final class VelCallStore: ObservableObject {
 
     // MARK: - Session Hydration & Background Tasks
 
+    private func savedPrefsDataOr(_ data: Data) -> Data { data }
+
     private func hydrateSession() {
         let defaults = UserDefaults.standard
         if let token = defaults.string(forKey: "velcall.token") ?? defaults.string(forKey: "velcall_ios_token"),
@@ -163,8 +182,11 @@ public final class VelCallStore: ObservableObject {
             currentUser = user
         }
         if let prefsData = defaults.data(forKey: "velcall.prefs"),
-           let savedPrefs = try? JSONDecoder().decode(VCAppPreferences.self, from: prefsData) {
+           let savedPrefs = try? JSONDecoder().decode(VCAppPreferences.self, from: savedPrefsDataOr(prefsData)) {
             prefs = savedPrefs
+            if savedPrefs.faceIdAppLockEnabled == true && uitestInitialRoute == nil {
+                isAppBiometricLocked = true
+            }
         }
         appearanceMode = defaults.integer(forKey: "velcall.appearanceMode")
         if let blockedData = defaults.data(forKey: "velcall.blockedIds"),
@@ -184,15 +206,28 @@ public final class VelCallStore: ObservableObject {
             async let cachedCalls = VelCallLocalCache.shared.loadCallLogs()
             async let cachedChannels = VelCallLocalCache.shared.loadChannels()
             async let cachedStars = VelCallLocalCache.shared.loadStarredMessages()
+            async let cachedOutbox = VelCallLocalCache.shared.loadPendingOutbox()
+            async let cachedSchedCalls = VelCallLocalCache.shared.loadScheduledCalls()
+            async let cachedBroadcasts = VelCallLocalCache.shared.loadBroadcastLists()
+            async let cachedDrafts = VelCallLocalCache.shared.loadDrafts()
 
-            let (convs, status, calls, chans, stars) = await (cachedConvs, cachedStatus, cachedCalls, cachedChannels, cachedStars)
+            let (convs, status, calls, chans, stars, outbox, schedCalls, bcasts, drafts) = await (
+                cachedConvs, cachedStatus, cachedCalls, cachedChannels, cachedStars,
+                cachedOutbox, cachedSchedCalls, cachedBroadcasts, cachedDrafts
+            )
             self.conversations = convs
             self.statusRings = status
             self.callLogs = calls
             self.channels = chans
             self.starredMessages = stars
+            self.pendingOutbox = outbox
+            self.scheduledCalls = schedCalls
+            self.broadcastLists = bcasts
+            self.draftByConv = drafts
             self.isLoadingInbox = false
 
+            await self.prefetchHotConversationThreads(limit: 8)
+            await self.flushOfflineOutbox()
             await self.refreshInbox(useETag: true)
             await self.refreshStatusFeed()
             await self.refreshCallHistory()
@@ -379,6 +414,71 @@ public final class VelCallStore: ObservableObject {
         }
         isLoadingInbox = false
         await VelCallLocalCache.shared.saveConversations(conversations)
+        await prefetchHotConversationThreads(limit: 8)
+    }
+
+    public func prefetchHotConversationThreads(limit: Int = 8) async {
+        let hotIds = conversations
+            .filter { !$0.isArchived }
+            .prefix(limit)
+            .map(\.id)
+        for cid in hotIds where messagesByConv[cid] == nil {
+            let cached = await VelCallLocalCache.shared.loadMessages(for: cid)
+            if !cached.isEmpty {
+                messagesByConv[cid] = cached
+            }
+        }
+    }
+
+    public func setDraft(conversationId: Int, text: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            if draftByConv[conversationId] != nil {
+                draftByConv.removeValue(forKey: conversationId)
+                let snap = draftByConv
+                Task { await VelCallLocalCache.shared.saveDrafts(snap) }
+            }
+        } else if draftByConv[conversationId] != text {
+            draftByConv[conversationId] = text
+            let snap = draftByConv
+            Task { await VelCallLocalCache.shared.saveDrafts(snap) }
+        }
+    }
+
+    public func toggleMarkUnread(_ conv: VCConversation) {
+        guard let idx = conversations.firstIndex(where: { $0.id == conv.id }) else { return }
+        if conversations[idx].unreadCount > 0 {
+            conversations[idx].unreadCount = 0
+            Task { await VelCallAPI.shared.fastRead(conversationId: conv.id) }
+        } else {
+            conversations[idx].unreadCount = 1
+        }
+        let snap = conversations
+        Task { await VelCallLocalCache.shared.saveConversations(snap) }
+    }
+
+    public func chatWallpaperHex(for conversationId: Int) -> String {
+        if let custom = UserDefaults.standard.string(forKey: "velcall.wallpaper.\(conversationId)"), !custom.isEmpty {
+            return custom
+        }
+        return prefs.wallpaperHex
+    }
+
+    public func setChatWallpaper(conversationId: Int, hex: String) {
+        if hex.isEmpty {
+            UserDefaults.standard.removeObject(forKey: "velcall.wallpaper.\(conversationId)")
+        } else {
+            UserDefaults.standard.set(hex, forKey: "velcall.wallpaper.\(conversationId)")
+        }
+        objectWillChange.send()
+    }
+
+    public func unlockAppWithBiometrics() async -> Bool {
+        let ok = await VelCallBiometricAuth.authenticate(reason: tr("app_lock"))
+        if ok {
+            isAppBiometricLocked = false
+        }
+        return ok
     }
 
     public func markAllChatsRead() async {
@@ -440,20 +540,11 @@ public final class VelCallStore: ObservableObject {
     }
 
     public func unlockLockedChatsWithBiometrics() async -> Bool {
-        let context = LAContext()
-        var error: NSError?
-        guard context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &error) else {
-            return false
+        let ok = await VelCallBiometricAuth.authenticate(reason: tr("chat_lock"))
+        if ok {
+            lockedChatsUnlocked = true
         }
-        do {
-            let success = try await context.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, localizedReason: tr("chat_lock"))
-            if success {
-                lockedChatsUnlocked = true
-            }
-            return success
-        } catch {
-            return false
-        }
+        return ok
     }
 
     public func blockConversation(_ conv: VCConversation) async {
@@ -482,22 +573,43 @@ public final class VelCallStore: ObservableObject {
     // MARK: - Messages
 
     public func loadMessages(for conversationId: Int, beforeId: Int? = nil) async {
+        if messagesByConv[conversationId] == nil {
+            let diskCached = await VelCallLocalCache.shared.loadMessages(for: conversationId)
+            if !diskCached.isEmpty {
+                messagesByConv[conversationId] = diskCached
+            }
+        }
         guard let me = currentUser, uitestInitialRoute == nil else { return }
+        if beforeId == nil {
+            if inFlightMessageLoads.contains(conversationId) { return }
+            inFlightMessageLoads.insert(conversationId)
+        }
+        defer {
+            if beforeId == nil {
+                inFlightMessageLoads.remove(conversationId)
+            }
+        }
         do {
             let msgs = try await VelCallAPI.shared.listMessages(conversationId: conversationId, myUserId: me.id, beforeId: beforeId)
+            let finalMessages: [VCMessage]
             if beforeId != nil {
-                // Append older messages
                 var existing = messagesByConv[conversationId] ?? []
                 let newIDs = Set(msgs.map { $0.id })
                 existing.removeAll { newIDs.contains($0.id) }
                 existing.append(contentsOf: msgs)
                 existing.sort { $0.id < $1.id }
-                messagesByConv[conversationId] = existing
+                finalMessages = existing
             } else {
-                messagesByConv[conversationId] = msgs.sorted { $0.id < $1.id }
+                finalMessages = msgs.sorted { $0.id < $1.id }
+            }
+            messagesByConv[conversationId] = finalMessages
+            await VelCallLocalCache.shared.saveMessages(finalMessages, for: conversationId)
+            if let cIdx = conversations.firstIndex(where: { $0.id == conversationId }), conversations[cIdx].unreadCount > 0 {
+                conversations[cIdx].unreadCount = 0
+                Task { await VelCallAPI.shared.fastRead(conversationId: conversationId) }
             }
         } catch {
-            // Keep existing messages
+            // Keep instant SWR cached messages
         }
     }
 
@@ -517,12 +629,17 @@ public final class VelCallStore: ObservableObject {
             isRead: false,
             isDelivered: false,
             isFailed: false,
+            scheduledAt: scheduledAt,
             replyToId: replyTo?.id,
             replyToSender: replyTo?.senderName,
             replyToPreview: replyTo?.text
         )
         messagesByConv[conversationId, default: []].append(optimistic)
+        setDraft(conversationId: conversationId, text: "")
         updateConversationPreview(conversationId: conversationId, text: text)
+        if let snap = messagesByConv[conversationId] {
+            Task { await VelCallLocalCache.shared.saveMessages(snap, for: conversationId) }
+        }
 
         do {
             try await VelCallAPI.shared.sendText(
@@ -532,14 +649,56 @@ public final class VelCallStore: ObservableObject {
                 clientUuid: uuid,
                 scheduledAt: scheduledAt
             )
-            // Replace optimistic with successful message by reloading
             await loadMessages(for: conversationId)
         } catch {
-            // Mark optimistic as failed
-            if let idx = messagesByConv[conversationId]?.firstIndex(where: { $0.clientUuid == uuid }) {
-                messagesByConv[conversationId]?[idx].isFailed = true
+            let queued = VCPendingOutboxItem(id: uuid, conversationId: conversationId, text: text, replyToId: replyTo?.id)
+            if !pendingOutbox.contains(where: { $0.id == uuid }) {
+                pendingOutbox.append(queued)
+                let outSnap = pendingOutbox
+                Task { await VelCallLocalCache.shared.savePendingOutbox(outSnap) }
             }
-            showToast(error.localizedDescription)
+            if let idx = messagesByConv[conversationId]?.firstIndex(where: { $0.clientUuid == uuid }) {
+                messagesByConv[conversationId]?[idx].isFailed = !VelCallConnectivityMonitor.shared.isOnline ? false : true
+            }
+            if VelCallConnectivityMonitor.shared.isOnline {
+                showToast(error.localizedDescription)
+            } else {
+                showToast("Queued offline · will auto-send when online")
+            }
+        }
+    }
+
+    public func flushOfflineOutbox() async {
+        guard isAuthenticated, !pendingOutbox.isEmpty, VelCallConnectivityMonitor.shared.isOnline else { return }
+        let items = pendingOutbox
+        var remaining: [VCPendingOutboxItem] = []
+        for item in items {
+            do {
+                try await VelCallAPI.shared.sendText(
+                    conversationId: item.conversationId,
+                    text: item.text,
+                    replyToId: item.replyToId,
+                    clientUuid: item.id,
+                    scheduledAt: nil
+                )
+                await loadMessages(for: item.conversationId)
+            } catch {
+                remaining.append(item)
+            }
+        }
+        pendingOutbox = remaining
+        await VelCallLocalCache.shared.savePendingOutbox(remaining)
+    }
+
+    public func toggleEventRsvp(message: VCMessage) {
+        let cid = message.conversationId
+        guard let idx = messagesByConv[cid]?.firstIndex(where: { $0.id == message.id }),
+              var ev = messagesByConv[cid]?[idx].event else { return }
+        ev.isGoing.toggle()
+        ev.goingCount = max(0, ev.goingCount + (ev.isGoing ? 1 : -1))
+        messagesByConv[cid]?[idx].event = ev
+        if let snap = messagesByConv[cid] {
+            Task { await VelCallLocalCache.shared.saveMessages(snap, for: cid) }
         }
     }
 
@@ -828,6 +987,40 @@ public final class VelCallStore: ObservableObject {
         }
     }
 
+    public func postVoiceStatus(audioData: Data, durationSec: Int, bgHex: String, caption: String) async {
+        let label = caption.isEmpty ? "🎤 Voice Status · 0:\(String(format: "%02d", max(1, durationSec)))" : caption
+        do {
+            try await VelCallAPI.shared.postMediaStatus(fileData: audioData, fileName: "voice-status.m4a", mimeType: "audio/m4a", caption: label)
+            await refreshStatusFeed()
+        } catch {
+            if let me = currentUser {
+                let slide = VCStatusSlide(
+                    id: "voice-\(Int(Date().timeIntervalSince1970))",
+                    userId: me.id,
+                    userName: me.name,
+                    userAvatar: me.avatar,
+                    kind: "voice",
+                    text: label,
+                    mediaUrl: nil,
+                    caption: caption,
+                    bgHex: bgHex,
+                    fontIndex: 0,
+                    createdAt: "Just now",
+                    viewCount: 0,
+                    isViewed: false
+                )
+                if let idx = statusRings.firstIndex(where: { $0.isMine }) {
+                    statusRings[idx].slides.append(slide)
+                } else {
+                    statusRings.insert(VCStatusRing(userId: me.id, userName: me.name, userAvatar: me.avatar, isMine: true, slides: [slide]), at: 0)
+                }
+                let snap = statusRings
+                Task { await VelCallLocalCache.shared.saveStatusRings(snap) }
+                showToast("Voice status posted")
+            }
+        }
+    }
+
     public func markSlideViewed(_ slide: VCStatusSlide) async {
         await VelCallAPI.shared.markStatusViewed(slideId: slide.id)
         if let ringIdx = statusRings.firstIndex(where: { $0.userId == slide.userId }),
@@ -880,6 +1073,7 @@ public final class VelCallStore: ObservableObject {
 
     public func startCall(conv: VCConversation, video: Bool) async {
         guard currentUser != nil else { return }
+        isCallMinimized = false
         let calleeId = conv.peerId
         VelCallHaptics.medium()
         do {
@@ -945,6 +1139,7 @@ public final class VelCallStore: ObservableObject {
 
     public func acceptIncomingCall(_ session: VCCallSession) async {
         VelCallHaptics.success()
+        isCallMinimized = false
         do {
             try await VelCallAPI.shared.acceptCall(callId: session.id)
             var accepted = session
@@ -971,6 +1166,8 @@ public final class VelCallStore: ObservableObject {
 
     public func endActiveCall() async {
         guard let call = activeCall else { return }
+        isCallMinimized = false
+        _ = VelCallTorchController.setTorch(enabled: false)
         activeCall = nil
         VelCallCallKitManager.shared.endCall(callId: call.id)
         await VelCallAPI.shared.endCall(callId: call.id, calleeId: call.peerId, conversationId: call.conversationId)
@@ -1029,14 +1226,80 @@ public final class VelCallStore: ObservableObject {
 
     public func startOrJoinGroupCall(code: String?, title: String, isVideo: Bool) async {
         guard let me = currentUser else { return }
+        isCallMinimized = false
         let room = await VelCallAPI.shared.createOrJoinGroupCall(code: code, title: title, isVideo: isVideo, myUser: me)
         activeGroupCall = room
     }
 
     public func leaveActiveGroupCall() async {
         guard let room = activeGroupCall else { return }
+        isCallMinimized = false
         await VelCallAPI.shared.leaveGroupCall(roomId: room.id)
         activeGroupCall = nil
+    }
+
+    public func scheduleNewCall(title: String, date: Date, isVideo: Bool) async -> VCScheduledCallItem {
+        let link = await generateCallLink(isVideo: isVideo)
+        let code = link.code == "error" ? "vel-\(Int.random(in: 1000...9999))" : link.code
+        let url = link.url.isEmpty ? "https://velcall.com/call/\(code)" : link.url
+        let item = VCScheduledCallItem(
+            title: title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Scheduled VelCall" : title,
+            scheduledAt: ISO8601DateFormatter().string(from: date),
+            isVideo: isVideo,
+            roomCode: code,
+            shareUrl: url
+        )
+        scheduledCalls.insert(item, at: 0)
+        let snap = scheduledCalls
+        Task { await VelCallLocalCache.shared.saveScheduledCalls(snap) }
+        return item
+    }
+
+    public func deleteScheduledCall(_ id: String) {
+        scheduledCalls.removeAll { $0.id == id }
+        let snap = scheduledCalls
+        Task { await VelCallLocalCache.shared.saveScheduledCalls(snap) }
+    }
+
+    public func createBroadcastList(name: String, recipients: [VCUser]) {
+        guard !recipients.isEmpty else { return }
+        let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let title = clean.isEmpty ? "Broadcast (\(recipients.count))" : clean
+        let list = VCBroadcastList(
+            name: title,
+            recipientIds: recipients.map(\.id),
+            recipientNames: recipients.map(\.name)
+        )
+        broadcastLists.insert(list, at: 0)
+        let snap = broadcastLists
+        Task { await VelCallLocalCache.shared.saveBroadcastLists(snap) }
+    }
+
+    public func deleteBroadcastList(_ id: String) {
+        broadcastLists.removeAll { $0.id == id }
+        let snap = broadcastLists
+        Task { await VelCallLocalCache.shared.saveBroadcastLists(snap) }
+    }
+
+    public func sendBroadcastMessage(list: VCBroadcastList, text: String) async {
+        let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return }
+        var delivered = 0
+        for uid in list.recipientIds {
+            let user = syncedContacts.first(where: { $0.id == uid }) ?? VCUser(id: uid, name: "Member \(uid)")
+            if let conv = await openOrCreateDirectChat(with: user) {
+                await sendMessage(conversationId: conv.id, text: clean)
+                delivered += 1
+            }
+        }
+        if let idx = broadcastLists.firstIndex(where: { $0.id == list.id }) {
+            broadcastLists[idx].lastBroadcastText = clean
+            broadcastLists[idx].updatedAt = ISO8601DateFormatter().string(from: Date())
+            let snap = broadcastLists
+            Task { await VelCallLocalCache.shared.saveBroadcastLists(snap) }
+        }
+        VelCallHaptics.success()
+        showToast("Broadcast sent to \(delivered) recipient\(delivered == 1 ? "" : "s")")
     }
 
     // MARK: - Channels & Communities

@@ -308,7 +308,7 @@ public struct LuxuryAvatarView: View {
     }
 
     public var body: some View {
-        let id = userId != 0 ? userId : abs(name.hashValue)
+        let id = userId != 0 ? userId : (name.hashValue & Int.max)
         let hue = palette.senderHue(for: id)
         let gradient = LinearGradient(
             colors: [hue, hue.opacity(0.7)],
