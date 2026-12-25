@@ -603,6 +603,37 @@ public struct CallHistoryView: View {
             Spacer(minLength: 4)
 
             HStack(spacing: 8) {
+                if item.direction == "missed" {
+                    Menu {
+                        ForEach([
+                            "Can't talk right now — will call you soon.",
+                            "In a meeting, please text me.",
+                            "On my way — calling back in 5 mins."
+                        ], id: \.self) { quickText in
+                            Button(quickText) {
+                                VelCallHaptics.light()
+                                Task {
+                                    let pid = item.peerId ?? 0
+                                    if pid > 0, let conv = await store.openOrCreateDirectChat(with: VCUser(id: pid, name: item.peerName)) {
+                                        await store.sendMessage(conversationId: conv.id, text: quickText)
+                                        store.showToast("Quick reply sent to \(item.peerName)")
+                                    } else if let existing = store.conversations.first(where: { $0.title == item.peerName }) {
+                                        await store.sendMessage(conversationId: existing.id, text: quickText)
+                                        store.showToast("Quick reply sent to \(item.peerName)")
+                                    }
+                                }
+                            }
+                        }
+                    } label: {
+                        Image(systemName: "bubble.left.fill")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundColor(palette.danger)
+                            .frame(width: 34, height: 34)
+                            .background(Circle().fill(palette.danger.opacity(0.14)))
+                    }
+                    .accessibilityLabel("Quick reply to missed call from \(item.peerName)")
+                }
+
                 callActionButton(
                     icon: "phone.fill",
                     tint: goldText,

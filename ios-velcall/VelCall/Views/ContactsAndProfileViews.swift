@@ -109,7 +109,6 @@ public struct ContactsView: View {
                     await store.syncPhoneContacts()
                     await MainActor.run {
                         isFindingContacts = false
-                        store.showToast(store.tr("contacts_connected"))
                     }
                 }
             }
@@ -605,6 +604,7 @@ public struct ProfileSettingsView: View {
         }
     }
 
+    @ViewBuilder
     private var profileHeaderSection: some View {
         Section {
             HStack(spacing: 16) {
@@ -657,6 +657,80 @@ public struct ProfileSettingsView: View {
                 }
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundColor(palette.gold)
+            }
+            .buttonStyle(.plain)
+        }
+
+        Section(
+            header: Text("MULTI-ACCOUNT SWITCHER")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundColor(palette.textSecondary)
+        ) {
+            ForEach(store.savedAccounts) { acc in
+                let isCurrent = acc.user.id == currentUser?.id
+                Button {
+                    if !isCurrent {
+                        store.switchToSavedAccount(acc)
+                    }
+                } label: {
+                    HStack(spacing: 12) {
+                        LuxuryAvatarView(
+                            name: acc.user.name,
+                            size: 38,
+                            isOnline: isCurrent,
+                            palette: palette,
+                            userId: acc.user.id,
+                            avatarUrl: acc.user.avatar,
+                            hasRing: false,
+                            ringSeen: true
+                        )
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(acc.user.name)
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundColor(palette.textPrimary)
+                            if let ph = acc.user.phone, !ph.isEmpty {
+                                Text(ph)
+                                    .font(.system(size: 12))
+                                    .foregroundColor(palette.textSecondary)
+                            }
+                        }
+                        Spacer()
+                        if isCurrent {
+                            Text("Active")
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundColor(palette.goldInk)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 4)
+                                .background(palette.goldSoft, in: Capsule())
+                        } else {
+                            Text("Switch")
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundColor(palette.onGold)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 4)
+                                .background(palette.gold, in: Capsule())
+                        }
+                    }
+                }
+                .buttonStyle(.plain)
+                .swipeActions {
+                    if !isCurrent {
+                        Button(role: .destructive) {
+                            store.removeSavedAccount(acc.user.id)
+                        } label: {
+                            Label("Remove", systemImage: "trash")
+                        }
+                    }
+                }
+            }
+
+            Button {
+                VelCallHaptics.selection()
+                store.logout(removeFromSavedAccounts: false)
+            } label: {
+                Label("Add or Switch Another VelCall Number", systemImage: "person.badge.plus")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundColor(palette.gold)
             }
             .buttonStyle(.plain)
         }

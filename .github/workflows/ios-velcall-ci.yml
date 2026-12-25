@@ -93,7 +93,7 @@ jobs:
           echo "Verified Info.plist: id=$SIM_BUNDLE ver=$SIM_SHORT_VER ($SIM_BUILD_VER)"
           test "$SIM_BUNDLE" = "com.velcall.app"
           test "$SIM_SHORT_VER" = "1.0.2"
-          test "$SIM_BUILD_VER" = "7"
+          test "$SIM_BUILD_VER" = "8"
 
           SIM_BIN="$SIM_APP/VelCall.debug.dylib"
           if [ ! -f "$SIM_BIN" ]; then
@@ -115,7 +115,7 @@ jobs:
             --wifiBars 3 || true
 
           REPORT="screenshots/velcall_simulator_test_report.md"
-          echo "# VelCall iOS v1.0.2 (Build 7) — Real iPhone Simulator 18-Screen Self-Test Report" > "$REPORT"
+          echo "# VelCall iOS v1.0.2 (Build 8) — Real iPhone Simulator 18-Screen Self-Test Report" > "$REPORT"
           echo "" >> "$REPORT"
           echo "- **Simulator:** $SIM_NAME ($SIM_RUNTIME)" >> "$REPORT"
           echo "- **Bundle ID:** \`$SIM_BUNDLE\`" >> "$REPORT"

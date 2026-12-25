@@ -3,6 +3,7 @@ import SwiftUI
 public struct ChatsView: View {
 
     @EnvironmentObject private var store: VelCallStore
+    @ObservedObject private var connectivity = VelCallConnectivityMonitor.shared
     @Environment(\.colorScheme) private var colorScheme
 
     public let groupsOnly: Bool
@@ -118,6 +119,9 @@ public struct ChatsView: View {
                 palette.bg.ignoresSafeArea()
                 VStack(spacing: 0) {
                     topBar
+                    if !connectivity.isOnline || !store.pendingOutbox.isEmpty {
+                        networkStatusBanner
+                    }
                     listContent
                 }
                 fab
@@ -200,6 +204,43 @@ public struct ChatsView: View {
                 }
                 .buttonStyle(.plain)
             }
+        }
+    }
+
+    private var networkStatusBanner: some View {
+        HStack(spacing: 8) {
+            Image(systemName: connectivity.isOnline ? "clock.arrow.circlepath" : "wifi.slash")
+                .font(.system(size: 12, weight: .bold))
+                .foregroundColor(palette.gold)
+            Text(
+                connectivity.isOnline
+                    ? "Outbox: \(store.pendingOutbox.count) message\(store.pendingOutbox.count == 1 ? "" : "s") queued"
+                    : "Waiting for network · Offline mode (cached chats ready)"
+            )
+            .font(.system(size: 12, weight: .semibold))
+            .foregroundColor(palette.textPrimary)
+            .lineLimit(1)
+            Spacer()
+            if connectivity.isOnline && !store.pendingOutbox.isEmpty {
+                Button {
+                    VelCallHaptics.light()
+                    Task { await store.flushOfflineOutbox() }
+                } label: {
+                    Text("Send now")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundColor(palette.onGold)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(Capsule().fill(palette.gold))
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 7)
+        .background(palette.surface2)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(palette.hairline).frame(height: 0.5)
         }
     }
 

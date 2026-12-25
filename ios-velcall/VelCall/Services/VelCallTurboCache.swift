@@ -472,20 +472,23 @@ public struct TurboCachedImage<Placeholder: View>: View {
 
     @MainActor
     private func loadImage() async {
-        if loadedURL != urlString, image != nil {
+        let requestedURL = urlString
+        if loadedURL != requestedURL, image != nil {
             self.image = nil
             self.loadedURL = nil
         }
 
-        if let cached = VelCallMediaCache.shared.cachedImage(for: urlString) {
+        if let cached = VelCallMediaCache.shared.cachedImage(for: requestedURL) {
             self.image = cached
-            self.loadedURL = urlString
+            self.loadedURL = requestedURL
             return
         }
 
-        if let fetched = await VelCallMediaCache.shared.fetchImage(urlString: urlString) {
+        if let fetched = await VelCallMediaCache.shared.fetchImage(urlString: requestedURL),
+           !Task.isCancelled,
+           self.urlString == requestedURL {
             self.image = fetched
-            self.loadedURL = urlString
+            self.loadedURL = requestedURL
         }
     }
 }

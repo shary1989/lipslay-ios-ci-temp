@@ -210,7 +210,10 @@ public final class VelCallAPI: @unchecked Sendable {
         }
         let res = try await send("POST", path: "auth/phone/verify-otp", body: payload)
         let data = (res["data"] as? [String: Any]) ?? res
-        let tok = (data["token"] as? String) ?? (res["token"] as? String) ?? ""
+        let tok = ((data["token"] as? String) ?? (res["token"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !tok.isEmpty else {
+            throw NSError(domain: "VelCallAPI", code: 401, userInfo: [NSLocalizedDescriptionKey: "Verification failed: empty session token"])
+        }
         let u = (data["user"] as? [String: Any]) ?? (res["user"] as? [String: Any]) ?? [:]
         let user = VCUser(
             id: intOf(u["id"]),
@@ -282,7 +285,11 @@ public final class VelCallAPI: @unchecked Sendable {
     public func openDirect(peerId: Int) async throws -> Int {
         let res = try await send("POST", path: "v1/chat/conversations", body: ["peer_id": peerId, "type": "direct"])
         let conv = (res["conversation"] as? [String: Any]) ?? (res["data"] as? [String: Any]) ?? res
-        return intOf(conv["id"])
+        let cid = intOf(conv["id"])
+        guard cid > 0 else {
+            throw NSError(domain: "VelCallAPI", code: 422, userInfo: [NSLocalizedDescriptionKey: "Could not open direct conversation"])
+        }
+        return cid
     }
 
     public func createGroup(title: String, memberIds: [Int]) async throws -> Int {
@@ -292,7 +299,11 @@ public final class VelCallAPI: @unchecked Sendable {
             "member_ids": memberIds
         ])
         let conv = (res["conversation"] as? [String: Any]) ?? (res["data"] as? [String: Any]) ?? res
-        return intOf(conv["id"])
+        let cid = intOf(conv["id"])
+        guard cid > 0 else {
+            throw NSError(domain: "VelCallAPI", code: 422, userInfo: [NSLocalizedDescriptionKey: "Could not create group conversation"])
+        }
+        return cid
     }
 
     public func listMessages(

@@ -1,5 +1,6 @@
 import SwiftUI
 import AVFoundation
+import PhotosUI
 import UIKit
 
 // MARK: - Local Link Preview Model
@@ -14,6 +15,7 @@ private struct ThreadLinkPreview: Identifiable {
 // MARK: - Voice Note Recorder
 private final class VoiceNoteRecorder: NSObject, ObservableObject {
     @Published var isRecording = false
+    @Published var isPaused = false
     @Published var elapsed: TimeInterval = 0
     @Published var levels: [CGFloat] = []
     @Published var recordedData: Data?
@@ -46,18 +48,20 @@ private final class VoiceNoteRecorder: NSObject, ObservableObject {
         recorder?.record()
         
         isRecording = true
+        isPaused = false
         elapsed = 0
         levels = []
         recordedData = nil
         
         timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
             DispatchQueue.main.async {
-                self?.elapsed += 0.1
+                guard let self, self.isRecording, !self.isPaused else { return }
+                self.elapsed += 0.1
             }
         }
         
         meterTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
-            guard let self = self, self.isRecording else { return }
+            guard let self = self, self.isRecording, !self.isPaused else { return }
             self.recorder?.updateMeters()
             let power = self.recorder?.averagePower(forChannel: 0) ?? -160
             let normalized = max(0.0, min(1.0, (power + 50.0) / 50.0))
@@ -68,6 +72,17 @@ private final class VoiceNoteRecorder: NSObject, ObservableObject {
         }
     }
     
+    func togglePause() {
+        guard isRecording else { return }
+        if isPaused {
+            recorder?.record()
+            isPaused = false
+        } else {
+            recorder?.pause()
+            isPaused = true
+        }
+    }
+
     func stop(completion: @escaping (Data?) -> Void) {
         recorder?.stop()
         timer?.invalidate()
@@ -77,6 +92,7 @@ private final class VoiceNoteRecorder: NSObject, ObservableObject {
         let data = try? Data(contentsOf: recordingURL ?? URL(fileURLWithPath: ""))
         recordedData = data
         isRecording = false
+        isPaused = false
         completion(data)
     }
     
@@ -88,6 +104,7 @@ private final class VoiceNoteRecorder: NSObject, ObservableObject {
         timer = nil
         meterTimer = nil
         isRecording = false
+        isPaused = false
         elapsed = 0
         levels = []
         recordedData = nil
@@ -496,6 +513,10 @@ private struct MessageRowView: View {
     let position: VCGroupPos
     let conversation: VCConversation
     let searchQuery: String
+    let isSelectionMode: Bool
+    let isSelected: Bool
+    let onToggleSelect: (VCMessage) -> Void
+    let onMoreReactions: (VCMessage) -> Void
     let onReply: (VCMessage) -> Void
     let onEdit: (VCMessage) -> Void
     let onForward: (VCMessage) -> Void
@@ -538,6 +559,18 @@ private struct MessageRowView: View {
             }
             
             HStack(alignment: .bottom, spacing: 6) {
+                if isSelectionMode {
+                    Button {
+                        VelCallHaptics.selection()
+                        onToggleSelect(message)
+                    } label: {
+                        Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                            .font(.system(size: 20, weight: .semibold))
+                            .foregroundColor(isSelected ? palette.gold : palette.textTertiary)
+                            .padding(.leading, 10)
+                    }
+                    .buttonStyle(.plain)
+                }
                 if message.isMine { Spacer(minLength: 44) }
                 
                 let bubbleShape = AtelierBubbleShape(isMine: message.isMine, position: position)
@@ -573,6 +606,11 @@ private struct MessageRowView: View {
                     )
                     
                     HStack(spacing: 5) {
+                        if message.scheduledAt != nil {
+                            Label("Scheduled", systemImage: "clock.fill")
+                                .font(.system(size: 9, weight: .semibold))
+                                .foregroundColor(palette.gold)
+                        }
                         if message.isEdited {
                             Text("Edited")
                                 .font(.caption2)
@@ -593,6 +631,10 @@ private struct MessageRowView: View {
                                 }
                                 .font(.caption2.bold())
                                 .foregroundColor(palette.danger)
+                            } else if store.pendingOutbox.contains(where: { $0.id == message.clientUuid }) || message.scheduledAt != nil {
+                                Image(systemName: "clock")
+                                    .font(.system(size: 9, weight: .semibold))
+                                    .foregroundColor(palette.gold)
                             } else {
                                 Image(systemName: message.isRead ? "checkmark.circle.fill" : "checkmark")
                                     .font(.system(size: 10, weight: .semibold))
@@ -673,6 +715,18 @@ private struct MessageRowView: View {
                             .clipShape(Capsule())
                         }
                     }
+                    Button {
+                        VelCallHaptics.selection()
+                        onMoreReactions(message)
+                    } label: {
+                        Image(systemName: "plus")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundColor(palette.textSecondary)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 5)
+                            .background(palette.surface2)
+                            .clipShape(Capsule())
+                    }
                 }
                 .padding(.leading, message.isMine ? 0 : 8)
                 .padding(.trailing, message.isMine ? 8 : 0)
@@ -686,7 +740,13 @@ private struct MessageRowView: View {
                     }
                 }
             }
+            Button {
+                onMoreReactions(message)
+            } label: {
+                Label("More Reactions…", systemImage: "face.smiling")
+            }
             Button { onReply(message) } label: { Label("Reply", systemImage: "arrowshape.turn.up.left") }
+            Button { onToggleSelect(message) } label: { Label("Select Messages", systemImage: "checkmark.circle") }
             if isEditable {
                 Button { onEdit(message) } label: { Label("Edit", systemImage: "pencil") }
             }
@@ -846,6 +906,10 @@ public struct ThreadView: View {
     @State private var showContactInfoSheet = false
     @State private var isComposerVideoNoteMode = false
     @State private var showVideoNotePicker = false
+    @State private var videoNotePickerItem: PhotosPickerItem?
+    @State private var isSelectingMessages = false
+    @State private var selectedMessageIds: Set<Int> = []
+    @State private var reactionPickerTarget: VCMessage?
     @State private var disappearingTimerOption: String = "Off"
     @State private var mediaViewerURL: String?
     @State private var linkPreview: ThreadLinkPreview?
@@ -881,14 +945,44 @@ public struct ThreadView: View {
             
             messagesScrollView
             
-            if voiceRecorder.isRecording { voiceRecordingBar }
-            if let replyTarget = replyTarget { replyEditBanner(message: replyTarget, isReply: true) }
-            if let editTarget = editTarget { replyEditBanner(message: editTarget, isReply: false) }
-            if let linkPreview = linkPreview { linkPreviewBanner(linkPreview) }
-            
-            composer
+            if isSelectingMessages {
+                multiSelectToolbar
+            } else {
+                if voiceRecorder.isRecording { voiceRecordingBar }
+                if let replyTarget = replyTarget { replyEditBanner(message: replyTarget, isReply: true) }
+                if let editTarget = editTarget { replyEditBanner(message: editTarget, isReply: false) }
+                if let linkPreview = linkPreview { linkPreviewBanner(linkPreview) }
+                
+                composer
+            }
         }
         .background(threadBackgroundColor)
+        .onDisappear {
+            if voiceRecorder.isRecording {
+                voiceRecorder.cancel()
+            }
+        }
+        .onChange(of: videoNotePickerItem) { newItem in
+            guard let newItem else { return }
+            Task {
+                if let data = try? await newItem.loadTransferable(type: Data.self) {
+                    await store.sendMediaAttachment(
+                        conversationId: conversation.id,
+                        data: data,
+                        fileName: "video_note.mp4",
+                        mimeType: "video/mp4",
+                        kind: .videoNote,
+                        durationSec: 0,
+                        waveform: [],
+                        isViewOnce: false,
+                        caption: ""
+                    )
+                }
+                await MainActor.run {
+                    videoNotePickerItem = nil
+                }
+            }
+        }
         .onAppear {
             disappearingTimerOption = UserDefaults.standard.string(forKey: "velcall.disappearing.\(conversation.id)") ?? "Off"
             if draft.isEmpty, let savedDraft = store.draftByConv[conversation.id] {
@@ -940,6 +1034,9 @@ public struct ThreadView: View {
         }
         .sheet(isPresented: $showStarredInChatSheet) {
             starredInChatSheet
+        }
+        .sheet(item: $reactionPickerTarget) { targetMsg in
+            customEmojiReactionSheet(for: targetMsg)
         }
         .sheet(isPresented: $showContactInfoSheet) {
             ThreadContactInfoSheetView(
@@ -1039,6 +1136,13 @@ public struct ThreadView: View {
                 }
                 
                 Menu {
+                    Button {
+                        VelCallHaptics.selection()
+                        isSelectingMessages.toggle()
+                        if !isSelectingMessages { selectedMessageIds.removeAll() }
+                    } label: {
+                        Label(isSelectingMessages ? "Done Selecting" : "Select messages", systemImage: "checkmark.circle")
+                    }
                     Button {
                         showDisappearingSheet = true
                     } label: {
@@ -1268,6 +1372,17 @@ public struct ThreadView: View {
                                 position: pos,
                                 conversation: conversation,
                                 searchQuery: searchQuery,
+                                isSelectionMode: isSelectingMessages,
+                                isSelected: selectedMessageIds.contains(msg.id),
+                                onToggleSelect: { tapped in
+                                    if !isSelectingMessages { isSelectingMessages = true }
+                                    if selectedMessageIds.contains(tapped.id) {
+                                        selectedMessageIds.remove(tapped.id)
+                                    } else {
+                                        selectedMessageIds.insert(tapped.id)
+                                    }
+                                },
+                                onMoreReactions: { reactionPickerTarget = $0 },
                                 onReply: { replyTarget = $0 },
                                 onEdit: { editTarget = $0; draft = $0.text },
                                 onForward: { selectedForwardMessage = $0; showForwardPicker = true },
@@ -1356,13 +1471,32 @@ public struct ThreadView: View {
                     .foregroundColor(palette.textPrimary)
                 
                 if draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    Button {
-                        VelCallHaptics.medium()
-                        voiceRecorder.start()
-                    } label: {
-                        Image(systemName: "mic.fill")
-                            .font(.system(size: 20, weight: .semibold))
-                            .foregroundColor(palette.gold)
+                    HStack(spacing: 8) {
+                        Button {
+                            VelCallHaptics.selection()
+                            isComposerVideoNoteMode.toggle()
+                            store.showToast(isComposerVideoNoteMode ? "📹 Video Note mode · Tap camera" : "🎤 Voice Note mode · Tap mic")
+                        } label: {
+                            Image(systemName: isComposerVideoNoteMode ? "mic" : "video.circle")
+                                .font(.system(size: 17, weight: .medium))
+                                .foregroundColor(palette.textSecondary)
+                        }
+                        if isComposerVideoNoteMode {
+                            PhotosPicker(selection: $videoNotePickerItem, matching: .videos) {
+                                Image(systemName: "video.circle.fill")
+                                    .font(.system(size: 24, weight: .semibold))
+                                    .foregroundColor(palette.gold)
+                            }
+                        } else {
+                            Button {
+                                VelCallHaptics.medium()
+                                voiceRecorder.start()
+                            } label: {
+                                Image(systemName: "mic.fill")
+                                    .font(.system(size: 20, weight: .semibold))
+                                    .foregroundColor(palette.gold)
+                            }
+                        }
                     }
                 } else {
                     Button {
@@ -1382,22 +1516,34 @@ public struct ThreadView: View {
     }
     
     private var voiceRecordingBar: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 10) {
             Button { voiceRecorder.cancel() } label: {
                 Image(systemName: "trash")
                     .foregroundColor(palette.danger)
             }
+            Image(systemName: "lock.fill")
+                .font(.caption)
+                .foregroundColor(palette.gold)
             Text(voiceRecorder.durationString())
-                .font(.system(.body, design: .monospaced))
+                .font(.system(.callout, design: .monospaced))
                 .foregroundColor(palette.textPrimary)
             HStack(spacing: 2) {
                 ForEach(Array(voiceRecorder.levels.enumerated()), id: \.offset) { _, level in
                     RoundedRectangle(cornerRadius: 1)
                         .fill(palette.gold)
-                        .frame(width: 3, height: max(6, level * 40))
+                        .frame(width: 3, height: max(6, level * 36))
                 }
             }
             .animation(.easeOut(duration: 0.1), value: voiceRecorder.levels)
+            Spacer(minLength: 4)
+            Button {
+                VelCallHaptics.selection()
+                voiceRecorder.togglePause()
+            } label: {
+                Image(systemName: voiceRecorder.isPaused ? "mic.fill" : "pause.circle.fill")
+                    .font(.title3)
+                    .foregroundColor(palette.gold)
+            }
             Button {
                 voiceRecorder.stop { data in
                     guard let data = data else { return }
@@ -1426,6 +1572,121 @@ public struct ThreadView: View {
         .background(palette.card)
     }
     
+    private var multiSelectToolbar: some View {
+        let chosen = messages.filter { selectedMessageIds.contains($0.id) }
+        return HStack(spacing: 16) {
+            Button("Cancel") {
+                isSelectingMessages = false
+                selectedMessageIds.removeAll()
+            }
+            .font(.subheadline.weight(.semibold))
+            .foregroundColor(palette.textSecondary)
+
+            Text("\(chosen.count) selected")
+                .font(.subheadline.bold())
+                .foregroundColor(palette.textPrimary)
+
+            Spacer()
+
+            Button {
+                VelCallHaptics.selection()
+                let combined = chosen.compactMap { VelCallStore.replyPreviewSummary(for: $0) }.joined(separator: "\n")
+                UIPasteboard.general.string = combined
+                store.showToast("Copied \(chosen.count) message\(chosen.count == 1 ? "" : "s")")
+                isSelectingMessages = false
+                selectedMessageIds.removeAll()
+            } label: {
+                Image(systemName: "doc.on.doc")
+                    .foregroundColor(palette.gold)
+            }
+            .disabled(chosen.isEmpty)
+
+            Button {
+                VelCallHaptics.light()
+                Task {
+                    for m in chosen where !m.isStarred {
+                        await store.toggleStarMessage(m)
+                    }
+                    isSelectingMessages = false
+                    selectedMessageIds.removeAll()
+                }
+            } label: {
+                Image(systemName: "star.fill")
+                    .foregroundColor(palette.gold)
+            }
+            .disabled(chosen.isEmpty)
+
+            Button {
+                if let first = chosen.first {
+                    selectedForwardMessage = first
+                    showForwardPicker = true
+                }
+                isSelectingMessages = false
+                selectedMessageIds.removeAll()
+            } label: {
+                Image(systemName: "arrowshape.turn.up.right")
+                    .foregroundColor(palette.gold)
+            }
+            .disabled(chosen.isEmpty)
+
+            Button(role: .destructive) {
+                VelCallHaptics.warning()
+                Task {
+                    for m in chosen {
+                        await store.deleteMessage(m, forEveryone: false)
+                    }
+                    isSelectingMessages = false
+                    selectedMessageIds.removeAll()
+                }
+            } label: {
+                Image(systemName: "trash")
+                    .foregroundColor(palette.danger)
+            }
+            .disabled(chosen.isEmpty)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .background(palette.card)
+    }
+
+    private func customEmojiReactionSheet(for targetMsg: VCMessage) -> some View {
+        let allEmojis = [
+            "❤️","😂","😮","😢","🙏","👍","🔥","🎉","👏","💯","🥰","😍",
+            "🤩","😎","🤝","🙌","💪","✨","💎","👑","🥳","🤔","😅","🫡",
+            "🤯","😱","💔","😴","🤗","😜","👌","✅","🚀","⚡️","🌟","🌹",
+            "☕️","🎯","🏆","🎶","💬","📌","🛡️","🕊️","🌙","☀️","🫶","🤍"
+        ]
+        return NavigationStack {
+            ScrollView {
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 6), spacing: 12) {
+                    ForEach(allEmojis, id: \.self) { emoji in
+                        Button {
+                            VelCallHaptics.light()
+                            reactionPickerTarget = nil
+                            Task { await store.reactToMessage(targetMsg, emoji: emoji) }
+                        } label: {
+                            Text(emoji)
+                                .font(.system(size: 28))
+                                .frame(width: 46, height: 46)
+                                .background(RoundedRectangle(cornerRadius: 12).fill(palette.surface2))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding()
+            }
+            .background(palette.bg.ignoresSafeArea())
+            .navigationTitle("React")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button("Close") { reactionPickerTarget = nil }
+                }
+            }
+        }
+        .presentationDetents([.medium])
+    }
+
     private func replyEditBanner(message: VCMessage, isReply: Bool) -> some View {
         HStack(spacing: 10) {
             Image(systemName: isReply ? "arrowshape.turn.up.left" : "pencil")
@@ -1434,7 +1695,7 @@ public struct ThreadView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(isReply ? message.senderName : "Edit")
                     .font(.caption.bold())
-                Text(message.text.isEmpty ? "📎 Media" : message.text)
+                Text(VelCallStore.replyPreviewSummary(for: message) ?? "Message")
                     .font(.caption)
                     .lineLimit(1)
             }

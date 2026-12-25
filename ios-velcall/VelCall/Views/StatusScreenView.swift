@@ -619,6 +619,9 @@ public struct StatusTextComposerView: View {
                 .padding(.bottom, 24)
             }
         }
+        .onDisappear {
+            stopVoiceStatusRecording(discard: true)
+        }
     }
 
     private func fontForIndex(_ idx: Int) -> Font {
@@ -687,6 +690,7 @@ public struct StatusFullscreenViewer: View {
     @State private var pauseStart: Date?
     @State private var pauseAccumulated: TimeInterval = 0
     @State private var videoURL: URL?
+    @State private var statusAudioPlayer: AVAudioPlayer?
     @State private var viewers: [VCStatusViewerEntry] = []
     @State private var showViewers = false
     @State private var replyText = ""
@@ -741,6 +745,10 @@ public struct StatusFullscreenViewer: View {
             }
         }
         .onAppear { prepSlide() }
+        .onDisappear {
+            statusAudioPlayer?.stop()
+            statusAudioPlayer = nil
+        }
         .onChange(of: currentIndex) { _ in prepSlide() }
         .onReceive(timer) { _ in autoAdvanceIfNeeded() }
         .gesture(dismissDrag)
@@ -1089,6 +1097,8 @@ public struct StatusFullscreenViewer: View {
         pauseStart = nil
         isPaused = false
         videoURL = nil
+        statusAudioPlayer?.stop()
+        statusAudioPlayer = nil
         replyText = ""
         guard let slide = currentSlide else { return }
         if slide.kind == "video", let urlString = slide.mediaUrl {
@@ -1096,6 +1106,15 @@ public struct StatusFullscreenViewer: View {
                 if let url = await VelCallMediaCache.shared.cachedMediaFileURL(for: urlString) {
                     await MainActor.run {
                         videoURL = url
+                    }
+                }
+            }
+        } else if slide.kind == "voice", let urlString = slide.mediaUrl, let remoteURL = URL(string: urlString) {
+            Task {
+                if let (data, _) = try? await URLSession.shared.data(from: remoteURL) {
+                    await MainActor.run {
+                        statusAudioPlayer = try? AVAudioPlayer(data: data)
+                        statusAudioPlayer?.play()
                     }
                 }
             }

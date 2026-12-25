@@ -96,6 +96,8 @@ public final class VelCallPusherSocket: @unchecked Sendable {
     }
 
     private func openSocket() {
+        reconnectTask?.cancel()
+        reconnectTask = nil
         teardownActiveTasks()
         guard let url = buildWebSocketURL() else { return }
 
@@ -137,7 +139,7 @@ public final class VelCallPusherSocket: @unchecked Sendable {
                     }
                 } catch {
                     if !Task.isCancelled {
-                        self.handleSocketDisconnect()
+                        self.handleSocketDisconnect(from: task)
                     }
                     break
                 }
@@ -195,7 +197,7 @@ public final class VelCallPusherSocket: @unchecked Sendable {
             if let innerData = dataString.data(using: .utf8),
                let inner = try? JSONSerialization.jsonObject(with: innerData) as? [String: Any],
                let code = inner["code"] as? Int, (4200...4299).contains(code) {
-                handleSocketDisconnect()
+                handleSocketDisconnect(from: task)
             }
 
         case "pusher_internal:subscription_succeeded", "pusher:subscription_succeeded", "pusher:pong":
@@ -307,8 +309,12 @@ public final class VelCallPusherSocket: @unchecked Sendable {
         task.send(.string(str)) { _ in }
     }
 
-    private func handleSocketDisconnect() {
+    private func handleSocketDisconnect(from failingTask: URLSessionWebSocketTask? = nil) {
         lock.lock()
+        if let failingTask, let current = wsTask, failingTask !== current {
+            lock.unlock()
+            return
+        }
         let wasConnected = _isConnected
         _isConnected = false
         socketId = nil

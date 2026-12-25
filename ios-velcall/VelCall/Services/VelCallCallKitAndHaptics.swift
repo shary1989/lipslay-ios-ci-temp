@@ -168,6 +168,21 @@ public final class VelCallCallKitManager: NSObject, CXProviderDelegate, @uncheck
         #endif
     }
 
+    public func setMuted(callId: String, muted: Bool) {
+        #if targetEnvironment(simulator)
+        return
+        #else
+        lock.lock()
+        guard let callUUID = uuidByCallId[callId] else {
+            lock.unlock()
+            return
+        }
+        lock.unlock()
+        let action = CXSetMutedCallAction(call: callUUID, muted: muted)
+        callController.request(CXTransaction(action: action)) { _ in }
+        #endif
+    }
+
     public func endCall(callId: String) {
         #if targetEnvironment(simulator)
         return

@@ -233,7 +233,168 @@ public struct ArchivedChatsSheetView: View {
                     Button(store.tr("done")) { dismiss() }
                 }
             }
+            .onAppear {
+                adminOnlyGroupMessages = UserDefaults.standard.bool(forKey: "velcall.group.adminonly.\(liveConv.id)")
+            }
+            .sheet(isPresented: $showAddGroupMembers) {
+                addGroupMembersSheet
+            }
         }
+    }
+
+    private var groupInviteURL: String {
+        "https://velcall.com/call/grp-\(liveConv.id)"
+    }
+
+    private var groupMembersList: [VCUser] {
+        var base: [VCUser] = []
+        if let me = store.currentUser {
+            base.append(VCUser(id: me.id, name: "\(me.name) (You · Admin)", phone: me.phone, avatar: me.avatar, isOnline: true))
+        }
+        let extra = store.groupExtraMembers(for: liveConv.id)
+        for u in extra where !base.contains(where: { $0.id == u.id }) {
+            base.append(u)
+        }
+        return base
+    }
+
+    private var groupManagementSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("Group Invite Link & Members (\(groupMembersList.count))")
+                    .font(.subheadline.bold())
+                    .foregroundColor(palette.textPrimary)
+                Spacer()
+                Button {
+                    VelCallHaptics.selection()
+                    showAddGroupMembers = true
+                } label: {
+                    Label("Add", systemImage: "person.badge.plus")
+                        .font(.caption.bold())
+                        .foregroundColor(palette.onGold)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(Capsule().fill(palette.gold))
+                }
+                .buttonStyle(.plain)
+            }
+
+            HStack(spacing: 8) {
+                Image(systemName: "link")
+                    .foregroundColor(palette.gold)
+                Text(groupInviteURL)
+                    .font(.caption.monospaced())
+                    .foregroundColor(palette.textSecondary)
+                    .lineLimit(1)
+                Spacer()
+                Button {
+                    UIPasteboard.general.string = groupInviteURL
+                    store.showToast("Group invite link copied")
+                } label: {
+                    Text("Copy")
+                        .font(.caption.bold())
+                        .foregroundColor(palette.goldInk)
+                }
+                .buttonStyle(.plain)
+                ShareLink(item: groupInviteURL) {
+                    Image(systemName: "square.and.arrow.up")
+                        .font(.caption.bold())
+                        .foregroundColor(palette.gold)
+                }
+            }
+            .padding(10)
+            .background(RoundedRectangle(cornerRadius: 12).fill(palette.surface2))
+
+            Toggle(
+                isOn: Binding(
+                    get: { adminOnlyGroupMessages },
+                    set: { val in
+                        adminOnlyGroupMessages = val
+                        UserDefaults.standard.set(val, forKey: "velcall.group.adminonly.\(liveConv.id)")
+                        store.showToast(val ? "Only admins can send messages" : "All members can send messages")
+                    }
+                )
+            ) {
+                Label("Only Admins Can Send", systemImage: "shield.lefthalf.filled")
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(palette.textPrimary)
+            }
+            .tint(palette.gold)
+
+            ForEach(groupMembersList) { member in
+                HStack(spacing: 10) {
+                    LuxuryAvatarView(
+                        name: member.name,
+                        size: 34,
+                        isOnline: member.isOnline,
+                        palette: palette,
+                        userId: member.id,
+                        avatarUrl: member.avatar,
+                        hasRing: false,
+                        ringSeen: true
+                    )
+                    Text(member.name)
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(palette.textPrimary)
+                    Spacer()
+                    if member.id == store.currentUser?.id {
+                        Text("Admin")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundColor(palette.goldInk)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(Capsule().fill(palette.goldSoft))
+                    }
+                }
+            }
+        }
+        .padding(14)
+        .background(RoundedRectangle(cornerRadius: 18).fill(palette.card))
+        .padding(.horizontal, 16)
+    }
+
+    private var addGroupMembersSheet: some View {
+        let candidates = store.syncedContacts.isEmpty
+            ? store.conversations.compactMap { c -> VCUser? in
+                guard !c.isGroup, let pid = c.peerId else { return nil }
+                return VCUser(id: pid, name: c.title, phone: c.peerPhone, avatar: c.avatar, isOnline: c.isOnline)
+            }
+            : store.syncedContacts
+        return NavigationStack {
+            List(candidates) { user in
+                Button {
+                    if selectedNewMemberIds.contains(user.id) {
+                        selectedNewMemberIds.remove(user.id)
+                    } else {
+                        selectedNewMemberIds.insert(user.id)
+                    }
+                } label: {
+                    HStack {
+                        Text(user.name)
+                            .foregroundColor(palette.textPrimary)
+                        Spacer()
+                        Image(systemName: selectedNewMemberIds.contains(user.id) ? "checkmark.circle.fill" : "circle")
+                            .foregroundColor(selectedNewMemberIds.contains(user.id) ? palette.gold : palette.textTertiary)
+                    }
+                }
+            }
+            .navigationTitle("Add Group Members")
+            .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    Button("Cancel") { showAddGroupMembers = false }
+                }
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button("Add (\(selectedNewMemberIds.count))") {
+                        let chosen = candidates.filter { selectedNewMemberIds.contains($0.id) }
+                        store.addMembersToGroup(conversationId: liveConv.id, users: chosen)
+                        selectedNewMemberIds.removeAll()
+                        showAddGroupMembers = false
+                    }
+                    .disabled(selectedNewMemberIds.isEmpty)
+                }
+            }
+        }
+        .presentationDetents([.medium])
     }
 }
 
@@ -486,6 +647,9 @@ public struct ThreadContactInfoSheetView: View {
     public let onShowStarred: () -> Void
 
     @State private var mediaTab: Int = 0
+    @State private var showAddGroupMembers: Bool = false
+    @State private var selectedNewMemberIds: Set<Int> = []
+    @State private var adminOnlyGroupMessages: Bool = false
 
     private let wallpaperChoices: [(name: String, hex: String)] = [
         ("Default", ""),
@@ -730,6 +894,10 @@ public struct ThreadContactInfoSheetView: View {
                     .padding(.horizontal, 16)
 
                     // Security & Controls
+                    if liveConv.isGroup {
+                        groupManagementSection
+                    }
+
                     VStack(spacing: 0) {
                         infoRow(icon: "star.fill", title: "Starred Messages", trailing: "\(messages.filter(\.isStarred).count)") {
                             dismiss()
@@ -756,6 +924,22 @@ public struct ThreadContactInfoSheetView: View {
 
                     // Moderation
                     VStack(spacing: 10) {
+                        if liveConv.isGroup {
+                            Button(role: .destructive) {
+                                VelCallHaptics.warning()
+                                store.exitGroupConversation(liveConv)
+                                dismiss()
+                            } label: {
+                                Label("Exit Group", systemImage: "rectangle.portrait.and.arrow.right")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundColor(palette.danger)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 12)
+                                    .background(RoundedRectangle(cornerRadius: 14).fill(palette.card))
+                            }
+                            .buttonStyle(.plain)
+                        }
+
                         Button(role: .destructive) {
                             Task {
                                 await store.blockConversation(liveConv)
@@ -798,7 +982,168 @@ public struct ThreadContactInfoSheetView: View {
                     Button(store.tr("done")) { dismiss() }
                 }
             }
+            .onAppear {
+                adminOnlyGroupMessages = UserDefaults.standard.bool(forKey: "velcall.group.adminonly.\(liveConv.id)")
+            }
+            .sheet(isPresented: $showAddGroupMembers) {
+                addGroupMembersSheet
+            }
         }
+    }
+
+    private var groupInviteURL: String {
+        "https://velcall.com/call/grp-\(liveConv.id)"
+    }
+
+    private var groupMembersList: [VCUser] {
+        var base: [VCUser] = []
+        if let me = store.currentUser {
+            base.append(VCUser(id: me.id, name: "\(me.name) (You · Admin)", phone: me.phone, avatar: me.avatar, isOnline: true))
+        }
+        let extra = store.groupExtraMembers(for: liveConv.id)
+        for u in extra where !base.contains(where: { $0.id == u.id }) {
+            base.append(u)
+        }
+        return base
+    }
+
+    private var groupManagementSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("Group Invite Link & Members (\(groupMembersList.count))")
+                    .font(.subheadline.bold())
+                    .foregroundColor(palette.textPrimary)
+                Spacer()
+                Button {
+                    VelCallHaptics.selection()
+                    showAddGroupMembers = true
+                } label: {
+                    Label("Add", systemImage: "person.badge.plus")
+                        .font(.caption.bold())
+                        .foregroundColor(palette.onGold)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(Capsule().fill(palette.gold))
+                }
+                .buttonStyle(.plain)
+            }
+
+            HStack(spacing: 8) {
+                Image(systemName: "link")
+                    .foregroundColor(palette.gold)
+                Text(groupInviteURL)
+                    .font(.caption.monospaced())
+                    .foregroundColor(palette.textSecondary)
+                    .lineLimit(1)
+                Spacer()
+                Button {
+                    UIPasteboard.general.string = groupInviteURL
+                    store.showToast("Group invite link copied")
+                } label: {
+                    Text("Copy")
+                        .font(.caption.bold())
+                        .foregroundColor(palette.goldInk)
+                }
+                .buttonStyle(.plain)
+                ShareLink(item: groupInviteURL) {
+                    Image(systemName: "square.and.arrow.up")
+                        .font(.caption.bold())
+                        .foregroundColor(palette.gold)
+                }
+            }
+            .padding(10)
+            .background(RoundedRectangle(cornerRadius: 12).fill(palette.surface2))
+
+            Toggle(
+                isOn: Binding(
+                    get: { adminOnlyGroupMessages },
+                    set: { val in
+                        adminOnlyGroupMessages = val
+                        UserDefaults.standard.set(val, forKey: "velcall.group.adminonly.\(liveConv.id)")
+                        store.showToast(val ? "Only admins can send messages" : "All members can send messages")
+                    }
+                )
+            ) {
+                Label("Only Admins Can Send", systemImage: "shield.lefthalf.filled")
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(palette.textPrimary)
+            }
+            .tint(palette.gold)
+
+            ForEach(groupMembersList) { member in
+                HStack(spacing: 10) {
+                    LuxuryAvatarView(
+                        name: member.name,
+                        size: 34,
+                        isOnline: member.isOnline,
+                        palette: palette,
+                        userId: member.id,
+                        avatarUrl: member.avatar,
+                        hasRing: false,
+                        ringSeen: true
+                    )
+                    Text(member.name)
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(palette.textPrimary)
+                    Spacer()
+                    if member.id == store.currentUser?.id {
+                        Text("Admin")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundColor(palette.goldInk)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(Capsule().fill(palette.goldSoft))
+                    }
+                }
+            }
+        }
+        .padding(14)
+        .background(RoundedRectangle(cornerRadius: 18).fill(palette.card))
+        .padding(.horizontal, 16)
+    }
+
+    private var addGroupMembersSheet: some View {
+        let candidates = store.syncedContacts.isEmpty
+            ? store.conversations.compactMap { c -> VCUser? in
+                guard !c.isGroup, let pid = c.peerId else { return nil }
+                return VCUser(id: pid, name: c.title, phone: c.peerPhone, avatar: c.avatar, isOnline: c.isOnline)
+            }
+            : store.syncedContacts
+        return NavigationStack {
+            List(candidates) { user in
+                Button {
+                    if selectedNewMemberIds.contains(user.id) {
+                        selectedNewMemberIds.remove(user.id)
+                    } else {
+                        selectedNewMemberIds.insert(user.id)
+                    }
+                } label: {
+                    HStack {
+                        Text(user.name)
+                            .foregroundColor(palette.textPrimary)
+                        Spacer()
+                        Image(systemName: selectedNewMemberIds.contains(user.id) ? "checkmark.circle.fill" : "circle")
+                            .foregroundColor(selectedNewMemberIds.contains(user.id) ? palette.gold : palette.textTertiary)
+                    }
+                }
+            }
+            .navigationTitle("Add Group Members")
+            .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    Button("Cancel") { showAddGroupMembers = false }
+                }
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button("Add (\(selectedNewMemberIds.count))") {
+                        let chosen = candidates.filter { selectedNewMemberIds.contains($0.id) }
+                        store.addMembersToGroup(conversationId: liveConv.id, users: chosen)
+                        selectedNewMemberIds.removeAll()
+                        showAddGroupMembers = false
+                    }
+                    .disabled(selectedNewMemberIds.isEmpty)
+                }
+            }
+        }
+        .presentationDetents([.medium])
     }
 
     private func quickActionTile(icon: String, title: String, action: @escaping () -> Void) -> some View {
@@ -913,6 +1258,15 @@ public struct ScheduleCallSheetView: View {
     }
 }
 
+public final class QRPreviewContainerUIView: UIView {
+    public var previewLayer: AVCaptureVideoPreviewLayer?
+
+    public override func layoutSubviews() {
+        super.layoutSubviews()
+        previewLayer?.frame = bounds
+    }
+}
+
 public struct QRCodeScannerRepresentable: UIViewRepresentable {
     public let onScanned: (String) -> Void
 
@@ -924,8 +1278,8 @@ public struct QRCodeScannerRepresentable: UIViewRepresentable {
         Coordinator(onScanned: onScanned)
     }
 
-    public func makeUIView(context: Context) -> UIView {
-        let container = UIView()
+    public func makeUIView(context: Context) -> QRPreviewContainerUIView {
+        let container = QRPreviewContainerUIView()
         container.backgroundColor = .black
         #if !targetEnvironment(simulator)
         let session = AVCaptureSession()
@@ -943,8 +1297,9 @@ public struct QRCodeScannerRepresentable: UIViewRepresentable {
             }
             let preview = AVCaptureVideoPreviewLayer(session: session)
             preview.videoGravity = .resizeAspectFill
-            preview.frame = CGRect(x: 0, y: 0, width: 280, height: 280)
+            preview.frame = container.bounds
             container.layer.addSublayer(preview)
+            container.previewLayer = preview
             context.coordinator.session = session
             DispatchQueue.global(qos: .userInitiated).async {
                 session.startRunning()
@@ -954,7 +1309,17 @@ public struct QRCodeScannerRepresentable: UIViewRepresentable {
         return container
     }
 
-    public func updateUIView(_ uiView: UIView, context: Context) {}
+    public func updateUIView(_ uiView: QRPreviewContainerUIView, context: Context) {
+        uiView.previewLayer?.frame = uiView.bounds
+    }
+
+    public static func dismantleUIView(_ uiView: QRPreviewContainerUIView, coordinator: Coordinator) {
+        let activeSession = coordinator.session
+        coordinator.session = nil
+        DispatchQueue.global(qos: .utility).async {
+            activeSession?.stopRunning()
+        }
+    }
 
     public final class Coordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate {
         let onScanned: (String) -> Void

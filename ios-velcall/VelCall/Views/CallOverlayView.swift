@@ -295,6 +295,7 @@ private struct ActiveCallDock: View {
     let session: VCCallSession
     @Binding var isMuted: Bool
     @Binding var isSpeakerOn: Bool
+    let onMuteChanged: (Bool) -> Void
     let toggleVideo: () -> Void
     let flipCamera: () -> Void
     let toggleScreenShare: () -> Void
@@ -305,6 +306,7 @@ private struct ActiveCallDock: View {
             CallControlButton(icon: isMuted ? "mic.slash.fill" : "mic.fill", tint: isMuted ? palette.gold : palette.textPrimary) {
                 VelCallHaptics.light()
                 isMuted.toggle()
+                onMuteChanged(isMuted)
             }
             CallControlButton(icon: isSpeakerOn ? "speaker.wave.3.fill" : "speaker.wave.2.fill", tint: isSpeakerOn ? palette.gold : palette.textPrimary) {
                 VelCallHaptics.light()
@@ -431,8 +433,9 @@ public struct CallOverlayView: View {
                     ActiveCallDock(
                         palette: palette,
                         session: session,
-                        isMuted: $isMuted,
+                        isMuted: $store.isActiveCallMuted,
                         isSpeakerOn: $isSpeakerOn,
+                        onMuteChanged: { store.setActiveCallMuted($0) },
                         toggleVideo: { store.toggleCallVideo() },
                         flipCamera: { store.flipCallCamera() },
                         toggleScreenShare: { store.toggleCallScreenShare() },
