@@ -287,14 +287,41 @@ public enum VelStrings: String, CaseIterable, Sendable {
         }
     }
 
+    private static let normalizedEnumMap: [String: VelStrings] = {
+        var map: [String: VelStrings] = [:]
+        for item in VelStrings.allCases {
+            let rawLower = item.rawValue.lowercased()
+            map[rawLower] = item
+            let stripped = rawLower.replacingOccurrences(of: "_", with: "")
+            map[stripped] = item
+            let caseLower = String(describing: item).lowercased()
+            map[caseLower] = item
+        }
+        return map
+    }()
+
+    private static let normalizedExtraMap: [String: (en: String, ar: String, ur: String)] = {
+        var map: [String: (en: String, ar: String, ur: String)] = [:]
+        for (k, v) in extraTable {
+            let kl = k.lowercased()
+            map[kl] = v
+            map[kl.replacingOccurrences(of: "_", with: "")] = v
+        }
+        return map
+    }()
+
     public static func tr(_ lang: String, _ key: String) -> String {
         let normalizedKey = key.trimmingCharacters(in: .whitespacesAndNewlines)
         let lowerKey = normalizedKey.lowercased()
-        if let item = VelStrings(rawValue: normalizedKey) ?? VelStrings(rawValue: lowerKey) {
+        let strippedKey = lowerKey.replacingOccurrences(of: "_", with: "")
+        if let item = VelStrings(rawValue: normalizedKey)
+            ?? VelStrings(rawValue: lowerKey)
+            ?? normalizedEnumMap[lowerKey]
+            ?? normalizedEnumMap[strippedKey] {
             return item.localized(forLanguageCode: lang)
         }
         let code = String(lang.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().prefix(2))
-        if let extra = extraTable[lowerKey] {
+        if let extra = extraTable[lowerKey] ?? normalizedExtraMap[strippedKey] {
             switch code {
             case "ar": return extra.ar
             case "ur": return extra.ur
@@ -403,7 +430,27 @@ public enum VelStrings: String, CaseIterable, Sendable {
         "direct": ("Direct Chat", "محادثة مباشرة", "براہ راست چیٹ"),
         "deleted": ("This message was deleted", "تم حذف هذه الرسالة", "یہ پیغام حذف کر دیا گیا"),
         "invalid_image": ("Could not process image", "تعذر معالجة الصورة", "تصویر پراسیس نہیں ہو سکی"),
-        "error": ("Connection unavailable", "الاتصال غير متاح", "کنکشن دستیاب نہیں")
+        "error": ("Connection unavailable", "الاتصال غير متاح", "کنکشن دستیاب نہیں"),
+        "missed": ("Missed", "فائتة", "مس کالز"),
+        "video": ("Video", "فيديو", "ویڈیو"),
+        "audio": ("Audio", "صوت", "آڈیو"),
+        "edit_message": ("Edit", "تعديل", "ترمیم کریں"),
+        "edited": ("Edited", "معدّلة", "ترمیم شدہ"),
+        "editing_message": ("Editing message", "تعديل الرسالة", "پیغام میں ترمیم"),
+        "hd_quality": ("HD Quality", "جودة HD", "ایچ ڈی کوالٹی"),
+        "standard_quality": ("Standard", "قياسي", "معیاری"),
+        "scan_document": ("Scan Document", "مسح مستند", "دستاویز اسکین کریں"),
+        "export_chat": ("Export Chat (.zip)", "تصدير الدردشة (.zip)", "چیٹ ایکسپورٹ (.zip)"),
+        "export_with_media": ("Attach Media (.zip)", "مع الوسائط (.zip)", "میڈیا کے ساتھ (.zip)"),
+        "export_without_media": ("Without Media (.zip)", "بدون وسائط (.zip)", "میڈیا کے بغیر (.zip)"),
+        "message_info": ("Message Info", "معلومات الرسالة", "پیغام کی معلومات"),
+        "delivered_at": ("Delivered", "تم التسليم", "پہنچ گیا"),
+        "read_at": ("Read", "تمت القراءة", "پڑھ لیا گیا"),
+        "view_votes": ("View Votes", "عرض الأصوات", "ووٹس دیکھیں"),
+        "save_to_contacts": ("Save to Contacts", "حفظ في جهات الاتصال", "رابطوں میں محفوظ کریں"),
+        "passkey_login": ("Sign in with Passkey", "تسجيل الدخول بمفتاح المرور", "پاس کی سے سائن ان کریں"),
+        "secret_code": ("Secret Code", "الرمز السري", "سیکرٹ کوڈ"),
+        "icloud_auto_backup": ("Auto iCloud Backup", "نسخ تلقائي إلى iCloud", "خودکار آئی کلاؤڈ بیک اپ")
     ]
 
     public static func isRTL(_ lang: String) -> Bool {

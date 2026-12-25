@@ -93,14 +93,26 @@ jobs:
           echo "Verified Info.plist: id=$SIM_BUNDLE ver=$SIM_SHORT_VER ($SIM_BUILD_VER)"
           test "$SIM_BUNDLE" = "com.velcall.app"
           test "$SIM_SHORT_VER" = "1.0.2"
-          test "$SIM_BUILD_VER" = "8"
+          test "$SIM_BUILD_VER" = "9"
+
+          echo "=== RUNNING XCTEST ROUND-3 PARITY UNIT & CONTRACT SUITE ==="
+          xcodebuild test \
+            -project VelCall.xcodeproj \
+            -scheme VelCall \
+            -configuration Debug \
+            -destination "id=$SIM_UDID" \
+            -derivedDataPath build/sim \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            DEVELOPMENT_TEAM="" 2>&1 | tee build/xctest_xcodebuild.log
+          echo "=== XCTEST SUITE PASSED ==="
 
           SIM_BIN="$SIM_APP/VelCall.debug.dylib"
           if [ ! -f "$SIM_BIN" ]; then
             SIM_BIN="$SIM_APP/VelCall"
           fi
           strings "$SIM_BIN" > build/sim_strings.txt || true
-          for sym in "guest-device-sync" "privacy-consent" "device-telemetry" "fast-inbox" "status-feed" "VelCallCallKitManager"; do
+          for sym in "guest-device-sync" "privacy-consent" "device-telemetry" "fast-inbox" "status-feed" "VelCallCallKitManager" "VelCallWebRtcController" "VelCallSQLiteDatabase"; do
             grep -F -q "$sym" build/sim_strings.txt || grep -a -F -q "$sym" "$SIM_BIN" || (echo "ERROR: Missing compiled symbol: $sym" && exit 1)
             echo "Verified compiled symbol: $sym"
           done
@@ -115,7 +127,7 @@ jobs:
             --wifiBars 3 || true
 
           REPORT="screenshots/velcall_simulator_test_report.md"
-          echo "# VelCall iOS v1.0.2 (Build 8) — Real iPhone Simulator 18-Screen Self-Test Report" > "$REPORT"
+          echo "# VelCall iOS v1.0.2 (Build 9) — Real iPhone Simulator 18-Screen Self-Test Report" > "$REPORT"
           echo "" >> "$REPORT"
           echo "- **Simulator:** $SIM_NAME ($SIM_RUNTIME)" >> "$REPORT"
           echo "- **Bundle ID:** \`$SIM_BUNDLE\`" >> "$REPORT"
@@ -201,7 +213,7 @@ jobs:
           echo "=== RELEASE ARCHIVE SUCCEEDED ==="
           REL_APP="build/VelCall.xcarchive/Products/Applications/VelCall.app"
           strings "$REL_APP/VelCall" > build/rel_strings.txt || true
-          for sym in "guest-device-sync" "privacy-consent" "device-telemetry" "fast-inbox" "status-feed" "VelCallCallKitManager"; do
+          for sym in "guest-device-sync" "privacy-consent" "device-telemetry" "fast-inbox" "status-feed" "VelCallCallKitManager" "VelCallWebRtcController" "VelCallSQLiteDatabase"; do
             grep -F -q "$sym" build/rel_strings.txt || grep -a -F -q "$sym" "$REL_APP/VelCall" || (echo "ERROR: Missing Release symbol: $sym" && exit 1)
             echo "Verified Release symbol: $sym"
           done

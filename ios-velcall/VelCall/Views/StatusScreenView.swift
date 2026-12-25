@@ -494,7 +494,10 @@ public struct StatusTextComposerView: View {
                         let content = text
                         if isVoiceMode {
                             stopVoiceStatusRecording(discard: false)
-                            let audio = recordedVoiceData ?? Data("velcall-voice-status".utf8)
+                            guard let audio = recordedVoiceData, audio.count > 256 else {
+                                store.showToast("Please record a voice status before posting.")
+                                return
+                            }
                             let dur = max(1, voiceSeconds)
                             Task {
                                 await store.postVoiceStatus(audioData: audio, durationSec: dur, bgHex: bgHex, caption: content)
@@ -671,10 +674,10 @@ public struct StatusTextComposerView: View {
         if discard {
             recordedVoiceData = nil
             if let url { try? FileManager.default.removeItem(at: url) }
-        } else if let url, let data = try? Data(contentsOf: url), !data.isEmpty {
+        } else if let url, let data = try? Data(contentsOf: url), data.count > 256 {
             recordedVoiceData = data
         } else {
-            recordedVoiceData = Data("velcall-voice-status".utf8)
+            recordedVoiceData = nil
         }
     }
 }
@@ -703,8 +706,12 @@ public struct StatusFullscreenViewer: View {
         self.initialRing = ring
     }
 
+    private var liveRing: VCStatusRing {
+        store.statusRings.first(where: { $0.userId == initialRing.userId }) ?? initialRing
+    }
+
     private var slides: [VCStatusSlide] {
-        initialRing.slides
+        liveRing.slides
     }
 
     private var currentSlide: VCStatusSlide? {

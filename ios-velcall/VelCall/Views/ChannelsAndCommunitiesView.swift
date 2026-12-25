@@ -465,7 +465,7 @@ private struct CommunityCard: View {
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 10)
                 .background(store.palette.gold)
-                .foregroundColor(.white)
+                .foregroundColor(store.palette.onGold)
                 .clipShape(Capsule())
             }
             .buttonStyle(.plain)

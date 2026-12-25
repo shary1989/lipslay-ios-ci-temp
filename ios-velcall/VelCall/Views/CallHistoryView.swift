@@ -533,7 +533,7 @@ public struct CallHistoryView: View {
             HStack(spacing: 6) {
                 Image(systemName: option.icon)
                     .font(.system(size: 11, weight: .semibold))
-                Text(option.title)
+                Text(store.tr(option.rawValue))
                     .font(.system(size: 13, weight: .semibold))
                 Text("\(count)")
                     .font(.system(size: 11, weight: .bold, design: .monospaced))

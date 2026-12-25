@@ -133,15 +133,68 @@ public struct VCLocationPayload: Codable, Equatable, Sendable {
     public var latitude: Double
     public var longitude: Double
     public var label: String
+    public var address: String?
+    public var liveExpiresAt: String?
 
     public init(
         latitude: Double = 0,
         longitude: Double = 0,
-        label: String = ""
+        label: String = "",
+        address: String? = nil,
+        liveExpiresAt: String? = nil
     ) {
         self.latitude = latitude
         self.longitude = longitude
         self.label = label
+        self.address = address
+        self.liveExpiresAt = liveExpiresAt
+    }
+}
+
+// MARK: - Link Preview & Stickers
+
+public struct VCLinkPreview: Codable, Equatable, Sendable {
+    public var url: String
+    public var title: String
+    public var description: String?
+    public var imageUrl: String?
+    public var siteName: String?
+    public var domain: String?
+
+    public init(
+        url: String = "",
+        title: String = "",
+        description: String? = nil,
+        imageUrl: String? = nil,
+        siteName: String? = nil,
+        domain: String? = nil
+    ) {
+        self.url = url
+        self.title = title
+        self.description = description
+        self.imageUrl = imageUrl
+        self.siteName = siteName
+        self.domain = domain
+    }
+}
+
+public struct VCStickerGifItem: Codable, Equatable, Sendable, Identifiable {
+    public var id: String { "\(kind):\(url):\(label)" }
+    public var kind: String
+    public var url: String
+    public var label: String
+    public var pack: String
+
+    public init(
+        kind: String = "sticker",
+        url: String = "",
+        label: String = "",
+        pack: String = "Atelier"
+    ) {
+        self.kind = kind
+        self.url = url
+        self.label = label
+        self.pack = pack
     }
 }
 
@@ -218,6 +271,9 @@ public struct VCMessage: Codable, Equatable, Sendable, Identifiable {
     public var contactCard: VCContactPayload?
     public var fileName: String?
     public var fileSizeBytes: Int
+    public var linkPreview: VCLinkPreview?
+    public var deliveredAt: String?
+    public var readAt: String?
 
     public init(
         id: Int = 0,
@@ -252,7 +308,10 @@ public struct VCMessage: Codable, Equatable, Sendable, Identifiable {
         location: VCLocationPayload? = nil,
         contactCard: VCContactPayload? = nil,
         fileName: String? = nil,
-        fileSizeBytes: Int = 0
+        fileSizeBytes: Int = 0,
+        linkPreview: VCLinkPreview? = nil,
+        deliveredAt: String? = nil,
+        readAt: String? = nil
     ) {
         self.id = id
         self.clientUuid = clientUuid
@@ -287,6 +346,9 @@ public struct VCMessage: Codable, Equatable, Sendable, Identifiable {
         self.contactCard = contactCard
         self.fileName = fileName
         self.fileSizeBytes = fileSizeBytes
+        self.linkPreview = linkPreview
+        self.deliveredAt = deliveredAt
+        self.readAt = readAt
     }
 }
 
@@ -818,6 +880,11 @@ public struct VCAppPreferences: Codable, Equatable, Sendable {
     public var lastBackupAt: String?
     public var faceIdAppLockEnabled: Bool?
     public var lowDataCallMode: Bool?
+    public var autoBackupSchedule: String?
+    public var lockedChatsSecretCode: String?
+    public var hideLockedChatsFolder: Bool?
+    public var passkeyRegistered: Bool?
+    public var defaultHdMedia: Bool?
 
     public init(
         language: String = "en",
@@ -837,7 +904,12 @@ public struct VCAppPreferences: Codable, Equatable, Sendable {
         twoStepPinEnabled: Bool = false,
         lastBackupAt: String? = nil,
         faceIdAppLockEnabled: Bool? = nil,
-        lowDataCallMode: Bool? = nil
+        lowDataCallMode: Bool? = nil,
+        autoBackupSchedule: String? = nil,
+        lockedChatsSecretCode: String? = nil,
+        hideLockedChatsFolder: Bool? = nil,
+        passkeyRegistered: Bool? = nil,
+        defaultHdMedia: Bool? = nil
     ) {
         self.language = language
         self.enterIsSend = enterIsSend
@@ -857,6 +929,11 @@ public struct VCAppPreferences: Codable, Equatable, Sendable {
         self.lastBackupAt = lastBackupAt
         self.faceIdAppLockEnabled = faceIdAppLockEnabled
         self.lowDataCallMode = lowDataCallMode
+        self.autoBackupSchedule = autoBackupSchedule
+        self.lockedChatsSecretCode = lockedChatsSecretCode
+        self.hideLockedChatsFolder = hideLockedChatsFolder
+        self.passkeyRegistered = passkeyRegistered
+        self.defaultHdMedia = defaultHdMedia
     }
 
     public static let `default` = VCAppPreferences()

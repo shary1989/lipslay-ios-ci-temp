@@ -126,6 +126,8 @@ private struct ThreadInlineRichContentView: View {
     let onOpenMedia: (String) -> Void
 
     @EnvironmentObject private var store: VelCallStore
+    @ObservedObject private var globalVoice = VelCallGlobalVoicePlayer.shared
+    @State private var showPollVotesSheet = false
     @State private var isPlayingVoice = false
     @State private var voiceProgressBars: Int = 9
     @State private var voicePlaybackSpeed: Float = 1.0
@@ -142,7 +144,16 @@ private struct ThreadInlineRichContentView: View {
                 locationView(location)
             } else if let contact = message.contactCard {
                 contactView(contact)
-            } else if message.voiceDurationSec > 0 || !message.waveform.isEmpty {
+            } else if message.kind == .videoNote || message.kind == .video,
+                      let vidURL = message.attachmentUrl ?? message.mediaUrls.first,
+                      !vidURL.isEmpty {
+                InlineVideoBubblePlayerView(
+                    urlString: vidURL,
+                    isCircularNote: message.kind == .videoNote,
+                    durationSec: message.voiceDurationSec,
+                    palette: palette
+                )
+            } else if message.kind == .voice || message.voiceDurationSec > 0 || !message.waveform.isEmpty {
                 voiceView()
             } else if message.fileName != nil {
                 documentView()
@@ -151,12 +162,52 @@ private struct ThreadInlineRichContentView: View {
             } else if !message.mediaUrls.isEmpty {
                 mediaGrid()
             } else if !message.text.isEmpty {
-                highlightedText(message.text)
+                VStack(alignment: .leading, spacing: 6) {
+                    if let lp = message.linkPreview, !lp.title.isEmpty {
+                        inlineLinkPreviewCard(lp)
+                    }
+                    highlightedText(message.text)
+                }
             } else {
                 Text(" ")
             }
         }
         .foregroundColor(message.isMine ? palette.textOnOut : palette.textPrimary)
+    }
+
+    @ViewBuilder
+    private func inlineLinkPreviewCard(_ lp: VCLinkPreview) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            if let img = lp.imageUrl, !img.isEmpty {
+                TurboCachedImage(urlString: img) {
+                    RoundedRectangle(cornerRadius: 8).fill(palette.surface2)
+                }
+                .frame(maxWidth: 220, maxHeight: 110)
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+            }
+            Text(lp.title)
+                .font(.caption.bold())
+                .lineLimit(2)
+            if let desc = lp.description, !desc.isEmpty {
+                Text(desc)
+                    .font(.caption2)
+                    .opacity(0.8)
+                    .lineLimit(2)
+            }
+            if let host = lp.domain ?? lp.siteName, !host.isEmpty {
+                Text(host)
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundColor(palette.gold)
+            }
+        }
+        .padding(8)
+        .frame(maxWidth: 228, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 10).fill(Color.black.opacity(0.14)))
+        .onTapGesture {
+            if let u = URL(string: lp.url) {
+                UIApplication.shared.open(u)
+            }
+        }
     }
     
     @ViewBuilder
@@ -254,6 +305,19 @@ private struct ThreadInlineRichContentView: View {
                 }
                 .buttonStyle(.plain)
             }
+            Button {
+                showPollVotesSheet = true
+            } label: {
+                Text(store.tr("view_votes"))
+                    .font(.caption.bold())
+                    .foregroundColor(palette.gold)
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 2)
+            }
+            .buttonStyle(.plain)
+        }
+        .sheet(isPresented: $showPollVotesSheet) {
+            PollVotesBreakdownSheet(poll: poll, palette: palette)
         }
     }
     
@@ -293,30 +357,7 @@ private struct ThreadInlineRichContentView: View {
     
     @ViewBuilder
     private func locationView(_ location: VCLocationPayload) -> some View {
-        Button {
-            VelCallHaptics.selection()
-            let q = location.label.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "Pin"
-            if let url = URL(string: "http://maps.apple.com/?ll=\(location.latitude),\(location.longitude)&q=\(q)") {
-                UIApplication.shared.open(url)
-            }
-        } label: {
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 6) {
-                    Image(systemName: "mappin.circle.fill")
-                        .font(.title3)
-                        .foregroundColor(palette.gold)
-                    Text(location.label).font(.caption.bold())
-                }
-                Text(String(format: "%.4f, %.4f · Open in Maps", location.latitude, location.longitude))
-                    .font(.caption2)
-                    .foregroundColor(palette.textSecondary)
-            }
-            .padding(10)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(palette.surface2)
-            .clipShape(RoundedRectangle(cornerRadius: 10))
-        }
-        .buttonStyle(.plain)
+        InteractiveLocationMapCard(payload: location, palette: palette)
     }
     
     @ViewBuilder
@@ -331,21 +372,38 @@ private struct ThreadInlineRichContentView: View {
                     Text(contact.phone).font(.caption)
                 }
             }
-            if !contact.phone.isEmpty {
+            HStack(spacing: 6) {
+                if !contact.phone.isEmpty {
+                    Button {
+                        VelCallHaptics.selection()
+                        Task {
+                            if let conv = await store.startChatWithPhone(name: contact.name, rawPhone: contact.phone) {
+                                store.activeThreadJumpConversation = conv
+                            }
+                        }
+                    } label: {
+                        Text("Message")
+                            .font(.caption.bold())
+                            .foregroundColor(palette.goldInk)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 5)
+                            .background(RoundedRectangle(cornerRadius: 8).fill(palette.goldSoft))
+                    }
+                    .buttonStyle(.plain)
+                }
                 Button {
                     VelCallHaptics.selection()
                     Task {
-                        if let conv = await store.startChatWithPhone(name: contact.name, rawPhone: contact.phone) {
-                            store.activeThreadJumpConversation = conv
-                        }
+                        let ok = await VelCallContactVCardHelper.saveToSystemContacts(card: contact)
+                        store.showToast(ok ? "Saved to iPhone Contacts" : "Contacts permission required")
                     }
                 } label: {
-                    Text("Message")
+                    Text(store.tr("save_to_contacts"))
                         .font(.caption.bold())
-                        .foregroundColor(palette.goldInk)
+                        .foregroundColor(palette.onGold)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 5)
-                        .background(RoundedRectangle(cornerRadius: 8).fill(palette.goldSoft))
+                        .background(RoundedRectangle(cornerRadius: 8).fill(palette.gold))
                 }
                 .buttonStyle(.plain)
             }
@@ -358,12 +416,24 @@ private struct ThreadInlineRichContentView: View {
     @ViewBuilder
     private func voiceView() -> some View {
         let bars = message.waveform.isEmpty ? Array(repeating: Float(0.45), count: 20) : Array(message.waveform.prefix(20))
+        let isGlobalActive = (globalVoice.activeMessageId == message.id)
+        let activePlaying = isGlobalActive ? globalVoice.isPlaying : isPlayingVoice
+        let activeBars = isGlobalActive
+            ? Int(round(globalVoice.progress * Double(bars.count)))
+            : voiceProgressBars
+        let activeSpeed = isGlobalActive ? globalVoice.playbackRate : voicePlaybackSpeed
+
         HStack(spacing: 10) {
             Button {
                 VelCallHaptics.light()
-                toggleVoicePlayback(barCount: max(1, bars.count))
+                if let urlStr = message.attachmentUrl, !urlStr.isEmpty {
+                    let chatTitle = store.conversations.first(where: { $0.id == message.conversationId })?.title ?? message.senderName
+                    globalVoice.togglePlay(message: message, chatTitle: chatTitle)
+                } else {
+                    toggleVoicePlayback(barCount: max(1, bars.count))
+                }
             } label: {
-                Image(systemName: isPlayingVoice ? "pause.fill" : "play.fill")
+                Image(systemName: activePlaying ? "pause.fill" : "play.fill")
                     .font(.system(size: 13, weight: .bold))
                     .foregroundColor(palette.onGold)
                     .frame(width: 34, height: 34)
@@ -373,9 +443,10 @@ private struct ThreadInlineRichContentView: View {
 
             VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 2.5) {
-                    ForEach(Array(bars.enumerated()), id: \.offset) { idx, value in
+                    ForEach(bars.indices, id: \.self) { idx in
+                        let value = bars[idx]
                         RoundedRectangle(cornerRadius: 1.5)
-                            .fill(idx < voiceProgressBars ? palette.gold : (message.isMine ? palette.textOnOut.opacity(0.45) : palette.textSecondary.opacity(0.45)))
+                            .fill(idx < activeBars ? palette.gold : (message.isMine ? palette.textOnOut.opacity(0.45) : palette.textSecondary.opacity(0.45)))
                             .frame(width: 3, height: max(5, CGFloat(value) * 20))
                     }
                 }
@@ -386,17 +457,21 @@ private struct ThreadInlineRichContentView: View {
 
             Button {
                 VelCallHaptics.selection()
-                if voicePlaybackSpeed == 1.0 {
-                    voicePlaybackSpeed = 1.5
-                } else if voicePlaybackSpeed == 1.5 {
-                    voicePlaybackSpeed = 2.0
+                if isGlobalActive {
+                    globalVoice.cycleSpeed()
                 } else {
-                    voicePlaybackSpeed = 1.0
+                    if voicePlaybackSpeed == 1.0 {
+                        voicePlaybackSpeed = 1.5
+                    } else if voicePlaybackSpeed == 1.5 {
+                        voicePlaybackSpeed = 2.0
+                    } else {
+                        voicePlaybackSpeed = 1.0
+                    }
+                    voicePlayer?.enableRate = true
+                    voicePlayer?.rate = voicePlaybackSpeed
                 }
-                voicePlayer?.enableRate = true
-                voicePlayer?.rate = voicePlaybackSpeed
             } label: {
-                Text(voicePlaybackSpeed == 1.0 ? "1x" : (voicePlaybackSpeed == 1.5 ? "1.5x" : "2x"))
+                Text(activeSpeed < 1.25 ? "1x" : (activeSpeed < 1.75 ? "1.5x" : "2x"))
                     .font(.system(size: 10, weight: .bold, design: .rounded))
                     .foregroundColor(palette.goldInk)
                     .padding(.horizontal, 7)
@@ -406,9 +481,6 @@ private struct ThreadInlineRichContentView: View {
             .buttonStyle(.plain)
         }
         .padding(.vertical, 2)
-        .onDisappear {
-            stopVoicePlayback()
-        }
     }
 
     private func toggleVoicePlayback(barCount: Int) {
@@ -1014,10 +1086,14 @@ public struct ThreadView: View {
             safetySheet
         }
         .sheet(isPresented: $showExportShare) {
-            ShareLink(item: exportText) {
-                Label("Share exported chat", systemImage: "square.and.arrow.up")
-                    .padding()
-            }
+            let mediaLinks = messages.compactMap { $0.attachmentUrl } + messages.flatMap { $0.mediaUrls }
+            ExportChatFormatSheet(
+                chatTitle: conversation.title,
+                transcript: exportText,
+                mediaURLs: mediaLinks,
+                palette: palette
+            )
+            .presentationDetents([.medium])
         }
         .sheet(isPresented: $showForwardPicker) {
             if let msg = selectedForwardMessage {
@@ -1026,7 +1102,8 @@ public struct ThreadView: View {
         }
         .sheet(isPresented: $showMessageInfo) {
             if let msg = selectedInfoMessage {
-                MessageInfoSheet(message: msg, store: store)
+                MessageInfoReceiptSheet(message: msg, palette: palette)
+                    .presentationDetents([.medium])
             }
         }
         .sheet(isPresented: $showDisappearingSheet) {
@@ -1864,10 +1941,16 @@ public struct ThreadView: View {
     }
     
     private func generateSafetyNumber() {
-        let pubA = String(conversation.peerId ?? 0)
-        let pubB = conversation.uuid
-        safetyNumber = VelCallE2EE.safetyNumber(pubA: pubA, pubB: pubB)
-        showSafetySheet = true
+        let myPair = VelCallE2EE.loadOrCreateIdentityKeyPair()
+        let peerId = conversation.peerId ?? 0
+        Task {
+            let remotePub = await VelCallAPI.shared.fetchPeerE2eePublicKey(peerId: peerId)
+            let peerMaterial = (remotePub?.isEmpty == false) ? remotePub! : "\(peerId)|\(conversation.uuid)"
+            await MainActor.run {
+                safetyNumber = VelCallE2EE.safetyNumber(pubA: myPair.publicKeyDerBase64, pubB: peerMaterial)
+                showSafetySheet = true
+            }
+        }
     }
     
     private func detectLinkPreview(in text: String) {
@@ -1880,32 +1963,15 @@ public struct ThreadView: View {
         }
         guard url.absoluteString != linkPreview?.urlString else { return }
         Task {
-            let result: Any? = await VelCallAPI.shared.fetchLinkPreview(url: url.absoluteString)
-            let preview = extractPreview(from: result, urlString: url.absoluteString)
+            guard let fetched = await VelCallAPI.shared.fetchLinkPreview(url: url.absoluteString) else { return }
             await MainActor.run {
-                self.linkPreview = preview
+                self.linkPreview = ThreadLinkPreview(
+                    title: fetched.title,
+                    description: fetched.description ?? (fetched.domain ?? ""),
+                    imageUrl: fetched.imageUrl,
+                    urlString: fetched.url
+                )
             }
         }
-    }
-    
-    private func extractPreview(from value: Any?, urlString: String) -> ThreadLinkPreview? {
-        guard let value = value else { return nil }
-        let mirror = Mirror(reflecting: value)
-        var title = ""
-        var description = ""
-        var imageUrl: String?
-        for child in mirror.children {
-            switch child.label {
-            case "title":
-                title = child.value as? String ?? ""
-            case "description", "desc":
-                description = child.value as? String ?? ""
-            case "imageUrl", "image":
-                imageUrl = child.value as? String
-            default:
-                break
-            }
-        }
-        return ThreadLinkPreview(title: title, description: description, imageUrl: imageUrl, urlString: urlString)
     }
 }

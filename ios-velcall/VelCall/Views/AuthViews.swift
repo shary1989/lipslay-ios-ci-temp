@@ -412,6 +412,25 @@ public struct AuthFlowView: View {
 
             Spacer()
 
+            if VelCallPasskeyManager.hasRegisteredPasskey {
+                Button {
+                    Task {
+                        if let session = await VelCallPasskeyManager.signInWithPasskey() {
+                            store.completeLogin(token: session.token, user: session.user)
+                        }
+                    }
+                } label: {
+                    Label(store.tr("passkey_login"), systemImage: "person.badge.key.fill")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundColor(palette.goldInk)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 50)
+                        .background(Capsule().fill(palette.goldSoft))
+                        .overlay(Capsule().stroke(palette.gold.opacity(0.6), lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+            }
+
             Button {
                 Task { await sendCode() }
             } label: {

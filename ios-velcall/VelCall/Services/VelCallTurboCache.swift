@@ -64,6 +64,7 @@ public actor VelCallLocalCache {
     }
 
     public func clearAll() {
+        VelCallSQLiteDatabase.shared.wipeAll()
         guard let items = try? FileManager.default.contentsOfDirectory(
             at: directoryURL,
             includingPropertiesForKeys: nil
@@ -88,18 +89,33 @@ public actor VelCallLocalCache {
         return total
     }
 
-    // MARK: - Typed Convenience Helpers
+    // MARK: - Typed Convenience Helpers (SQLite WAL Primary + Legacy JSON Migration)
     public func loadConversations() -> [VCConversation] {
-        load([VCConversation].self, key: "inbox_conversations") ?? []
+        let sqliteRows = VelCallSQLiteDatabase.shared.loadConversations()
+        if !sqliteRows.isEmpty { return sqliteRows }
+        let legacy = load([VCConversation].self, key: "inbox_conversations") ?? []
+        if !legacy.isEmpty {
+            VelCallSQLiteDatabase.shared.saveConversations(legacy)
+        }
+        return legacy
     }
     public func saveConversations(_ list: [VCConversation]) {
-        save(list, key: "inbox_conversations")
+        VelCallSQLiteDatabase.shared.saveConversations(list)
     }
     public func loadMessages(for conversationId: Int) -> [VCMessage] {
-        load([VCMessage].self, key: "messages_\(conversationId)") ?? []
+        let sqliteRows = VelCallSQLiteDatabase.shared.loadMessages(conversationId: conversationId)
+        if !sqliteRows.isEmpty { return sqliteRows }
+        let legacy = load([VCMessage].self, key: "messages_\(conversationId)") ?? []
+        if !legacy.isEmpty {
+            VelCallSQLiteDatabase.shared.saveMessages(conversationId: conversationId, messages: legacy)
+        }
+        return legacy
     }
     public func saveMessages(_ list: [VCMessage], for conversationId: Int) {
-        save(list, key: "messages_\(conversationId)")
+        VelCallSQLiteDatabase.shared.saveMessages(conversationId: conversationId, messages: list)
+    }
+    public func searchMessagesIndexed(query: String, limit: Int = 50) -> [VCMessage] {
+        VelCallSQLiteDatabase.shared.searchMessagesFTS(query: query, limit: limit)
     }
     public func clearMessages(for conversationId: Int) {
         remove(key: "messages_\(conversationId)")
@@ -273,6 +289,13 @@ public final class VelCallMediaCache: @unchecked Sendable {
     }
 
     // MARK: - Cached Media File URL
+
+    public func cachedFileURL(for remoteURLString: String) -> URL? {
+        if let url = URL(string: remoteURLString), url.isFileURL { return url }
+        let ext = URL(string: remoteURLString)?.pathExtension
+        let localURL = diskURL(for: remoteURLString, extension: ext)
+        return fileManager.fileExists(atPath: localURL.path) ? localURL : nil
+    }
 
     public func cachedMediaFileURL(for remoteURLString: String) async -> URL? {
         let ext = URL(string: remoteURLString)?.pathExtension

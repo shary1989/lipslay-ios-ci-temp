@@ -427,11 +427,77 @@ public struct TwoStepPinSettingsView: View {
                 }
                 .tint(palette.goldInk)
             }
+            Section(header: Text("Passkey & Locked Chats Secret Code")) {
+                Button {
+                    Task {
+                        if let me = store.currentUser, let tok = VelCallAPI.shared.token {
+                            let ok = await VelCallPasskeyManager.registerCurrentAccountAsPasskey(user: me, token: tok)
+                            if ok {
+                                store.prefs.passkeyRegistered = true
+                                store.savePreferences()
+                                store.showToast("Face ID Passkey registered in Keychain")
+                            }
+                        }
+                    }
+                } label: {
+                    HStack {
+                        Label(
+                            VelCallPasskeyManager.hasRegisteredPasskey ? "Passkey Active (Re-bind)" : "Register Face ID Passkey",
+                            systemImage: "person.badge.key.fill"
+                        )
+                        Spacer()
+                        if VelCallPasskeyManager.hasRegisteredPasskey {
+                            Image(systemName: "checkmark.seal.fill")
+                                .foregroundStyle(palette.online)
+                        }
+                    }
+                }
+
+                TextField(
+                    "Locked Chats Secret Code (e.g. #7788)",
+                    text: Binding(
+                        get: { store.prefs.lockedChatsSecretCode ?? "" },
+                        set: { val in
+                            store.prefs.lockedChatsSecretCode = val
+                            store.savePreferences()
+                        }
+                    )
+                )
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+
+                Toggle(
+                    isOn: Binding(
+                        get: { store.prefs.hideLockedChatsFolder ?? false },
+                        set: { val in
+                            store.prefs.hideLockedChatsFolder = val
+                            store.savePreferences()
+                        }
+                    )
+                ) {
+                    Label("Hide Locked Folder Until Secret Code Typed", systemImage: "eye.slash.fill")
+                }
+                .tint(palette.goldInk)
+
+                Toggle(
+                    isOn: Binding(
+                        get: { store.prefs.defaultHdMedia ?? false },
+                        set: { val in
+                            store.prefs.defaultHdMedia = val
+                            store.savePreferences()
+                        }
+                    )
+                ) {
+                    Label("Always Send Photos & Videos in HD", systemImage: "sparkles.tv")
+                }
+                .tint(palette.goldInk)
+            }
             Section(header: Text("End-to-End Encryption")) {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("60-Digit Safety Number")
+                    Text("60-Digit Safety Number (ECDH P-256 · Keychain)")
                         .font(.subheadline.weight(.semibold))
-                    Text(VelCallE2EE.safetyNumber(pubA: store.currentUser?.phone ?? "velcall-local", pubB: "velcall-cloud-p256"))
+                    let myPair = VelCallE2EE.loadOrCreateIdentityKeyPair()
+                    Text(VelCallE2EE.safetyNumber(pubA: myPair.publicKeyDerBase64, pubB: "velcall-cloud-p256"))
                         .font(.system(.caption, design: .monospaced))
                         .foregroundStyle(palette.textSecondary)
                         .textSelection(.enabled)
@@ -686,6 +752,48 @@ public struct EncryptedChatBackupView: View {
                 if let backupFileURL {
                     ShareLink(item: backupFileURL) {
                         Label("Share Backup File", systemImage: "square.and.arrow.up")
+                    }
+                }
+            }
+            Section("Automated iCloud Drive Schedule") {
+                Picker(
+                    store.tr("icloud_auto_backup"),
+                    selection: Binding(
+                        get: { store.prefs.autoBackupSchedule ?? "off" },
+                        set: { newVal in
+                            store.prefs.autoBackupSchedule = newVal
+                            store.savePreferences()
+                            if newVal != "off" {
+                                store.runScheduledICloudAutoBackupIfNeeded()
+                                store.showToast("Auto iCloud Backup: \(newVal.capitalized)")
+                            }
+                        }
+                    )
+                ) {
+                    Text("Off").tag("off")
+                    Text("Daily").tag("daily")
+                    Text("Weekly").tag("weekly")
+                    Text("Monthly").tag("monthly")
+                }
+
+                if let autoISO = UserDefaults.standard.string(forKey: "velcall.last_auto_backup_iso"), !autoISO.isEmpty {
+                    HStack {
+                        Text("Latest Auto-Snapshot")
+                        Spacer()
+                        Text(autoISO)
+                            .font(.caption)
+                            .foregroundStyle(palette.textSecondary)
+                    }
+                }
+
+                if VelCallICloudAutoBackupService.shared.readLatestAutoBackup() != nil {
+                    Button("Restore Latest iCloud Auto-Backup") {
+                        if let env = VelCallICloudAutoBackupService.shared.readLatestAutoBackup(),
+                           store.restoreBackupJSON(env) {
+                            store.showToast("Restored from iCloud Auto-Backup")
+                        } else {
+                            store.showToast("Unable to decrypt auto-backup")
+                        }
                     }
                 }
             }

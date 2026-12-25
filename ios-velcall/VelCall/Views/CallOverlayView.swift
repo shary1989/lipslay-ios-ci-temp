@@ -356,6 +356,7 @@ public struct CallOverlayView: View {
     @State private var isTorchOn = false
     @State private var showCallReactions = false
     @State private var floatingReaction: String? = nil
+    @StateObject private var rtc = VelCallWebRtcController()
     public let session: VCCallSession
 
     public init(session: VCCallSession) {
@@ -390,8 +391,17 @@ public struct CallOverlayView: View {
         ZStack {
             palette.bg.ignoresSafeArea()
 
+            // Live WebKit Hardware WebRTC Audio/Video & CoTURN PeerEngine (runs in both audio & video modes)
+            if !isIncoming && store.uitestInitialRoute == nil {
+                VelCallWebRtcStageView(controller: rtc, isGroup: false)
+                    .ignoresSafeArea()
+                    .opacity(isVideo && rtc.hasRemoteVideo ? 1 : 0.001)
+            }
+
             if isVideo {
-                remoteVideoStage
+                if !rtc.hasRemoteVideo {
+                    remoteVideoStage
+                }
             } else {
                 audioStage
             }
@@ -435,11 +445,29 @@ public struct CallOverlayView: View {
                         session: session,
                         isMuted: $store.isActiveCallMuted,
                         isSpeakerOn: $isSpeakerOn,
-                        onMuteChanged: { store.setActiveCallMuted($0) },
-                        toggleVideo: { store.toggleCallVideo() },
-                        flipCamera: { store.flipCallCamera() },
-                        toggleScreenShare: { store.toggleCallScreenShare() },
-                        endCall: { Task { await store.endActiveCall() } }
+                        onMuteChanged: { muted in
+                            store.setActiveCallMuted(muted)
+                            rtc.setMuted(muted)
+                        },
+                        toggleVideo: {
+                            store.toggleCallVideo()
+                            rtc.setVideoEnabled(store.activeCall?.isVideo ?? false)
+                        },
+                        flipCamera: {
+                            store.flipCallCamera()
+                            if store.activeCall?.isFrontCamera == true {
+                                isTorchOn = VelCallTorchController.setTorch(enabled: false)
+                            }
+                            rtc.flipCamera()
+                        },
+                        toggleScreenShare: {
+                            store.toggleCallScreenShare()
+                            rtc.setScreenSharing(store.activeCall?.isScreenSharing ?? false)
+                        },
+                        endCall: {
+                            rtc.teardown()
+                            Task { await store.endActiveCall() }
+                        }
                     )
                 }
             }
@@ -455,15 +483,32 @@ public struct CallOverlayView: View {
             if session.phase == "connected" || session.phase == "active" {
                 connectedDate = session.connectedAt ?? Date()
             }
+            rtc.onRemoteHangup = {
+                Task { await store.endActiveCall() }
+            }
+            if !isIncoming && store.uitestInitialRoute == nil {
+                rtc.start1to1(callId: session.id, isCaller: !session.isIncoming, isVideo: session.isVideo)
+            }
         }
         .onDisappear {
             if store.activeCall == nil && store.activeGroupCall == nil {
+                rtc.teardown()
                 VelCallAudioSession.deactivateCallAudio()
             }
         }
         .onChange(of: session.phase) { newPhase in
-            if (newPhase == "connected" || newPhase == "active") && connectedDate == nil {
-                connectedDate = session.connectedAt ?? Date()
+            if (newPhase == "connected" || newPhase == "active") {
+                if connectedDate == nil {
+                    connectedDate = session.connectedAt ?? Date()
+                }
+                if session.isIncoming && store.uitestInitialRoute == nil {
+                    rtc.start1to1(callId: session.id, isCaller: false, isVideo: session.isVideo)
+                }
+            }
+        }
+        .onChange(of: session.isFrontCamera) { isFront in
+            if isFront && isTorchOn {
+                isTorchOn = VelCallTorchController.setTorch(enabled: false)
             }
         }
     }
@@ -749,6 +794,9 @@ public struct GroupCallOverlayView: View {
     @State private var isGroupMuted = false
     @State private var isGroupVideoOn = true
     @State private var isHandRaised = false
+    @State private var isGroupScreenSharing = false
+    @State private var dynamicParticipants: [VCGroupCallParticipant] = []
+    @StateObject private var groupRtc = VelCallWebRtcController()
     public let room: VCGroupCallRoom
 
     public init(room: VCGroupCallRoom) {
@@ -842,12 +890,22 @@ public struct GroupCallOverlayView: View {
     }
 
     private var grid: some View {
-        LazyVGrid(
-            columns: [GridItem(.adaptive(minimum: 140), spacing: 12)],
-            spacing: 12
-        ) {
-            ForEach(room.participants) { participant in
-                GroupCallParticipantTile(participant: participant, palette: palette)
+        ZStack {
+            if store.uitestInitialRoute == nil {
+                VelCallWebRtcStageView(controller: groupRtc, isGroup: true)
+                    .frame(maxWidth: .infinity, minHeight: 180, maxHeight: 320)
+                    .opacity(groupRtc.hasRemoteVideo ? 1 : 0.001)
+            }
+            if !groupRtc.hasRemoteVideo {
+                let list = dynamicParticipants.isEmpty ? room.participants : dynamicParticipants
+                LazyVGrid(
+                    columns: [GridItem(.adaptive(minimum: 140), spacing: 12)],
+                    spacing: 12
+                ) {
+                    ForEach(list) { participant in
+                        GroupCallParticipantTile(participant: participant, palette: palette)
+                    }
+                }
             }
         }
     }
@@ -860,6 +918,7 @@ public struct GroupCallOverlayView: View {
             ) {
                 VelCallHaptics.light()
                 isGroupMuted.toggle()
+                groupRtc.setMuted(isGroupMuted)
             }
             CallControlButton(
                 icon: isGroupVideoOn ? "video.fill" : "video.slash.fill",
@@ -867,6 +926,7 @@ public struct GroupCallOverlayView: View {
             ) {
                 VelCallHaptics.light()
                 isGroupVideoOn.toggle()
+                groupRtc.setVideoEnabled(isGroupVideoOn)
             }
             CallControlButton(
                 icon: isHandRaised ? "hand.raised.fill" : "hand.raised",
@@ -876,9 +936,13 @@ public struct GroupCallOverlayView: View {
                 isHandRaised.toggle()
                 store.showToast(isHandRaised ? "✋ Hand raised" : "Hand lowered")
             }
-            CallControlButton(icon: "rectangle.on.rectangle.angled", tint: palette.textPrimary) {
+            CallControlButton(
+                icon: "rectangle.on.rectangle.angled",
+                tint: isGroupScreenSharing ? palette.gold : palette.textPrimary
+            ) {
                 VelCallHaptics.medium()
-                store.toggleCallScreenShare()
+                isGroupScreenSharing.toggle()
+                groupRtc.setScreenSharing(isGroupScreenSharing)
             }
             CallControlButton(icon: "doc.on.doc.fill", tint: palette.textPrimary) {
                 VelCallHaptics.selection()
@@ -887,6 +951,7 @@ public struct GroupCallOverlayView: View {
             }
             CallControlButton(icon: "phone.down.fill", tint: palette.danger) {
                 VelCallHaptics.warning()
+                groupRtc.teardown()
                 Task { await store.leaveActiveGroupCall() }
             }
         }
@@ -896,9 +961,20 @@ public struct GroupCallOverlayView: View {
         .overlay(Capsule().stroke(palette.hairline, lineWidth: 0.5))
         .onAppear {
             VelCallAudioSession.activateCallAudio(isVideo: isGroupVideoOn, speakerOn: true)
+            groupRtc.onGroupParticipantsUpdated = { updated in
+                dynamicParticipants = updated
+            }
+            if store.uitestInitialRoute == nil {
+                groupRtc.startGroupMesh(
+                    roomCode: room.code,
+                    myUserId: store.currentUser?.id ?? 1,
+                    isVideo: room.isVideo
+                )
+            }
         }
         .onDisappear {
             if store.activeCall == nil && store.activeGroupCall == nil {
+                groupRtc.teardown()
                 VelCallAudioSession.deactivateCallAudio()
             }
         }

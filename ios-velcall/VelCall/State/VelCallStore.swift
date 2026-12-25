@@ -173,6 +173,30 @@ public final class VelCallStore: ObservableObject {
             }
         }
 
+        VelCallVoipPushManager.shared.onTokenUpdated = { hex in
+            Task { await VelCallAPI.shared.registerVoipPushToken(hex) }
+        }
+        VelCallVoipPushManager.shared.onIncomingVoipCall = { [weak self] callId, callerName, isVideo, callerId, convId in
+            Task { @MainActor in
+                guard let self, self.activeCall == nil else { return }
+                self.pendingIncomingCallId = callId
+                self.incomingCallSeenAt = Date()
+                self.incomingCallBanner = VCCallSession(
+                    id: callId,
+                    peerId: callerId,
+                    conversationId: convId,
+                    peerName: callerName,
+                    isVideo: isVideo,
+                    isIncoming: true,
+                    phase: "incoming",
+                    connectedAt: nil,
+                    isCameraOn: isVideo,
+                    isFrontCamera: true,
+                    isScreenSharing: false
+                )
+            }
+        }
+
         #if DEBUG
         let args = ProcessInfo.processInfo.arguments
         if let uiTestIndex = args.firstIndex(of: "--uitest-screen"), uiTestIndex + 1 < args.count {
@@ -192,7 +216,7 @@ public final class VelCallStore: ObservableObject {
 
     private func hydrateSession() {
         let defaults = UserDefaults.standard
-        if let token = defaults.string(forKey: "velcall.token") ?? defaults.string(forKey: "velcall_ios_token"),
+        if let token = VelCallKeychainVault.migrateLegacyUserDefaultsIfNeeded(),
            !token.isEmpty {
             VelCallAPI.shared.token = token
             defaults.set(true, forKey: "velcall_onboarding_done")
@@ -218,7 +242,7 @@ public final class VelCallStore: ObservableObject {
            let savedComms = try? JSONDecoder().decode([VCCommunity].self, from: commData) {
             communities = savedComms
         }
-        if let accData = defaults.data(forKey: "velcall.saved_accounts.v1"),
+        if let accData = VelCallKeychainVault.readData(forKey: "velcall.saved_accounts.v1") ?? defaults.data(forKey: "velcall.saved_accounts.v1"),
            let accs = try? JSONDecoder().decode([VCSavedAccountSession].self, from: accData) {
             savedAccounts = accs
         }
@@ -263,6 +287,9 @@ public final class VelCallStore: ObservableObject {
             self.startIdleTicker()
             if self.isAuthenticated {
                 UIApplication.shared.registerForRemoteNotifications()
+                VelCallVoipPushManager.shared.start()
+                Task { await VelCallAPI.shared.publishMyE2eePublicKey() }
+                self.runScheduledICloudAutoBackupIfNeeded()
                 self.startIncomingCallPolling()
                 VelCallPusherSocket.shared.connect(bearerToken: VelCallAPI.shared.token, userId: self.currentUser?.id)
             }
@@ -334,9 +361,10 @@ public final class VelCallStore: ObservableObject {
         currentUser = user
         requiresTwoStepVerification = false
 
+        VelCallKeychainVault.saveString(token, forKey: "velcall.token")
         let defaults = UserDefaults.standard
-        defaults.set(token, forKey: "velcall.token")
-        defaults.set(token, forKey: "velcall_ios_token")
+        defaults.removeObject(forKey: "velcall.token")
+        defaults.removeObject(forKey: "velcall_ios_token")
         defaults.set(true, forKey: "velcall_onboarding_done")
         if let data = try? JSONEncoder().encode(user) {
             defaults.set(data, forKey: "velcall.currentUser")
@@ -369,6 +397,8 @@ public final class VelCallStore: ObservableObject {
             self.startIdleTicker()
             self.startIncomingCallPolling()
             UIApplication.shared.registerForRemoteNotifications()
+            VelCallVoipPushManager.shared.start()
+            await VelCallAPI.shared.publishMyE2eePublicKey()
             VelCallPusherSocket.shared.connect(bearerToken: token, userId: user.id)
         }
     }
@@ -379,7 +409,8 @@ public final class VelCallStore: ObservableObject {
         list.insert(VCSavedAccountSession(user: user, token: token), at: 0)
         savedAccounts = Array(list.prefix(5))
         if let data = try? JSONEncoder().encode(savedAccounts) {
-            UserDefaults.standard.set(data, forKey: "velcall.saved_accounts.v1")
+            VelCallKeychainVault.saveData(data, forKey: "velcall.saved_accounts.v1")
+            UserDefaults.standard.removeObject(forKey: "velcall.saved_accounts.v1")
         }
     }
 
@@ -393,7 +424,8 @@ public final class VelCallStore: ObservableObject {
     public func removeSavedAccount(_ userId: Int) {
         savedAccounts.removeAll { $0.user.id == userId }
         if let data = try? JSONEncoder().encode(savedAccounts) {
-            UserDefaults.standard.set(data, forKey: "velcall.saved_accounts.v1")
+            VelCallKeychainVault.saveData(data, forKey: "velcall.saved_accounts.v1")
+            UserDefaults.standard.removeObject(forKey: "velcall.saved_accounts.v1")
         }
     }
 
@@ -413,6 +445,8 @@ public final class VelCallStore: ObservableObject {
         idleRefreshTask?.cancel()
         idleRefreshTask = nil
         stopIncomingCallPolling()
+        VelCallGlobalVoicePlayer.shared.stop()
+        VelCallKeychainVault.delete(forKey: "velcall.token")
         VelCallAPI.shared.token = nil
         currentUser = nil
         requiresTwoStepVerification = false
@@ -903,8 +937,31 @@ public final class VelCallStore: ObservableObject {
         if let cIdx = conversations.firstIndex(where: { $0.id == conversationId }) {
             conversations[cIdx].disappearingSeconds = seconds
             let snap = conversations
-            Task { await VelCallLocalCache.shared.saveConversations(snap) }
+            Task {
+                await VelCallLocalCache.shared.saveConversations(snap)
+                await VelCallAPI.shared.setDisappearingTimer(conversationId: conversationId, seconds: seconds)
+            }
         }
+    }
+
+    public func runScheduledICloudAutoBackupIfNeeded() {
+        let sched = (prefs.autoBackupSchedule ?? "off").lowercased()
+        guard sched != "off", !sched.isEmpty else { return }
+        let minInterval: TimeInterval
+        switch sched {
+        case "daily": minInterval = 86_400
+        case "weekly": minInterval = 604_800
+        case "monthly": minInterval = 2_592_000
+        default: return
+        }
+        if let lastISO = UserDefaults.standard.string(forKey: "velcall.last_auto_backup_iso"),
+           let lastDate = ISO8601DateFormatter().date(from: lastISO),
+           Date().timeIntervalSince(lastDate) < minInterval {
+            return
+        }
+        let envelope = exportEncryptedBackupJSON()
+        guard !envelope.isEmpty else { return }
+        _ = try? VelCallICloudAutoBackupService.shared.writeEncryptedBackupToICloudOrDocuments(envelope: envelope)
     }
 
     public func sendPoll(conversationId: Int, question: String, options: [String], allowMultiple: Bool) async {
@@ -924,8 +981,17 @@ public final class VelCallStore: ObservableObject {
     public func votePoll(message: VCMessage, optionId: Int) async {
         let convId = message.conversationId
         guard message.id > 0 else { return }
+        let convUuid = conversations.first(where: { $0.id == convId })?.uuid
+        let optIdx = message.poll?.options.firstIndex(where: { $0.id == optionId }) ?? 0
         do {
-            try await VelCallAPI.shared.votePoll(conversationId: convId, messageId: message.id, optionId: optionId)
+            try await VelCallAPI.shared.votePoll(
+                conversationId: convId,
+                conversationUuid: convUuid,
+                messageId: message.id,
+                messageUuid: message.clientUuid,
+                optionId: optionId,
+                optionIndex: optIdx
+            )
             // Optimistic update
             if let idx = messagesByConv[convId]?.firstIndex(where: { $0.id == message.id }) {
                 if var poll = messagesByConv[convId]![idx].poll {
@@ -1285,6 +1351,9 @@ public final class VelCallStore: ObservableObject {
     public func flipCallCamera() {
         guard activeCall != nil else { return }
         activeCall?.isFrontCamera.toggle()
+        if activeCall?.isFrontCamera == true {
+            _ = VelCallTorchController.setTorch(enabled: false)
+        }
     }
 
     public func toggleCallScreenShare() {

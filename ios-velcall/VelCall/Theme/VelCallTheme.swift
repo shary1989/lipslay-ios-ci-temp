@@ -307,8 +307,17 @@ public struct LuxuryAvatarView: View {
         self.ringSeen = ringSeen
     }
 
+    public static func deterministicStableHash(_ text: String) -> Int {
+        var hash: UInt64 = 14695981039346656037
+        for byte in text.utf8 {
+            hash ^= UInt64(byte)
+            hash &*= 1099511628211
+        }
+        return Int(hash & 0x7FFF_FFFF)
+    }
+
     public var body: some View {
-        let id = userId != 0 ? userId : (name.hashValue & Int.max)
+        let id = userId != 0 ? userId : Self.deterministicStableHash(name)
         let hue = palette.senderHue(for: id)
         let gradient = LinearGradient(
             colors: [hue, hue.opacity(0.7)],

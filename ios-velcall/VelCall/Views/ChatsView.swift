@@ -5,6 +5,7 @@ public struct ChatsView: View {
     @EnvironmentObject private var store: VelCallStore
     @ObservedObject private var connectivity = VelCallConnectivityMonitor.shared
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     public let groupsOnly: Bool
 
@@ -16,6 +17,7 @@ public struct ChatsView: View {
     @State private var showBroadcastSheet: Bool = false
     @State private var showPINPrompt: Bool = false
     @State private var pinInput: String = ""
+    @State private var ipadSelectedConversation: VCConversation? = nil
 
     public init(groupsOnly: Bool = false) {
         self.groupsOnly = groupsOnly
@@ -103,8 +105,18 @@ public struct ChatsView: View {
         myStatusRing?.hasUnseen ?? false
     }
 
+    private var matchesSecretCode: Bool {
+        guard let secret = store.prefs.lockedChatsSecretCode?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !secret.isEmpty else {
+            return false
+        }
+        return searchText.trimmingCharacters(in: .whitespacesAndNewlines) == secret
+    }
+
     private var showsLockedRow: Bool {
-        !groupsOnly && filter != .locked && !lockedConversations.isEmpty
+        if matchesSecretCode && !lockedConversations.isEmpty { return true }
+        if store.prefs.hideLockedChatsFolder == true { return false }
+        return !groupsOnly && filter != .locked && !lockedConversations.isEmpty
     }
 
     private var showsArchivedRow: Bool {
@@ -114,46 +126,93 @@ public struct ChatsView: View {
     // MARK: - Body
 
     public var body: some View {
-        NavigationStack {
-            ZStack(alignment: .bottomTrailing) {
-                palette.bg.ignoresSafeArea()
-                VStack(spacing: 0) {
-                    topBar
-                    if !connectivity.isOnline || !store.pendingOutbox.isEmpty {
-                        networkStatusBanner
+        Group {
+            if horizontalSizeClass == .regular {
+                HStack(spacing: 0) {
+                    NavigationStack {
+                        inboxPaneBody
                     }
-                    listContent
+                    .frame(width: 375)
+
+                    Rectangle()
+                        .fill(palette.hairline)
+                        .frame(width: 0.5)
+                        .ignoresSafeArea()
+
+                    NavigationStack {
+                        if let selected = ipadSelectedConversation ?? displayedConversations.first {
+                            ThreadView(conversation: selected)
+                                .id(selected.id)
+                        } else {
+                            ZStack {
+                                palette.bg.ignoresSafeArea()
+                                VStack(spacing: 12) {
+                                    AtelierWaveMark()
+                                    Text(store.tr("chats"))
+                                        .font(.system(size: 18, weight: .semibold))
+                                        .foregroundColor(palette.textPrimary)
+                                    Text(store.tr("encryption_active"))
+                                        .font(.system(size: 13))
+                                        .foregroundColor(palette.textSecondary)
+                                }
+                            }
+                        }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
-                fab
-            }
-            .toolbar(.hidden, for: .navigationBar)
-            .sheet(isPresented: $showNewConversation) {
-                NewConversationSheet(palette: palette)
-                    .environmentObject(store)
-            }
-            .sheet(isPresented: $showArchivedSheet) {
-                ArchivedChatsSheetView(palette: palette)
-                    .environmentObject(store)
-            }
-            .sheet(isPresented: $showBroadcastSheet) {
-                BroadcastListsSheetView(palette: palette)
-                    .environmentObject(store)
-            }
-            .alert(store.tr("locked_chats"), isPresented: $showPINPrompt) {
-                TextField(store.tr("pin"), text: $pinInput)
-                    .keyboardType(.numberPad)
-                Button(store.tr("cancel"), role: .cancel) {
-                    pinInput = ""
+            } else {
+                NavigationStack {
+                    inboxPaneBody
                 }
-                Button(store.tr("unlock")) {
-                    submitPIN()
+            }
+        }
+    }
+
+    private var inboxPaneBody: some View {
+        ZStack(alignment: .bottomTrailing) {
+            palette.bg.ignoresSafeArea()
+            VStack(spacing: 0) {
+                topBar
+                if !connectivity.isOnline || !store.pendingOutbox.isEmpty {
+                    networkStatusBanner
                 }
-            } message: {
-                Text(store.tr("pin_prompt_message"))
+                listContent
             }
-            .task {
-                await initialLoad()
+            fab
+        }
+        .toolbar(.hidden, for: .navigationBar)
+        .sheet(isPresented: $showNewConversation) {
+            NewConversationSheet(palette: palette)
+                .environmentObject(store)
+        }
+        .sheet(isPresented: $showArchivedSheet) {
+            ArchivedChatsSheetView(palette: palette)
+                .environmentObject(store)
+        }
+        .sheet(isPresented: $showBroadcastSheet) {
+            BroadcastListsSheetView(palette: palette)
+                .environmentObject(store)
+        }
+        .alert(store.tr("locked_chats"), isPresented: $showPINPrompt) {
+            TextField(store.tr("pin"), text: $pinInput)
+                .keyboardType(.numberPad)
+            Button(store.tr("cancel"), role: .cancel) {
+                pinInput = ""
             }
+            Button(store.tr("unlock")) {
+                submitPIN()
+            }
+        } message: {
+            Text(store.tr("pin_prompt_message"))
+        }
+        .onChange(of: searchText) { _ in
+            if matchesSecretCode && !lockedConversations.isEmpty {
+                VelCallHaptics.success()
+                filter = .locked
+            }
+        }
+        .task {
+            await initialLoad()
         }
     }
 
@@ -468,10 +527,10 @@ public struct ChatsView: View {
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
                     .background(
-                        Capsule().fill(isActive ? Color.white.opacity(0.24) : palette.bg.opacity(0.45))
+                        Capsule().fill(isActive ? palette.onGold.opacity(0.16) : palette.bg.opacity(0.45))
                     )
             }
-            .foregroundColor(isActive ? Color.white : palette.textSecondary)
+            .foregroundColor(isActive ? palette.onGold : palette.textSecondary)
             .padding(.horizontal, 12)
             .frame(height: 34)
             .background(Capsule().fill(isActive ? palette.gold : palette.surface2))
@@ -653,7 +712,7 @@ public struct ChatsView: View {
             } label: {
                 Text(groupsOnly ? store.tr("new_group") : store.tr("new_chat"))
                     .font(.system(size: 14, weight: .semibold))
-                    .foregroundColor(Color.white)
+                    .foregroundColor(palette.onGold)
                     .padding(.horizontal, 22)
                     .frame(height: 42)
                     .background(Capsule().fill(palette.gold))
@@ -683,9 +742,21 @@ public struct ChatsView: View {
         return store.tr("no_chats_subtitle")
     }
 
+    @ViewBuilder
     private func conversationRow(_ conv: VCConversation) -> some View {
-        NavigationLink(destination: ThreadView(conversation: conv)) {
-            conversationRowContent(conv)
+        Group {
+            if horizontalSizeClass == .regular {
+                Button {
+                    VelCallHaptics.selection()
+                    ipadSelectedConversation = conv
+                } label: {
+                    conversationRowContent(conv)
+                }
+            } else {
+                NavigationLink(destination: ThreadView(conversation: conv)) {
+                    conversationRowContent(conv)
+                }
+            }
         }
         .buttonStyle(.plain)
         .listRowInsets(EdgeInsets())

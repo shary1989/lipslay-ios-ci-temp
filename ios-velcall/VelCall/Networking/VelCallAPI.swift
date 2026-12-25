@@ -156,31 +156,43 @@ public final class VelCallAPI: @unchecked Sendable {
         let boundary = "VelCallBoundary-\(UUID().uuidString.replacingOccurrences(of: "-", with: ""))"
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
-        req.timeoutInterval = 45
+        req.timeoutInterval = 120
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         req.setValue("velcall", forHTTPHeaderField: "X-App-Brand")
         req.setValue("customer", forHTTPHeaderField: "X-Lipslay-App")
         req.setValue("ios", forHTTPHeaderField: "X-App-Platform")
         req.setValue("1", forHTTPHeaderField: "X-App-Foreground")
         req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+        if let cid = fields["client_message_id"], !cid.isEmpty {
+            req.setValue(cid, forHTTPHeaderField: "X-Client-Message-Id")
+        }
         if let tok = token, !tok.isEmpty {
             req.setValue("Bearer \(tok)", forHTTPHeaderField: "Authorization")
         }
 
-        var body = Data()
-        for (k, v) in fields {
-            body.append("--\(boundary)\r\n".data(using: .utf8)!)
-            body.append("Content-Disposition: form-data; name=\"\(k)\"\r\n\r\n".data(using: .utf8)!)
-            body.append("\(v)\r\n".data(using: .utf8)!)
-        }
-        body.append("--\(boundary)\r\n".data(using: .utf8)!)
-        body.append("Content-Disposition: form-data; name=\"\(fileField)\"; filename=\"\(fileName)\"\r\n".data(using: .utf8)!)
-        body.append("Content-Type: \(mimeType)\r\n\r\n".data(using: .utf8)!)
-        body.append(fileData)
-        body.append("\r\n--\(boundary)--\r\n".data(using: .utf8)!)
-        req.httpBody = body
+        // Stream multipart body from a temporary disk file so large HD videos never bloat memory
+        let tempMultipartURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("velcall_mp_\(UUID().uuidString).tmp")
+        FileManager.default.createFile(atPath: tempMultipartURL.path, contents: nil)
+        defer { try? FileManager.default.removeItem(at: tempMultipartURL) }
 
-        let (data, resp) = try await session.data(for: req)
+        if let handle = try? FileHandle(forWritingTo: tempMultipartURL) {
+            for (k, v) in fields {
+                if let d = "--\(boundary)\r\nContent-Disposition: form-data; name=\"\(k)\"\r\n\r\n\(v)\r\n".data(using: .utf8) {
+                    handle.write(d)
+                }
+            }
+            if let header = "--\(boundary)\r\nContent-Disposition: form-data; name=\"\(fileField)\"; filename=\"\(fileName)\"\r\nContent-Type: \(mimeType)\r\n\r\n".data(using: .utf8) {
+                handle.write(header)
+            }
+            handle.write(fileData)
+            if let footer = "\r\n--\(boundary)--\r\n".data(using: .utf8) {
+                handle.write(footer)
+            }
+            try? handle.close()
+        }
+
+        let (data, resp) = try await session.upload(for: req, fromFile: tempMultipartURL)
         let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
         if code == 401 {
             if let tok = token, !tok.isEmpty { onUnauthorized?() }
@@ -450,15 +462,41 @@ public final class VelCallAPI: @unchecked Sendable {
         let replyId = intOf(m["reply_to_id"] ?? replyObj?["id"])
         let deleted = boolOf(m["deleted_for_everyone"] ?? m["is_deleted"])
 
+        var rawText = deleted ? "This message was deleted" : strOf(m["message"] ?? m["body"] ?? m["text"], fallback: "")
+        if !deleted, (rawText.hasPrefix("e2ee:v1:") || rawText.hasPrefix("e2ee:a1:")) {
+            let senderPub = (m["sender_public_key"] as? String) ?? cachedPeerPublicKey(for: senderId)
+            if let senderPub, !senderPub.isEmpty {
+                let myPair = VelCallE2EE.loadOrCreateIdentityKeyPair()
+                if let decrypted = try? VelCallE2EE.decryptAuto(privateKey: myPair.privateKey, peerPublicKeyBase64: senderPub, envelope: rawText) {
+                    rawText = decrypted
+                }
+            }
+        }
+
+        var parsedPreview: VCLinkPreview? = nil
+        if let lp = (m["link_preview"] as? [String: Any]) ?? ((m["meta"] as? [String: Any])?["link_preview"] as? [String: Any]) {
+            let lpTitle = strOf(lp["title"], fallback: "")
+            if !lpTitle.isEmpty {
+                parsedPreview = VCLinkPreview(
+                    url: strOf(lp["url"], fallback: ""),
+                    title: lpTitle,
+                    description: lp["description"] as? String,
+                    imageUrl: (lp["image"] as? String) ?? (lp["image_url"] as? String),
+                    siteName: lp["site_name"] as? String,
+                    domain: lp["domain"] as? String
+                )
+            }
+        }
+
         return VCMessage(
             id: id,
-            clientUuid: strOf(m["client_uuid"], fallback: "msg-\(id)"),
+            clientUuid: strOf(m["client_uuid"] ?? m["client_message_id"], fallback: "msg-\(id)"),
             conversationId: conversationId,
             senderId: senderId,
             senderName: senderName,
             isMine: senderId == myUserId,
             kind: kind,
-            text: deleted ? "This message was deleted" : strOf(m["message"] ?? m["body"] ?? m["text"], fallback: ""),
+            text: rawText,
             attachmentUrl: attachment,
             mediaUrls: mediaArr,
             createdAt: strOf(m["created_at"], fallback: ""),
@@ -467,7 +505,7 @@ public final class VelCallAPI: @unchecked Sendable {
             isFailed: false,
             isStarred: boolOf(m["is_starred"]),
             isPinned: boolOf(m["is_pinned"]),
-            isEdited: boolOf(m["is_edited"]),
+            isEdited: boolOf(m["is_edited"]) || (m["edited_at"] != nil && !(m["edited_at"] is NSNull)),
             isDeletedForEveryone: deleted,
             isViewOnce: kind == .viewOnce || boolOf(m["view_once"]),
             isViewOnceOpened: boolOf(m["view_once_opened"]),
@@ -475,7 +513,7 @@ public final class VelCallAPI: @unchecked Sendable {
             replyToId: replyId > 0 ? replyId : nil,
             replyToSender: replyObj.map { strOf($0["sender_name"], fallback: "Reply") },
             replyToPreview: replyObj.map { strOf($0["message"] ?? $0["text"], fallback: "") },
-            voiceDurationSec: intOf(m["voice_duration"] ?? m["duration_sec"]),
+            voiceDurationSec: intOf(m["voice_duration"] ?? m["duration_sec"] ?? m["duration"]),
             waveform: waveform,
             reactions: reactions,
             poll: pollPayload,
@@ -483,7 +521,10 @@ public final class VelCallAPI: @unchecked Sendable {
             location: locPayload,
             contactCard: contactPayload,
             fileName: m["file_name"] as? String,
-            fileSizeBytes: intOf(m["file_size"])
+            fileSizeBytes: intOf(m["file_size"]),
+            linkPreview: parsedPreview,
+            deliveredAt: m["delivered_at"] as? String,
+            readAt: m["read_at"] as? String
         )
     }
 
@@ -492,15 +533,32 @@ public final class VelCallAPI: @unchecked Sendable {
         text: String,
         replyToId: Int? = nil,
         clientUuid: String? = nil,
-        scheduledAt: String? = nil
+        scheduledAt: String? = nil,
+        peerId: Int? = nil
     ) async throws {
-        var body: [String: Any] = ["message": text]
+        var wireText = text
+        var senderPub: String? = nil
+        if let peerId, peerId > 0, let peerPub = cachedPeerPublicKey(for: peerId), !peerPub.isEmpty {
+            let myPair = VelCallE2EE.loadOrCreateIdentityKeyPair()
+            if let key = try? VelCallE2EE.deriveAndroidCompatibleKey(privateKey: myPair.privateKey, peerPublicKeyBase64: peerPub),
+               let sealed = try? VelCallE2EE.encryptAndroidCompatible(key: key, plaintext: text) {
+                wireText = sealed
+                senderPub = myPair.publicKeyDerBase64
+            }
+        }
+        var body: [String: Any] = ["message": wireText, "body": wireText]
+        if let senderPub { body["sender_public_key"] = senderPub }
         if let replyToId, replyToId > 0 { body["reply_to_id"] = replyToId }
-        if let clientUuid, !clientUuid.isEmpty { body["client_uuid"] = clientUuid }
+        if let clientUuid, !clientUuid.isEmpty {
+            body["client_uuid"] = clientUuid
+            body["client_message_id"] = clientUuid
+        }
         if let scheduledAt, !scheduledAt.isEmpty {
             _ = try await send("POST", path: "v1/plus/scheduled", body: [
                 "conversation_id": conversationId,
-                "message": text,
+                "body": wireText,
+                "send_at": scheduledAt,
+                "message": wireText,
                 "scheduled_at": scheduledAt
             ])
             return
@@ -509,14 +567,24 @@ public final class VelCallAPI: @unchecked Sendable {
     }
 
     public func editMessage(messageId: Int, text: String) async throws {
-        _ = try await send("PUT", path: "v1/chat/messages/\(messageId)", body: ["message": text])
+        let payload: [String: Any] = ["body": text, "message": text]
+        do {
+            _ = try await send("PUT", path: "v1/plus/messages/\(messageId)", body: payload)
+        } catch {
+            _ = try await send("PUT", path: "v1/chat/messages/\(messageId)", body: payload)
+        }
     }
 
     public func deleteMessage(messageId: Int, scope: String = "everyone") async throws {
+        let cleanScope = (scope == "me") ? "me" : "everyone"
         do {
-            _ = try await send("DELETE", path: "v1/plus/messages/\(messageId)", query: ["scope": scope])
+            _ = try await send("DELETE", path: "v1/plus/messages/\(messageId)", query: ["scope": cleanScope])
         } catch {
-            _ = try await send("DELETE", path: "v1/chat/messages/\(messageId)")
+            if cleanScope == "me" {
+                _ = try? await send("DELETE", path: "v1/chat/messages/\(messageId)", query: ["scope": "me"])
+            } else {
+                _ = try await send("DELETE", path: "v1/chat/messages/\(messageId)", query: ["scope": "everyone"])
+            }
         }
     }
 
@@ -542,14 +610,33 @@ public final class VelCallAPI: @unchecked Sendable {
     }
 
     public func pinMessage(conversationId: Int, messageId: Int?) async throws {
-        var body: [String: Any] = [:]
-        if let messageId { body["message_id"] = messageId } else { body["unpin"] = true }
-        _ = try await send("POST", path: "v1/chat/conversations/\(conversationId)/pin-message", body: body)
+        if let messageId, messageId > 0 {
+            do {
+                _ = try await send("POST", path: "v1/chat/conversations/\(conversationId)/pin", body: ["message_id": messageId])
+            } catch {
+                _ = try await send("POST", path: "v1/chat/conversations/\(conversationId)/pin-message", body: ["message_id": messageId])
+            }
+        } else {
+            do {
+                _ = try await send("DELETE", path: "v1/chat/conversations/\(conversationId)/pin")
+            } catch {
+                _ = try await send("POST", path: "v1/chat/conversations/\(conversationId)/pin-message", body: ["unpin": true])
+            }
+        }
     }
 
-    public func sendTyping(conversationId: Int, isRecording: Bool = false) async {
+    public func setDisappearingTimer(conversationId: Int, seconds: Int) async {
+        _ = try? await send("POST", path: "v1/plus/conversations/\(conversationId)/disappearing", body: [
+            "seconds": seconds,
+            "duration": seconds
+        ])
+    }
+
+    public func sendTyping(conversationId: Int, isTyping: Bool = true, isRecording: Bool = false) async {
         _ = try? await send("POST", path: "v1/chat/conversations/\(conversationId)/typing", body: [
-            "typing": true,
+            "is_typing": isTyping,
+            "is_recording": isRecording,
+            "typing": isTyping,
             "recording": isRecording
         ])
     }
@@ -567,7 +654,11 @@ public final class VelCallAPI: @unchecked Sendable {
         durationSec: Int = 0,
         waveform: [Float] = [],
         isViewOnce: Bool = false,
-        caption: String = ""
+        caption: String = "",
+        clientMessageId: String? = nil,
+        replyToId: Int? = nil,
+        replyToSender: String? = nil,
+        replyToText: String? = nil
     ) async throws {
         let safeWave = waveform.filter { $0.isFinite }.map { Double($0) }
         let waveJSON: String
@@ -577,22 +668,45 @@ public final class VelCallAPI: @unchecked Sendable {
         } else {
             waveJSON = "[]"
         }
+        let cid = (clientMessageId?.isEmpty == false) ? clientMessageId! : "ios-\(UUID().uuidString)"
         var fields: [String: String] = [
             "conversation_id": "\(conversationId)",
+            "client_message_id": cid,
             "kind": kind,
-            "duration_sec": "\(durationSec)",
+            "message": caption,
             "waveform": waveJSON,
             "view_once": isViewOnce ? "1" : "0"
         ]
-        if !caption.isEmpty { fields["message"] = caption }
-        _ = try await sendMultipart(
-            path: "v1/chat/media/upload",
-            fields: fields,
-            fileField: "file",
-            fileData: fileData,
-            fileName: fileName,
-            mimeType: mimeType
-        )
+        if durationSec > 0 {
+            fields["duration"] = "\(durationSec)"
+            fields["duration_sec"] = "\(durationSec)"
+            fields["duration_ms"] = "\(durationSec * 1000)"
+        }
+        if let replyToId, replyToId > 0 {
+            fields["reply_to_id"] = "\(replyToId)"
+            if let replyToSender, !replyToSender.isEmpty { fields["reply_to_sender"] = replyToSender }
+            if let replyToText, !replyToText.isEmpty { fields["reply_to_text"] = replyToText }
+        }
+        let partName = mimeType.lowercased().hasPrefix("image/") ? "image" : "attachment"
+        do {
+            _ = try await sendMultipart(
+                path: "v1/chat/conversations/\(conversationId)/messages",
+                fields: fields,
+                fileField: partName,
+                fileData: fileData,
+                fileName: fileName,
+                mimeType: mimeType
+            )
+        } catch {
+            _ = try await sendMultipart(
+                path: "v1/chat/media/upload",
+                fields: fields,
+                fileField: "file",
+                fileData: fileData,
+                fileName: fileName,
+                mimeType: mimeType
+            )
+        }
     }
 
     public func sendRichMessage(conversationId: Int, kind: String, payload: [String: Any]) async throws {
@@ -601,21 +715,82 @@ public final class VelCallAPI: @unchecked Sendable {
         _ = try await send("POST", path: "v1/plus/conversations/\(conversationId)/rich-message", body: body)
     }
 
-    public func votePoll(conversationId: Int, messageId: Int, optionId: Int) async throws {
-        _ = try await send("POST", path: "v1/plus/conversations/\(conversationId)/rich-message", body: [
-            "kind": "poll_vote",
-            "message_id": messageId,
-            "option_id": optionId
-        ])
+    public func votePoll(
+        conversationId: Int,
+        conversationUuid: String? = nil,
+        messageId: Int,
+        messageUuid: String? = nil,
+        optionId: Int,
+        optionIndex: Int = 0
+    ) async throws {
+        let convRef = (conversationUuid?.isEmpty == false && !(conversationUuid?.hasPrefix("chat.conversation.") ?? false))
+            ? conversationUuid!
+            : "\(conversationId)"
+        let msgRef = (messageUuid?.isEmpty == false && !(messageUuid?.hasPrefix("msg-") ?? false))
+            ? messageUuid!
+            : "\(messageId)"
+        do {
+            _ = try await send("POST", path: "messenger/conversations/\(convRef)/messages/\(msgRef)/vote", body: [
+                "option": optionIndex,
+                "option_index": optionIndex,
+                "option_id": optionId
+            ])
+        } catch {
+            _ = try await send("POST", path: "v1/plus/conversations/\(conversationId)/rich-message", body: [
+                "kind": "poll_vote",
+                "message_id": messageId,
+                "option": optionIndex,
+                "option_index": optionIndex,
+                "option_id": optionId
+            ])
+        }
     }
 
-    public func fetchLinkPreview(url: String) async -> (title: String, host: String)? {
+    public func fetchLinkPreview(url: String) async -> VCLinkPreview? {
+        if let res = try? await send("POST", path: "v1/plus/link-preview", body: ["url": url]) {
+            let p = (res["preview"] as? [String: Any]) ?? (res["data"] as? [String: Any]) ?? res
+            let title = strOf(p["title"], fallback: "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !title.isEmpty {
+                return VCLinkPreview(
+                    url: strOf(p["url"], fallback: url),
+                    title: title,
+                    description: (p["description"] as? String).flatMap { $0.isEmpty ? nil : $0 },
+                    imageUrl: ((p["image"] as? String) ?? (p["image_url"] as? String)).flatMap { $0.isEmpty ? nil : $0 },
+                    siteName: (p["site_name"] as? String).flatMap { $0.isEmpty ? nil : $0 },
+                    domain: (p["domain"] as? String) ?? URL(string: url)?.host
+                )
+            }
+        }
         guard let res = try? await send("GET", path: "v1/plus/link-preview", query: ["url": url]) else { return nil }
         let data = (res["data"] as? [String: Any]) ?? res
         let title = strOf(data["title"], fallback: "")
         guard !title.isEmpty else { return nil }
-        let host = URL(string: url)?.host ?? "velcall.com"
-        return (title, host)
+        return VCLinkPreview(
+            url: url,
+            title: title,
+            description: data["description"] as? String,
+            imageUrl: (data["image"] as? String) ?? (data["image_url"] as? String),
+            siteName: data["site_name"] as? String,
+            domain: URL(string: url)?.host ?? "velcall.com"
+        )
+    }
+
+    public func fetchStickersAndGifs(tab: String, query: String) async -> [VCStickerGifItem] {
+        guard let res = try? await send("GET", path: "v1/plus/stickers-gifs", query: ["tab": tab, "q": query]) else {
+            return []
+        }
+        let arr = (res["items"] as? [[String: Any]]) ?? (res["data"] as? [[String: Any]]) ?? []
+        return arr.compactMap { o in
+            let u = strOf(o["url"] ?? o["gif_url"], fallback: "")
+            guard !u.isEmpty else { return nil }
+            let defaultKind = tab.lowercased().hasPrefix("gif") ? "gif" : "sticker"
+            return VCStickerGifItem(
+                kind: strOf(o["kind"], fallback: defaultKind),
+                url: u,
+                label: strOf(o["label"] ?? o["title"], fallback: "Sticker"),
+                pack: strOf(o["pack"], fallback: "Atelier")
+            )
+        }
     }
 
     // MARK: - Turbo Status 2.0
@@ -664,50 +839,84 @@ public final class VelCallAPI: @unchecked Sendable {
         }
     }
 
-    public func postTextStatus(text: String, bgHex: String, fontIndex: Int) async throws {
-        _ = try await send("POST", path: "messenger/status", body: [
+    public func postTextStatus(text: String, bgHex: String, fontIndex: Int, privacy: String = "contacts") async throws {
+        let payload: [String: Any] = [
+            "type": "text",
             "kind": "text",
+            "body": text,
             "text": text,
+            "bg_color": bgHex,
             "bg_hex": bgHex,
-            "font_index": fontIndex
-        ])
+            "font_style": "\(fontIndex)",
+            "font_index": fontIndex,
+            "privacy": privacy
+        ]
+        do {
+            _ = try await send("POST", path: "messenger/status-feed", body: payload)
+        } catch {
+            _ = try await send("POST", path: "messenger/status", body: payload)
+        }
     }
 
-    public func postMediaStatus(fileData: Data, fileName: String, mimeType: String, caption: String) async throws {
-        let kind = mimeType.lowercased().hasPrefix("video/") ? "video" : "image"
-        _ = try await sendMultipart(
-            path: "messenger/status",
-            fields: ["kind": kind, "caption": caption],
-            fileField: "file",
-            fileData: fileData,
-            fileName: fileName,
-            mimeType: mimeType
-        )
+    public func postMediaStatus(fileData: Data, fileName: String, mimeType: String, caption: String, privacy: String = "contacts") async throws {
+        let low = mimeType.lowercased()
+        let kind = low.hasPrefix("video/") ? "video" : (low.hasPrefix("audio/") ? "voice" : "image")
+        let fields = ["kind": kind, "type": kind, "caption": caption, "privacy": privacy]
+        do {
+            _ = try await sendMultipart(
+                path: "messenger/status-feed",
+                fields: fields,
+                fileField: "file",
+                fileData: fileData,
+                fileName: fileName,
+                mimeType: mimeType
+            )
+        } catch {
+            _ = try await sendMultipart(
+                path: "messenger/status",
+                fields: fields,
+                fileField: "file",
+                fileData: fileData,
+                fileName: fileName,
+                mimeType: mimeType
+            )
+        }
     }
 
     public func markStatusViewed(slideId: String) async {
-        _ = try? await send("POST", path: "messenger/status/\(slideId)/view", body: [:])
+        if (try? await send("POST", path: "messenger/status-feed/\(slideId)/view", body: [:])) == nil {
+            _ = try? await send("POST", path: "messenger/status/\(slideId)/view", body: [:])
+        }
     }
 
     public func fetchStatusViewers(slideId: String) async -> [VCStatusViewerEntry] {
-        guard let res = try? await send("GET", path: "messenger/status/\(slideId)/viewers") else { return [] }
+        let res = (try? await send("GET", path: "messenger/status-feed/\(slideId)/viewers"))
+            ?? (try? await send("GET", path: "messenger/status/\(slideId)/viewers"))
+        guard let res else { return [] }
         let arr = (res["viewers"] as? [[String: Any]]) ?? (res["data"] as? [[String: Any]]) ?? []
         return arr.enumerated().map { idx, v in
             VCStatusViewerEntry(
                 id: strOf(v["id"], fallback: "v-\(idx)"),
                 name: strOf(v["name"] ?? v["user_name"], fallback: "VelCall Contact"),
                 viewedAt: strOf(v["viewed_at"], fallback: "Recently"),
-                reaction: v["reaction"] as? String
+                reaction: (v["emoji"] as? String) ?? (v["reaction"] as? String)
             )
         }
     }
 
     public func reactStatus(slideId: String, emoji: String) async {
-        _ = try? await send("POST", path: "messenger/status/\(slideId)/react", body: ["reaction": emoji])
+        let body: [String: Any] = ["emoji": emoji, "reaction": emoji]
+        if (try? await send("POST", path: "messenger/status-feed/\(slideId)/react", body: body)) == nil {
+            _ = try? await send("POST", path: "messenger/status/\(slideId)/react", body: body)
+        }
     }
 
     public func deleteStatus(slideId: String) async throws {
-        _ = try await send("DELETE", path: "messenger/status/\(slideId)")
+        do {
+            _ = try await send("DELETE", path: "messenger/status-feed/\(slideId)")
+        } catch {
+            _ = try await send("DELETE", path: "messenger/status/\(slideId)")
+        }
     }
 
     // MARK: - Contacts Match (1,500 chunked + fallback chain)
@@ -847,7 +1056,12 @@ public final class VelCallAPI: @unchecked Sendable {
     }
 
     public func fetchCallHistory() async throws -> [VCCallLogItem] {
-        let res = try await send("GET", path: "call-history")
+        let res: [String: Any]
+        if let primary = try? await send("GET", path: "v1/messenger/call-history") {
+            res = primary
+        } else {
+            res = try await send("GET", path: "call-history")
+        }
         let arr = (res["calls"] as? [[String: Any]]) ?? (res["data"] as? [[String: Any]]) ?? []
         return arr.enumerated().map { idx, c in
             let peer = c["peer"] as? [String: Any]
@@ -913,6 +1127,83 @@ public final class VelCallAPI: @unchecked Sendable {
 
     public func leaveGroupCall(roomId: String) async {
         _ = try? await send("POST", path: "v1/plus/group-calls/\(roomId)/leave", body: [:])
+    }
+
+    // MARK: - Real WebRTC 1:1 & Group Mesh Signaling (100% Parity with Android MessengerCallEngine & GroupCallEngine)
+    public func fetchRtcIceServersJSON() async -> String {
+        let fallback = "[{\"urls\":[\"stun:stun.l.google.com:19302\",\"stun:stun1.l.google.com:19302\"]}]"
+        let res = (try? await send("GET", path: "messenger/rtc-config"))
+            ?? (try? await send("GET", path: "v1/calls/ice-servers"))
+        guard let res else { return fallback }
+        let servers = (res["ice_servers"] as? [[String: Any]])
+            ?? ((res["data"] as? [String: Any])?["ice_servers"] as? [[String: Any]])
+            ?? []
+        guard !servers.isEmpty,
+              let data = try? JSONSerialization.data(withJSONObject: servers),
+              let json = String(data: data, encoding: .utf8) else {
+            return fallback
+        }
+        return json
+    }
+
+    public func postCallSignal(callId: String, payload: [String: Any]) async {
+        _ = try? await send("POST", path: "messenger/calls/\(callId)/signal", body: payload)
+    }
+
+    public func pollCallSignals(callId: String, since: Int) async -> [String: Any]? {
+        try? await send("GET", path: "messenger/calls/\(callId)/signals", query: ["since": "\(since)"])
+    }
+
+    public func joinGroupCallRtc(roomCode: String, userId: Int, video: Bool) async -> [String: Any]? {
+        try? await send("POST", path: "v1/plus/group-calls/\(roomCode)/join", body: [
+            "user_id": userId,
+            "video": video
+        ])
+    }
+
+    public func pollGroupCallRtc(roomCode: String, sinceSeq: Int) async -> [String: Any]? {
+        try? await send("GET", path: "v1/plus/group-calls/\(roomCode)/poll", query: ["since_seq": "\(sinceSeq)"])
+    }
+
+    public func postGroupCallSignals(roomCode: String, signals: [[String: Any]]) async {
+        guard !signals.isEmpty else { return }
+        _ = try? await send("POST", path: "v1/plus/group-calls/\(roomCode)/signal", body: ["signals": signals])
+    }
+
+    // MARK: - E2EE Public Key Directory & PushKit VoIP Registration
+    public func publishMyE2eePublicKey() async {
+        let pair = VelCallE2EE.loadOrCreateIdentityKeyPair()
+        _ = try? await send("POST", path: "v1/plus/security/e2ee-key", body: [
+            "public_key": pair.publicKeyDerBase64,
+            "public_key_x963": pair.publicKeyX963Base64,
+            "algorithm": "ECDH-P256-AES256-GCM"
+        ])
+    }
+
+    public func fetchPeerE2eePublicKey(peerId: Int) async -> String? {
+        guard peerId > 0 else { return nil }
+        if let cached = cachedPeerPublicKey(for: peerId) { return cached }
+        guard let res = try? await send("GET", path: "v1/plus/security/e2ee-key/\(peerId)") else { return nil }
+        let data = (res["data"] as? [String: Any]) ?? res
+        let pub = ((data["public_key"] as? String) ?? (data["public_key_x963"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !pub.isEmpty else { return nil }
+        VelCallKeychainVault.saveString(pub, forKey: "velcall.e2ee.peer.\(peerId)")
+        return pub
+    }
+
+    public func cachedPeerPublicKey(for peerId: Int) -> String? {
+        guard peerId > 0 else { return nil }
+        return VelCallKeychainVault.readString(forKey: "velcall.e2ee.peer.\(peerId)")
+    }
+
+    public func registerVoipPushToken(_ token: String) async {
+        _ = try? await send("POST", path: "device-token", body: [
+            "device_token": token,
+            "voip_token": token,
+            "token": token,
+            "platform": "ios_voip",
+            "app": "velcall"
+        ])
     }
 
     // MARK: - Channels & Communities

@@ -284,25 +284,23 @@ public struct RichMessageContentView: View {
 
     // MARK: - Video Note
     private var videoNoteView: some View {
-        ZStack {
-            Circle()
-                .fill(palette.surface2)
-                .frame(width: 200, height: 200)
-            if let url = message.attachmentUrl ?? message.mediaUrls.first {
-                TurboCachedImage(urlString: url, placeholder: { Circle().fill(palette.surface2) })
-                    .frame(width: 200, height: 200)
-                    .clipShape(Circle())
+        Group {
+            if let url = message.attachmentUrl ?? message.mediaUrls.first, !url.isEmpty {
+                InlineVideoBubblePlayerView(
+                    urlString: url,
+                    isCircularNote: true,
+                    durationSec: message.voiceDurationSec,
+                    palette: palette
+                )
             } else {
-                Image(systemName: "video")
-                    .font(.system(size: 48))
-                    .foregroundColor(palette.textTertiary)
+                ZStack {
+                    Circle().fill(palette.surface2).frame(width: 200, height: 200)
+                    Image(systemName: "video.fill")
+                        .font(.system(size: 40))
+                        .foregroundColor(palette.gold)
+                    Circle().stroke(palette.gold, lineWidth: 2).frame(width: 200, height: 200)
+                }
             }
-            Circle()
-                .stroke(palette.gold, lineWidth: 2)
-                .frame(width: 200, height: 200)
-            Image(systemName: "play.circle.fill")
-                .font(.system(size: 50))
-                .foregroundColor(palette.gold)
         }
     }
 
@@ -445,71 +443,64 @@ public struct RichMessageContentView: View {
     }
 
     // MARK: - Location
+    @ViewBuilder
     private var locationView: some View {
-        HStack(spacing: 12) {
-            Image(systemName: "mappin.circle.fill")
-                .font(.title2)
-                .foregroundColor(palette.pink)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(message.location?.label ?? "Location")
-                    .font(.footnote.weight(.medium))
-                    .foregroundColor(palette.textPrimary)
-                if let lat = message.location?.latitude, let lon = message.location?.longitude {
-                    Text("\(lat), \(lon)")
-                        .font(.caption2)
-                        .foregroundColor(palette.textTertiary)
-                    Button(action: {
-                        let urlString = "http://maps.apple.com/?ll=\(lat),\(lon)&q=\(message.location?.label.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "")"
-                        if let url = URL(string: urlString) {
-                            UIApplication.shared.open(url)
-                        }
-                    }) {
-                        Text("Open in Apple Maps")
-                            .font(.caption.weight(.semibold))
-                            .foregroundColor(palette.blue)
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            Spacer()
+        if let loc = message.location {
+            InteractiveLocationMapCard(payload: loc, palette: palette)
         }
-        .padding(8)
-        .background(RoundedRectangle(cornerRadius: 10).fill(palette.surface2.opacity(0.5)))
     }
 
     // MARK: - Contact
     private var contactView: some View {
-        HStack(spacing: 12) {
-            LuxuryAvatarView(
-                name: message.contactCard?.name ?? "Contact",
-                size: 44,
-                isOnline: false,
-                palette: palette,
-                userId: 0,
-                avatarUrl: nil,
-                hasRing: false,
-                ringSeen: false
-            )
-            VStack(alignment: .leading, spacing: 2) {
-                Text(message.contactCard?.name ?? "Contact")
-                    .font(.footnote.weight(.semibold))
-                    .foregroundColor(palette.textPrimary)
-                if let phone = message.contactCard?.phone {
-                    Text(phone)
-                        .font(.caption2)
-                        .foregroundColor(palette.textSecondary)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 12) {
+                LuxuryAvatarView(
+                    name: message.contactCard?.name ?? "Contact",
+                    size: 44,
+                    isOnline: false,
+                    palette: palette,
+                    userId: 0,
+                    avatarUrl: nil,
+                    hasRing: false,
+                    ringSeen: false
+                )
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(message.contactCard?.name ?? "Contact")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundColor(palette.textPrimary)
+                    if let phone = message.contactCard?.phone {
+                        Text(phone)
+                            .font(.caption2)
+                            .foregroundColor(palette.textSecondary)
+                    }
                 }
-            }
-            Spacer()
-            Button(action: {
-                if let phone = message.contactCard?.phone, let url = URL(string: "sms:\(phone)") {
-                    UIApplication.shared.open(url)
+                Spacer()
+                Button(action: {
+                    if let phone = message.contactCard?.phone, let url = URL(string: "sms:\(phone)") {
+                        UIApplication.shared.open(url)
+                    }
+                }) {
+                    Image(systemName: "message.fill")
+                        .foregroundColor(palette.gold)
                 }
-            }) {
-                Image(systemName: "message.fill")
-                    .foregroundColor(palette.gold)
+                .buttonStyle(.plain)
             }
-            .buttonStyle(.plain)
+            if let card = message.contactCard {
+                Button {
+                    Task {
+                        let ok = await VelCallContactVCardHelper.saveToSystemContacts(card: card)
+                        store.showToast(ok ? "Saved to iPhone Contacts" : "Contacts permission required")
+                    }
+                } label: {
+                    Text(store.tr("save_to_contacts"))
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(palette.goldInk)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 6)
+                        .background(Capsule().fill(palette.goldSoft))
+                }
+                .buttonStyle(.plain)
+            }
         }
         .padding(8)
         .background(RoundedRectangle(cornerRadius: 10).fill(palette.surface2.opacity(0.5)))
@@ -623,88 +614,120 @@ private struct WaveformView: View {
     }
 }
 
-// MARK: - StickerAndGifPickerSheet
+// MARK: - StickerAndGifPickerSheet (Live v1/plus/stickers-gifs API + Pack Chips + Offline Fallback)
 public struct StickerAndGifPickerSheet: View {
     public let onSelectSticker: (String) -> Void
 
     @Environment(\.colorScheme) private var colorScheme
     @State private var selectedTab = 0
+    @State private var searchQuery: String = ""
+    @State private var selectedPack: String = "All"
+    @State private var remoteItems: [VCStickerGifItem] = []
     private var palette: VelCallPalette { VelCallPalette.forScheme(colorScheme) }
+
+    private let packFilters = ["All", "Atelier", "Arabic/Urdu", "Daily"]
+    private let fallbackItems: [VCStickerGifItem] = [
+        VCStickerGifItem(kind: "sticker", url: "emoji:❤️", label: "Love", pack: "Atelier"),
+        VCStickerGifItem(kind: "sticker", url: "emoji:🔥", label: "Fire", pack: "Atelier"),
+        VCStickerGifItem(kind: "sticker", url: "emoji:👑", label: "Crown", pack: "Atelier"),
+        VCStickerGifItem(kind: "sticker", url: "emoji:💎", label: "Diamond", pack: "Atelier"),
+        VCStickerGifItem(kind: "sticker", url: "emoji:🙏", label: "Salam", pack: "Arabic/Urdu"),
+        VCStickerGifItem(kind: "sticker", url: "emoji:🙌", label: "Shukran", pack: "Arabic/Urdu"),
+        VCStickerGifItem(kind: "sticker", url: "emoji:👋", label: "Marhaba", pack: "Arabic/Urdu"),
+        VCStickerGifItem(kind: "sticker", url: "emoji:🎉", label: "Mabrook", pack: "Daily"),
+        VCStickerGifItem(kind: "gif", url: "emoji:🥂", label: "Cheers", pack: "Atelier"),
+        VCStickerGifItem(kind: "gif", url: "emoji:✨", label: "Sparkle", pack: "Daily"),
+        VCStickerGifItem(kind: "gif", url: "emoji:🌊", label: "Wave", pack: "Daily"),
+        VCStickerGifItem(kind: "gif", url: "emoji:🎯", label: "Bullseye", pack: "Daily")
+    ]
 
     public init(onSelectSticker: @escaping (String) -> Void) {
         self.onSelectSticker = onSelectSticker
     }
 
+    private var filteredItems: [VCStickerGifItem] {
+        let wantKind = selectedTab == 0 ? "sticker" : "gif"
+        let source = remoteItems.isEmpty ? fallbackItems.filter { $0.kind == wantKind } : remoteItems
+        return source.filter { item in
+            let packOk = (selectedPack == "All") || (item.pack.caseInsensitiveCompare(selectedPack) == .orderedSame)
+            let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+            let queryOk = q.isEmpty || item.label.localizedCaseInsensitiveContains(q) || item.pack.localizedCaseInsensitiveContains(q)
+            return packOk && queryOk
+        }
+    }
+
     public var body: some View {
-        VStack(spacing: 0) {
+        VStack(spacing: 10) {
             Picker("", selection: $selectedTab) {
                 Text("Stickers").tag(0)
                 Text("GIFs").tag(1)
             }
             .pickerStyle(.segmented)
-            .padding()
+            .padding(.horizontal)
+            .padding(.top, 14)
 
-            if selectedTab == 0 {
-                stickerGrid
-            } else {
-                gifGrid
+            TextField("Search stickers & GIFs…", text: $searchQuery)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 9)
+                .background(RoundedRectangle(cornerRadius: 12).fill(palette.surface2))
+                .padding(.horizontal)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(packFilters, id: \.self) { pack in
+                        let active = selectedPack == pack
+                        Button {
+                            selectedPack = pack
+                        } label: {
+                            Text(pack)
+                                .font(.caption.weight(.semibold))
+                                .foregroundColor(active ? palette.onGold : palette.textSecondary)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 6)
+                                .background(Capsule().fill(active ? palette.gold : palette.surface2))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal)
             }
-            Spacer()
+
+            ScrollView {
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 4), spacing: 10) {
+                    ForEach(filteredItems) { item in
+                        Button {
+                            let value = item.url.hasPrefix("emoji:") ? String(item.url.dropFirst(6)) : item.url
+                            onSelectSticker(value)
+                        } label: {
+                            VStack(spacing: 4) {
+                                if item.url.hasPrefix("emoji:") {
+                                    Text(String(item.url.dropFirst(6)))
+                                        .font(.system(size: 36))
+                                        .frame(width: 72, height: 72)
+                                        .background(RoundedRectangle(cornerRadius: 12).fill(palette.surface2))
+                                } else {
+                                    TurboCachedImage(urlString: item.url, placeholder: { RoundedRectangle(cornerRadius: 12).fill(palette.surface2) })
+                                        .frame(width: 72, height: 72)
+                                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                                }
+                                Text(item.label)
+                                    .font(.caption2)
+                                    .foregroundColor(palette.textSecondary)
+                                    .lineLimit(1)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal)
+                .padding(.bottom, 18)
+            }
         }
         .background(palette.bg.ignoresSafeArea())
         .presentationDetents([.medium, .large])
-    }
-
-    private var stickerGrid: some View {
-        let packs: [[String]] = [
-            ["❤️", "🔥", "👑", "💎", "🎉", "🥂"],
-            ["👍", "🙏", "😢", "😮", "😡", "😍"],
-            ["🐆", "🖤", "✨", "⚡️", "🌹", "🎯"]
-        ]
-        return ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                ForEach(packs.indices, id: \.self) { packIdx in
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("Pack \(packIdx + 1)")
-                            .font(.caption.weight(.semibold))
-                            .foregroundColor(palette.textSecondary)
-                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 6), spacing: 8) {
-                            ForEach(packs[packIdx], id: \.self) { sticker in
-                                Button {
-                                    onSelectSticker(sticker)
-                                } label: {
-                                    Text(sticker)
-                                        .font(.system(size: 32))
-                                        .frame(width: 52, height: 52)
-                                        .background(Circle().fill(palette.surface2))
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                    }
-                }
-            }
-            .padding()
-        }
-    }
-
-    private var gifGrid: some View {
-        let gifEmojis = ["🎬", "🎭", "🎪", "🎨", "🎯", "🎲", "🎸", "🎺", "🎻", "🎼", "🎧", "🎤"]
-        return ScrollView {
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 4), spacing: 8) {
-                ForEach(gifEmojis, id: \.self) { gif in
-                    Button {
-                        onSelectSticker(gif)
-                    } label: {
-                        Text(gif)
-                            .font(.system(size: 42))
-                            .frame(width: 76, height: 76)
-                            .background(RoundedRectangle(cornerRadius: 12).fill(palette.surface2))
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .padding()
+        .task(id: "\(selectedTab)|\(searchQuery)") {
+            let tab = selectedTab == 0 ? "stickers" : "gifs"
+            remoteItems = await VelCallAPI.shared.fetchStickersAndGifs(tab: tab, query: searchQuery)
         }
     }
 }
@@ -720,6 +743,8 @@ public struct AttachmentTraySheet: View {
 
     @State private var activeMode: AttachmentTrayMode?
     @State private var showDocumentImporter = false
+    @State private var showDocumentScanner = false
+    @State private var studioPreviewImage: UIImage?
     @State private var photoItem: PhotosPickerItem?
     @State private var videoItem: PhotosPickerItem?
     @State private var pollQuestion = ""
@@ -791,12 +816,76 @@ public struct AttachmentTraySheet: View {
                         }
                         .buttonStyle(.plain)
                     }
+
+                    if DocumentScannerSheet.isSupported {
+                        Button {
+                            VelCallHaptics.selection()
+                            showDocumentScanner = true
+                        } label: {
+                            VStack(spacing: 8) {
+                                Image(systemName: "doc.viewfinder.fill")
+                                    .font(.title2)
+                                    .foregroundColor(palette.gold)
+                                Text(store.tr("scan_document"))
+                                    .font(.caption2)
+                                    .foregroundColor(palette.textSecondary)
+                                    .lineLimit(1)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 12)
+                            .background(RoundedRectangle(cornerRadius: 12).fill(palette.surface2))
+                        }
+                        .buttonStyle(.plain)
+                    }
                 }
                 .padding()
             }
         }
         .background(palette.bg.ignoresSafeArea())
         .presentationDetents([.medium, .large])
+        .fullScreenCover(isPresented: $showDocumentScanner) {
+            DocumentScannerSheet { pdfData, pdfName in
+                Task {
+                    await store.sendMediaAttachment(
+                        conversationId: conversationId,
+                        data: pdfData,
+                        fileName: pdfName,
+                        mimeType: "application/pdf",
+                        kind: .document,
+                        durationSec: 0,
+                        waveform: [],
+                        isViewOnce: false,
+                        caption: "Scanned PDF"
+                    )
+                    closeSubSheetAndTray()
+                }
+            }
+        }
+        .fullScreenCover(isPresented: Binding(get: { studioPreviewImage != nil }, set: { if !$0 { studioPreviewImage = nil } })) {
+            if let img = studioPreviewImage {
+                PreSendMediaStudioSheet(
+                    initialImage: img,
+                    palette: palette,
+                    defaultHD: store.prefs.defaultHdMedia ?? false
+                ) { jpegData, caption, isHD in
+                    studioPreviewImage = nil
+                    Task {
+                        await store.sendMediaAttachment(
+                            conversationId: conversationId,
+                            data: jpegData,
+                            fileName: isHD ? "photo_hd.jpg" : "photo.jpg",
+                            mimeType: "image/jpeg",
+                            kind: .image,
+                            durationSec: 0,
+                            waveform: [],
+                            isViewOnce: false,
+                            caption: caption
+                        )
+                        closeSubSheetAndTray()
+                    }
+                }
+            }
+        }
         .fileImporter(isPresented: $showDocumentImporter, allowedContentTypes: [.item]) { result in
             guard case .success(let url) = result else { return }
             let accessed = url.startAccessingSecurityScopedResource()
@@ -844,25 +933,51 @@ public struct AttachmentTraySheet: View {
 
     private var photoLibrarySheet: some View {
         VStack(spacing: 20) {
-            Text("Send Photo")
+            Text("Send Photo or Video (HD Studio)")
                 .font(.headline)
                 .foregroundColor(palette.textPrimary)
+
             PhotosPicker(selection: $photoItem, matching: .images) {
-                Label("Choose Photo", systemImage: "photo")
+                Label("Choose Photo (HD / Markup Studio)", systemImage: "photo.badge.checkmark")
                     .foregroundColor(palette.gold)
             }
             .buttonStyle(.plain)
             .onChange(of: photoItem) { newItem in
                 guard let newItem else { return }
                 Task {
-                    if let data = try? await newItem.loadTransferable(type: Data.self) {
+                    if let data = try? await newItem.loadTransferable(type: Data.self),
+                       let uiImg = UIImage(data: data) {
+                        await MainActor.run {
+                            activeMode = nil
+                            studioPreviewImage = uiImg
+                        }
+                    }
+                }
+            }
+
+            PhotosPicker(selection: $videoItem, matching: .videos) {
+                Label("Choose Video (MP4 Hardware Compress)", systemImage: "film.stack")
+                    .foregroundColor(palette.gold)
+            }
+            .buttonStyle(.plain)
+            .onChange(of: videoItem) { newVid in
+                guard let newVid else { return }
+                Task {
+                    if let rawData = try? await newVid.loadTransferable(type: Data.self) {
+                        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("pick_\(UUID().uuidString).mov")
+                        try? rawData.write(to: tmp)
+                        let useHD = store.prefs.defaultHdMedia ?? false
+                        let transcoded = try? await VelCallMediaCompressor.transcodeVideoToMP4(sourceURL: tmp, isHD: useHD)
+                        try? FileManager.default.removeItem(at: tmp)
+                        let outBytes = transcoded?.mp4Data ?? rawData
+                        let dur = transcoded?.durationSec ?? 0
                         await store.sendMediaAttachment(
                             conversationId: conversationId,
-                            data: data,
-                            fileName: "photo.jpg",
-                            mimeType: "image/jpeg",
-                            kind: .image,
-                            durationSec: 0,
+                            data: outBytes,
+                            fileName: useHD ? "video_hd.mp4" : "video.mp4",
+                            mimeType: "video/mp4",
+                            kind: .video,
+                            durationSec: dur,
                             waveform: [],
                             isViewOnce: false,
                             caption: ""

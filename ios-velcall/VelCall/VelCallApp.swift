@@ -161,6 +161,13 @@ public struct VelCallRootView: View {
                     .padding(.top, 6)
                     .padding(.bottom, 4)
             }
+            GlobalVoiceMiniPlayerBar(palette: palette) { convId in
+                if let conv = store.conversations.first(where: { $0.id == convId }) {
+                    store.activeThreadJumpConversation = conv
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.top, 4)
             tabContent
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             AtelierGlassBottomBar(
