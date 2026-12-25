@@ -27,7 +27,7 @@ public final class VelCallVoipPushManager: NSObject, PKPushRegistryDelegate {
         started = true
         let reg = PKPushRegistry(queue: .main)
         reg.delegate = self
-        reg.desiredPushTypes = [.voip]
+        reg.desiredPushTypes = [.voIP]
         self.registry = reg
     }
 
@@ -36,7 +36,7 @@ public final class VelCallVoipPushManager: NSObject, PKPushRegistryDelegate {
         didUpdate pushCredentials: PKPushCredentials,
         for type: PKPushType
     ) {
-        guard type == .voip else { return }
+        guard type == .voIP else { return }
         let hex = pushCredentials.token.map { String(format: "%02x", $0) }.joined()
         guard !hex.isEmpty else { return }
         VelCallKeychainVault.saveString(hex, forKey: "velcall.voip.token")
@@ -47,7 +47,7 @@ public final class VelCallVoipPushManager: NSObject, PKPushRegistryDelegate {
         _ registry: PKPushRegistry,
         didInvalidatePushTokenFor type: PKPushType
     ) {
-        guard type == .voip else { return }
+        guard type == .voIP else { return }
         VelCallKeychainVault.delete(forKey: "velcall.voip.token")
     }
 
@@ -57,7 +57,7 @@ public final class VelCallVoipPushManager: NSObject, PKPushRegistryDelegate {
         for type: PKPushType,
         completion: @escaping () -> Void
     ) {
-        guard type == .voip else {
+        guard type == .voIP else {
             completion()
             return
         }
