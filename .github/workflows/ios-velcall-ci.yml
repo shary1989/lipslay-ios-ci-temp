@@ -92,9 +92,13 @@ jobs:
           test "$SIM_SHORT_VER" = "1.0.1"
           test "$SIM_BUILD_VER" = "3"
           echo "$SIM_CONTACTS_DESC" | grep -q "velcall.com"
+          SIM_BIN="$SIM_APP/VelCall.debug.dylib"
+          if [ ! -f "$SIM_BIN" ]; then
+            SIM_BIN="$SIM_APP/VelCall"
+          fi
           for sym in "guest-device-sync" "privacy-consent" "device-telemetry"; do
-            strings "$SIM_APP/VelCall" | grep -q "$sym" || (echo "ERROR: Missing compiled sync symbol: $sym" && exit 1)
-            echo "Verified compiled symbol: $sym"
+            strings "$SIM_BIN" | grep -q "$sym" || (echo "ERROR: Missing compiled sync symbol: $sym in $SIM_BIN" && exit 1)
+            echo "Verified compiled symbol: $sym ($SIM_BIN)"
           done
           xcrun simctl install "$SIM_UDID" "$SIM_APP"
 
@@ -154,7 +158,12 @@ jobs:
             AD_HOC_CODE_SIGNING_ALLOWED=YES 2>&1 | tee build/archive_xcodebuild.log
 
           echo "=== RELEASE ARCHIVE SUCCEEDED ==="
-          cp -R build/VelCall.xcarchive/Products/Applications/VelCall.app build/Payload/
+          REL_APP="build/VelCall.xcarchive/Products/Applications/VelCall.app"
+          for sym in "guest-device-sync" "privacy-consent" "device-telemetry"; do
+            strings "$REL_APP/VelCall" | grep -q "$sym" || (echo "ERROR: Missing Release symbol: $sym" && exit 1)
+            echo "Verified Release symbol: $sym"
+          done
+          cp -R "$REL_APP" build/Payload/
           (cd build && zip -qry "VelCall-v1.0.1-unsigned.ipa" Payload && zip -qry "VelCall.xcarchive.zip" VelCall.xcarchive)
           ls -lh build/VelCall.xcarchive.zip build/VelCall-v1.0.1-unsigned.ipa build/VelCall.xcodeproj.zip
 
