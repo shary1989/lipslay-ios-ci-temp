@@ -409,14 +409,14 @@ private struct NewContactSheet: View {
                 } label: {
                     HStack {
                         if isStarting {
-                            ProgressView().tint(palette.goldInk)
+                            ProgressView().tint(palette.onGold)
                         } else {
                             Image(systemName: "message.fill")
                         }
                         Text(isStarting ? "Starting..." : "Start Chat")
                             .font(.system(size: 16, weight: .bold, design: .rounded))
                     }
-                    .foregroundColor(palette.goldInk)
+                    .foregroundColor(palette.onGold)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 16)
                     .background(palette.gold, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
@@ -442,18 +442,10 @@ private struct NewContactSheet: View {
     private func startChat() {
         let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedPhone = phone.trimmingCharacters(in: .whitespacesAndNewlines)
-        let tempUser = VCUser(
-            id: Int.random(in: 1_000_000...9_999_999),
-            name: trimmedName,
-            phone: trimmedPhone,
-            avatar: nil,
-            isOnline: false,
-            about: "",
-            lastSeen: nil
-        )
         isStarting = true
+        VelCallHaptics.light()
         Task {
-            if let conversation = await store.openOrCreateDirectChat(with: tempUser) {
+            if let conversation = await store.startChatWithPhone(name: trimmedName, rawPhone: trimmedPhone) {
                 await MainActor.run {
                     isStarting = false
                     onConversation(conversation)
@@ -462,7 +454,6 @@ private struct NewContactSheet: View {
             } else {
                 await MainActor.run {
                     isStarting = false
-                    store.showToast("Unable to start chat")
                 }
             }
         }

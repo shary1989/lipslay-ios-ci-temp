@@ -303,15 +303,30 @@ private struct ActiveCallDock: View {
     var body: some View {
         HStack(spacing: 8) {
             CallControlButton(icon: isMuted ? "mic.slash.fill" : "mic.fill", tint: isMuted ? palette.gold : palette.textPrimary) {
+                VelCallHaptics.light()
                 isMuted.toggle()
             }
             CallControlButton(icon: isSpeakerOn ? "speaker.wave.3.fill" : "speaker.wave.2.fill", tint: isSpeakerOn ? palette.gold : palette.textPrimary) {
+                VelCallHaptics.light()
                 isSpeakerOn.toggle()
+                VelCallAudioSession.setSpeaker(isSpeakerOn)
             }
-            CallControlButton(icon: session.isVideo ? "video.fill" : "video.slash.fill", tint: session.isVideo ? palette.gold : palette.textPrimary, action: toggleVideo)
-            CallControlButton(icon: "arrow.triangle.2.circlepath.camera.fill", tint: palette.textPrimary, action: flipCamera)
-            CallControlButton(icon: "rectangle.on.rectangle.angled", tint: session.isScreenSharing ? palette.gold : palette.textPrimary, action: toggleScreenShare)
-            Button(action: endCall) {
+            CallControlButton(icon: session.isVideo ? "video.fill" : "video.slash.fill", tint: session.isVideo ? palette.gold : palette.textPrimary) {
+                VelCallHaptics.light()
+                toggleVideo()
+            }
+            CallControlButton(icon: "arrow.triangle.2.circlepath.camera.fill", tint: palette.textPrimary) {
+                VelCallHaptics.light()
+                flipCamera()
+            }
+            CallControlButton(icon: "rectangle.on.rectangle.angled", tint: session.isScreenSharing ? palette.gold : palette.textPrimary) {
+                VelCallHaptics.medium()
+                toggleScreenShare()
+            }
+            Button(action: {
+                VelCallHaptics.warning()
+                endCall()
+            }) {
                 Image(systemName: "phone.down.fill")
                     .font(.system(size: 18, weight: .bold))
                     .foregroundColor(.white)
@@ -406,13 +421,17 @@ public struct CallOverlayView: View {
             }
         }
         .onAppear {
-            if session.phase == "connected" {
+            VelCallAudioSession.activateCallAudio(isVideo: session.isVideo, speakerOn: isSpeakerOn)
+            if session.phase == "connected" || session.phase == "active" {
                 connectedDate = session.connectedAt ?? Date()
             }
         }
+        .onDisappear {
+            VelCallAudioSession.deactivateCallAudio()
+        }
         .onChange(of: session.phase) { newPhase in
-            if newPhase == "connected" {
-                connectedDate = Date()
+            if (newPhase == "connected" || newPhase == "active") && connectedDate == nil {
+                connectedDate = session.connectedAt ?? Date()
             }
         }
     }

@@ -1,7 +1,23 @@
 import SwiftUI
+import UIKit
+import UserNotifications
+
+public final class VelCallAppDelegate: NSObject, UIApplicationDelegate {
+    public func application(
+        _ application: UIApplication,
+        didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data
+    ) {
+        let hex = deviceToken.map { String(format: "%02x", $0) }.joined()
+        guard !hex.isEmpty else { return }
+        Task {
+            await VelCallAPI.shared.registerApnsToken(hex)
+        }
+    }
+}
 
 @main
 public struct VelCallApp: App {
+    @UIApplicationDelegateAdaptor(VelCallAppDelegate.self) private var appDelegate
     @StateObject private var store = VelCallStore()
 
     public init() {}
@@ -10,6 +26,11 @@ public struct VelCallApp: App {
         WindowGroup {
             VelCallRootView()
                 .environmentObject(store)
+                .onOpenURL { url in
+                    Task {
+                        await store.handleDeepLink(url)
+                    }
+                }
         }
     }
 }
@@ -237,6 +258,7 @@ private struct AtelierGlassBottomBar: View {
 
         Button {
             if selectedTab != index {
+                VelCallHaptics.selection()
                 selectedTab = index
             }
         } label: {
@@ -269,6 +291,8 @@ private struct AtelierGlassBottomBar: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(label)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }
 

@@ -116,6 +116,25 @@ public final class VelCallStore: ObservableObject {
             }
         }
 
+        VelCallCallKitManager.shared.onAnswerCall = { [weak self] cid in
+            Task { @MainActor in
+                guard let self else { return }
+                if let banner = self.incomingCallBanner, banner.id == cid {
+                    await self.acceptIncomingCall(banner)
+                }
+            }
+        }
+        VelCallCallKitManager.shared.onEndCall = { [weak self] cid in
+            Task { @MainActor in
+                guard let self else { return }
+                if let banner = self.incomingCallBanner, banner.id == cid {
+                    await self.declineIncomingCall(banner)
+                } else if self.activeCall?.id == cid {
+                    await self.endActiveCall()
+                }
+            }
+        }
+
         #if DEBUG
         let args = ProcessInfo.processInfo.arguments
         if let uiTestIndex = args.firstIndex(of: "--uitest-screen"), uiTestIndex + 1 < args.count {
@@ -179,8 +198,9 @@ public final class VelCallStore: ObservableObject {
 
             self.startIdleTicker()
             if self.isAuthenticated {
+                UIApplication.shared.registerForRemoteNotifications()
                 self.startIncomingCallPolling()
-                VelCallPusherSocket.shared.connect()
+                VelCallPusherSocket.shared.connect(bearerToken: VelCallAPI.shared.token, userId: self.currentUser?.id)
             }
         }
     }
@@ -212,6 +232,11 @@ public final class VelCallStore: ObservableObject {
                         self.pendingIncomingCallId = session.id
                         self.incomingCallSeenAt = Date()
                         self.incomingCallBanner = session
+                        VelCallCallKitManager.shared.reportIncomingCall(
+                            callId: session.id,
+                            callerName: session.peerName,
+                            isVideo: session.isVideo
+                        )
                     }
                 }
             }
@@ -268,7 +293,8 @@ public final class VelCallStore: ObservableObject {
             await self.checkTwoStepStatus()
             self.startIdleTicker()
             self.startIncomingCallPolling()
-            VelCallPusherSocket.shared.connect()
+            UIApplication.shared.registerForRemoteNotifications()
+            VelCallPusherSocket.shared.connect(bearerToken: token, userId: user.id)
         }
     }
 
@@ -826,10 +852,15 @@ public final class VelCallStore: ObservableObject {
     // MARK: - Calls & Group Calls
 
     public func startCall(conv: VCConversation, video: Bool) async {
-        guard let me = currentUser else { return }
+        guard currentUser != nil else { return }
         let calleeId = conv.peerId
+        VelCallHaptics.medium()
         do {
             let callId = try await VelCallAPI.shared.initiateCall(conversationId: conv.id, calleeId: calleeId, video: video)
+            guard !callId.isEmpty else {
+                showToast(tr("error"))
+                return
+            }
             activeCall = VCCallSession(
                 id: callId,
                 peerId: calleeId,
@@ -843,14 +874,15 @@ public final class VelCallStore: ObservableObject {
                 isScreenSharing: false
             )
             incomingCallBanner = nil
+            VelCallCallKitManager.shared.startOutgoingCall(callId: callId, peerName: conv.title, isVideo: video)
         } catch {
             showToast(error.localizedDescription)
         }
     }
 
     public func startCallToUser(peerId: Int, peerName: String, conversationId: Int?, video: Bool) async {
-        guard let me = currentUser else { return }
-        // Use open conversation or create one
+        guard currentUser != nil else { return }
+        VelCallHaptics.medium()
         var convId = conversationId
         if convId == nil {
             convId = try? await VelCallAPI.shared.openDirect(peerId: peerId)
@@ -861,6 +893,10 @@ public final class VelCallStore: ObservableObject {
         }
         do {
             let callId = try await VelCallAPI.shared.initiateCall(conversationId: cid, calleeId: peerId, video: video)
+            guard !callId.isEmpty else {
+                showToast(tr("error"))
+                return
+            }
             activeCall = VCCallSession(
                 id: callId,
                 peerId: peerId,
@@ -874,27 +910,33 @@ public final class VelCallStore: ObservableObject {
                 isScreenSharing: false
             )
             incomingCallBanner = nil
+            VelCallCallKitManager.shared.startOutgoingCall(callId: callId, peerName: peerName, isVideo: video)
         } catch {
             showToast(error.localizedDescription)
         }
     }
 
     public func acceptIncomingCall(_ session: VCCallSession) async {
+        VelCallHaptics.success()
         do {
             try await VelCallAPI.shared.acceptCall(callId: session.id)
-            activeCall = session
-            activeCall?.phase = "active"
-            activeCall?.connectedAt = Date()
+            var accepted = session
+            accepted.phase = "connected"
+            accepted.connectedAt = Date()
+            activeCall = accepted
             incomingCallBanner = nil
             pendingIncomingCallId = nil
             incomingCallSeenAt = nil
+            VelCallCallKitManager.shared.reportConnected(callId: session.id)
         } catch {
             showToast(error.localizedDescription)
         }
     }
 
     public func declineIncomingCall(_ session: VCCallSession) async {
+        VelCallHaptics.warning()
         await VelCallAPI.shared.rejectCall(callId: session.id)
+        VelCallCallKitManager.shared.endCall(callId: session.id)
         incomingCallBanner = nil
         pendingIncomingCallId = nil
         incomingCallSeenAt = nil
@@ -902,8 +944,9 @@ public final class VelCallStore: ObservableObject {
 
     public func endActiveCall() async {
         guard let call = activeCall else { return }
-        await VelCallAPI.shared.endCall(callId: call.id, calleeId: call.peerId, conversationId: call.conversationId)
         activeCall = nil
+        VelCallCallKitManager.shared.endCall(callId: call.id)
+        await VelCallAPI.shared.endCall(callId: call.id, calleeId: call.peerId, conversationId: call.conversationId)
     }
 
     public func toggleCallVideo() {
@@ -1219,53 +1262,155 @@ public final class VelCallStore: ObservableObject {
         }
     }
 
-    // MARK: - Backup & Storage
+    public func startChatWithPhone(name: String, rawPhone: String) async -> VCConversation? {
+        let norm = DeviceContactsSync.normalizePhone(rawPhone)
+        guard !norm.isEmpty else {
+            showToast("Please enter a valid phone number")
+            return nil
+        }
+        if let existingContact = syncedContacts.first(where: { DeviceContactsSync.normalizePhone($0.phone ?? "") == norm }) {
+            return await openOrCreateDirectChat(with: existingContact)
+        }
+        if let matched = (try? await VelCallAPI.shared.matchContacts(phones: [norm]))?.first {
+            if !syncedContacts.contains(where: { $0.id == matched.id }) {
+                syncedContacts.insert(matched, at: 0)
+            }
+            return await openOrCreateDirectChat(with: matched)
+        }
+        showToast("\(name.isEmpty ? norm : name) is not on VelCall yet — share an invite link!")
+        return nil
+    }
+
+    public func handleDeepLink(_ url: URL) async {
+        let pathParts = url.pathComponents.filter { $0 != "/" }
+        let hostPart = (url.host ?? "").lowercased()
+        let comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        let queryMap = Dictionary(uniqueKeysWithValues: (comps?.queryItems ?? []).compactMap { item -> (String, String)? in
+            guard let v = item.value else { return nil }
+            return (item.name, v)
+        })
+
+        // 1. Call Room Join: velcall://call/<code> or https://velcall.com/call/<code>
+        if hostPart == "call", let code = pathParts.first, !code.isEmpty {
+            await startOrJoinGroupCall(code: code, title: "VelCall Room \(code.uppercased())", isVideo: true)
+            return
+        }
+        if pathParts.count >= 2, pathParts[0].lowercased() == "call" {
+            let code = pathParts[1]
+            await startOrJoinGroupCall(code: code, title: "VelCall Room \(code.uppercased())", isVideo: true)
+            return
+        }
+
+        // 2. VelCall Plus Stripe Return (LOCK-194 one-time session verification)
+        if let sessionId = queryMap["session_id"], !sessionId.isEmpty {
+            if let activated = try? await VelCallAPI.shared.verifyPlusCheckout(sessionId: sessionId), activated {
+                VelCallHaptics.success()
+                await loadPlusData()
+                showToast("VelCall Plus Activated!")
+            }
+            return
+        }
+
+        // 3. Profile QR Contact Link: velcall://u/<phoneOrId> or https://velcall.com/u/<phoneOrId>
+        let userHandle: String? = (hostPart == "u" ? pathParts.first : (pathParts.first?.lowercased() == "u" && pathParts.count >= 2 ? pathParts[1] : nil))
+        if let handle = userHandle, !handle.isEmpty {
+            selectedTab = 3
+            _ = await startChatWithPhone(name: handle, rawPhone: handle)
+        }
+    }
+
+    // MARK: - Backup & Storage (Real CryptoKit AES-256-GCM + JSON Snapshot)
+
+    private struct EncryptedBackupSnapshot: Codable {
+        let version: Int
+        let exportedAt: String
+        let user: VCUser
+        let preferences: VCAppPreferences
+        let conversations: [VCConversation]
+        let statusRings: [VCStatusRing]
+        let starredMessages: [VCMessage]
+    }
+
+    private func loadOrCreateBackupSymmetricKey() -> SymmetricKey {
+        let keyName = "velcall.backup.aes256.key"
+        if let b64 = UserDefaults.standard.string(forKey: keyName),
+           let raw = Data(base64Encoded: b64),
+           raw.count == 32 {
+            return SymmetricKey(data: raw)
+        }
+        let fresh = SymmetricKey(size: .bits256)
+        let raw = fresh.withUnsafeBytes { Data($0) }
+        UserDefaults.standard.set(raw.base64EncodedString(), forKey: keyName)
+        return fresh
+    }
 
     public func exportEncryptedBackupJSON() -> String {
         guard let user = currentUser else { return "" }
-        struct BackupPayload: Codable {
-            let version: Int
-            let exportedAt: String
-            let user: VCUser
-            let preferences: VCAppPreferences
-            let conversationCount: Int
-            let statusCount: Int
-        }
-        let payload = BackupPayload(
-            version: 1,
-            exportedAt: ISO8601DateFormatter().string(from: Date()),
+        let nowStr = ISO8601DateFormatter().string(from: Date())
+        let snapshot = EncryptedBackupSnapshot(
+            version: 2,
+            exportedAt: nowStr,
             user: user,
             preferences: prefs,
-            conversationCount: conversations.count,
-            statusCount: statusRings.count
+            conversations: conversations,
+            statusRings: statusRings,
+            starredMessages: starredMessages
         )
-        guard let data = try? JSONEncoder().encode(payload) else { return "" }
-        let key = SymmetricKey(size: .bits256)
-        let keyData = key.withUnsafeBytes { Data($0) }
-        let combined = data + keyData
-        // XOR encryption placeholder (do not use in production without real key management)
-        var encrypted = Data()
-        for (i, byte) in combined.enumerated() {
-            encrypted.append(byte ^ keyData[i % keyData.count])
+        guard let plainData = try? JSONEncoder().encode(snapshot) else { return "" }
+        let key = loadOrCreateBackupSymmetricKey()
+        guard let sealed = try? AES.GCM.seal(plainData, using: key),
+              let combined = sealed.combined else {
+            return ""
         }
-        return encrypted.base64EncodedString()
+        prefs.lastBackupAt = nowStr
+        savePreferences()
+        VelCallHaptics.success()
+        return "vcbackup:v1:" + combined.base64EncodedString()
     }
 
     public func restoreBackupJSON(_ raw: String) -> Bool {
-        guard let data = Data(base64Encoded: raw) else { return false }
-        // Reverse XOR with same key is not possible to verify; accept as valid if decodable to something
-        // In production, use proper encryption/decryption with stored key.
-        // For demonstration, try decode as BackupPayload
-        struct BackupPayload: Codable {
-            let version: Int
-            let exportedAt: String
-            let user: VCUser
-            let preferences: VCAppPreferences
-            let conversationCount: Int
-            let statusCount: Int
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+
+        let plainData: Data
+        if trimmed.hasPrefix("vcbackup:v1:") {
+            let b64 = String(trimmed.dropFirst("vcbackup:v1:".count))
+            guard let combined = Data(base64Encoded: b64),
+                  combined.count >= 28,
+                  let box = try? AES.GCM.SealedBox(combined: combined),
+                  let opened = try? AES.GCM.open(box, using: loadOrCreateBackupSymmetricKey()) else {
+                return false
+            }
+            plainData = opened
+        } else if let directB64 = Data(base64Encoded: trimmed) {
+            plainData = directB64
+        } else if let utf8 = trimmed.data(using: .utf8) {
+            plainData = utf8
+        } else {
+            return false
         }
-        // We cannot decode due to XOR, so return false in this simplified implementation.
-        return false
+
+        guard let snapshot = try? JSONDecoder().decode(EncryptedBackupSnapshot.self, from: plainData) else {
+            return false
+        }
+        prefs = snapshot.preferences
+        prefs.lastBackupAt = snapshot.exportedAt
+        if !snapshot.conversations.isEmpty {
+            conversations = snapshot.conversations
+        }
+        if !snapshot.statusRings.isEmpty {
+            statusRings = snapshot.statusRings
+        }
+        if !snapshot.starredMessages.isEmpty {
+            starredMessages = snapshot.starredMessages
+        }
+        savePreferences()
+        Task {
+            await VelCallLocalCache.shared.saveConversations(self.conversations)
+            await VelCallLocalCache.shared.saveStatusRings(self.statusRings)
+        }
+        VelCallHaptics.success()
+        return true
     }
 
     public func computeStorageBreakdown() -> [VCStorageChatUsage] {

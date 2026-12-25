@@ -107,6 +107,12 @@ private struct ThreadInlineRichContentView: View {
     let palette: VelCallPalette
     let searchHighlight: String
     let onOpenMedia: (String) -> Void
+
+    @EnvironmentObject private var store: VelCallStore
+    @State private var isPlayingVoice = false
+    @State private var voiceProgressBars: Int = 9
+    @State private var voiceTimer: Timer?
+    @State private var voicePlayer: AVAudioPlayer?
     
     var body: some View {
         Group {
@@ -186,25 +192,31 @@ private struct ThreadInlineRichContentView: View {
             }
             ForEach(poll.options) { option in
                 let pct = Int(round((Double(option.votes) / Double(totalVotes)) * 100))
-                VStack(alignment: .leading, spacing: 5) {
-                    HStack {
-                        Image(systemName: option.isSelected ? "checkmark.circle.fill" : "circle")
-                            .foregroundColor(option.isSelected ? palette.gold : palette.textSecondary)
-                        Text(option.text)
-                            .font(.footnote.weight(.medium))
-                        Spacer(minLength: 8)
-                        Text("\(option.votes) (\(pct)%)")
-                            .font(.caption2.monospacedDigit())
-                            .foregroundColor(message.isMine ? palette.textOnOut.opacity(0.75) : palette.textSecondary)
+                Button {
+                    VelCallHaptics.selection()
+                    Task { await store.votePoll(message: message, optionId: option.id) }
+                } label: {
+                    VStack(alignment: .leading, spacing: 5) {
+                        HStack {
+                            Image(systemName: option.isSelected ? "checkmark.circle.fill" : "circle")
+                                .foregroundColor(option.isSelected ? palette.gold : palette.textSecondary)
+                            Text(option.text)
+                                .font(.footnote.weight(.medium))
+                            Spacer(minLength: 8)
+                            Text("\(option.votes) (\(pct)%)")
+                                .font(.caption2.monospacedDigit())
+                                .foregroundColor(message.isMine ? palette.textOnOut.opacity(0.75) : palette.textSecondary)
+                        }
+                        ProgressView(value: Double(option.votes), total: Double(totalVotes))
+                            .tint(palette.gold)
                     }
-                    ProgressView(value: Double(option.votes), total: Double(totalVotes))
-                        .tint(palette.gold)
+                    .padding(8)
+                    .background(
+                        RoundedRectangle(cornerRadius: 10)
+                            .fill(message.isMine ? Color.white.opacity(0.08) : palette.card)
+                    )
                 }
-                .padding(8)
-                .background(
-                    RoundedRectangle(cornerRadius: 10)
-                        .fill(message.isMine ? Color.white.opacity(0.08) : palette.card)
-                )
+                .buttonStyle(.plain)
             }
         }
     }
@@ -259,26 +271,73 @@ private struct ThreadInlineRichContentView: View {
     
     @ViewBuilder
     private func voiceView() -> some View {
+        let bars = message.waveform.isEmpty ? Array(repeating: Float(0.45), count: 20) : Array(message.waveform.prefix(20))
         HStack(spacing: 10) {
-            Image(systemName: "play.fill")
-                .font(.system(size: 13, weight: .bold))
-                .foregroundColor(palette.onGold)
-                .frame(width: 34, height: 34)
-                .background(Circle().fill(palette.gold))
+            Button {
+                VelCallHaptics.light()
+                toggleVoicePlayback(barCount: max(1, bars.count))
+            } label: {
+                Image(systemName: isPlayingVoice ? "pause.fill" : "play.fill")
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundColor(palette.onGold)
+                    .frame(width: 34, height: 34)
+                    .background(Circle().fill(palette.gold))
+            }
+            .buttonStyle(.plain)
+
             VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 2.5) {
-                    ForEach(Array(message.waveform.prefix(20).enumerated()), id: \.offset) { idx, value in
+                    ForEach(Array(bars.enumerated()), id: \.offset) { idx, value in
                         RoundedRectangle(cornerRadius: 1.5)
-                            .fill(idx < 9 ? palette.gold : (message.isMine ? palette.textOnOut.opacity(0.45) : palette.textSecondary.opacity(0.45)))
+                            .fill(idx < voiceProgressBars ? palette.gold : (message.isMine ? palette.textOnOut.opacity(0.45) : palette.textSecondary.opacity(0.45)))
                             .frame(width: 3, height: max(5, CGFloat(value) * 20))
                     }
                 }
-                Text(String(format: "0:%02d · HD Voice", message.voiceDurationSec))
+                Text(String(format: "0:%02d · HD Voice", max(1, message.voiceDurationSec)))
                     .font(.caption2.monospacedDigit())
                     .foregroundColor(message.isMine ? palette.textOnOut.opacity(0.75) : palette.textSecondary)
             }
         }
         .padding(.vertical, 2)
+        .onDisappear {
+            stopVoicePlayback()
+        }
+    }
+
+    private func toggleVoicePlayback(barCount: Int) {
+        if isPlayingVoice {
+            stopVoicePlayback()
+            return
+        }
+        isPlayingVoice = true
+        voiceProgressBars = 0
+        if let urlStr = message.attachmentUrl, let url = URL(string: urlStr) {
+            Task {
+                if let (data, _) = try? await URLSession.shared.data(from: url) {
+                    await MainActor.run {
+                        voicePlayer = try? AVAudioPlayer(data: data)
+                        voicePlayer?.play()
+                    }
+                }
+            }
+        }
+        let stepSec = max(0.12, Double(max(2, message.voiceDurationSec)) / Double(barCount))
+        voiceTimer = Timer.scheduledTimer(withTimeInterval: stepSec, repeats: true) { _ in
+            if voiceProgressBars < barCount {
+                voiceProgressBars += 1
+            } else {
+                stopVoicePlayback()
+            }
+        }
+    }
+
+    private func stopVoicePlayback() {
+        voiceTimer?.invalidate()
+        voiceTimer = nil
+        voicePlayer?.stop()
+        voicePlayer = nil
+        isPlayingVoice = false
+        voiceProgressBars = 9
     }
     
     @ViewBuilder
@@ -298,22 +357,19 @@ private struct ThreadInlineRichContentView: View {
     
     @ViewBuilder
     private func mediaView(urlString: String) -> some View {
-        Button { onOpenMedia(urlString) } label: {
-            AsyncImage(url: URL(string: urlString)) { phase in
-                switch phase {
-                case .success(let image):
-                    image.resizable().scaledToFill()
-                case .failure:
-                    Image(systemName: "photo")
-                case .empty:
-                    ProgressView()
-                @unknown default:
-                    Image(systemName: "photo")
-                }
+        Button {
+            VelCallHaptics.light()
+            onOpenMedia(urlString)
+        } label: {
+            TurboCachedImage(urlString: urlString) {
+                RoundedRectangle(cornerRadius: 12)
+                    .fill(palette.surface2)
+                    .overlay(ProgressView().tint(palette.gold))
             }
             .frame(maxWidth: 220, maxHeight: 220)
             .clipShape(RoundedRectangle(cornerRadius: 12))
         }
+        .buttonStyle(.plain)
     }
     
     @ViewBuilder
@@ -323,17 +379,17 @@ private struct ThreadInlineRichContentView: View {
         } else {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 100), spacing: 4)], spacing: 4) {
                 ForEach(message.mediaUrls, id: \.self) { urlString in
-                    Button { onOpenMedia(urlString) } label: {
-                        AsyncImage(url: URL(string: urlString)) { phase in
-                            if case .success(let image) = phase {
-                                image.resizable().scaledToFill()
-                            } else {
-                                Color.gray
-                            }
+                    Button {
+                        VelCallHaptics.light()
+                        onOpenMedia(urlString)
+                    } label: {
+                        TurboCachedImage(urlString: urlString) {
+                            RoundedRectangle(cornerRadius: 8).fill(palette.surface2)
                         }
                         .frame(width: 100, height: 100)
                         .clipShape(RoundedRectangle(cornerRadius: 8))
                     }
+                    .buttonStyle(.plain)
                 }
             }
         }
@@ -471,6 +527,7 @@ private struct MessageRowView: View {
                 HStack(spacing: 4) {
                     ForEach(message.reactions) { reaction in
                         Button {
+                            VelCallHaptics.selection()
                             Task { await store.reactToMessage(message, emoji: reaction.emoji) }
                         } label: {
                             HStack(spacing: 3) {
@@ -541,176 +598,6 @@ private struct MessageRowView: View {
     }
 }
 
-// MARK: - UIKit Image Picker
-private struct ImagePicker: UIViewControllerRepresentable {
-    @Environment(\.presentationMode) private var presentationMode
-    let completion: (UIImage?) -> Void
-    
-    func makeUIViewController(context: Context) -> UIImagePickerController {
-        let picker = UIImagePickerController()
-        picker.delegate = context.coordinator
-        picker.sourceType = .photoLibrary
-        return picker
-    }
-    
-    func updateUIViewController(_ uiViewController: UIImagePickerController, context: Context) { }
-    
-    func makeCoordinator() -> Coordinator { Coordinator(self) }
-    
-    final class Coordinator: NSObject, UIImagePickerControllerDelegate, UINavigationControllerDelegate {
-        let parent: ImagePicker
-        init(_ parent: ImagePicker) { self.parent = parent }
-        
-        func imagePickerController(_ picker: UIImagePickerController, didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
-            parent.completion(info[.originalImage] as? UIImage)
-            parent.presentationMode.wrappedValue.dismiss()
-        }
-        
-        func imagePickerControllerDidCancel(_ picker: UIImagePickerController) {
-            parent.completion(nil)
-            parent.presentationMode.wrappedValue.dismiss()
-        }
-    }
-}
-
-// MARK: - UIKit Document Picker
-private struct DocumentPicker: UIViewControllerRepresentable {
-    @Environment(\.presentationMode) private var presentationMode
-    let completion: (URL?) -> Void
-    
-    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
-        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.item])
-        picker.delegate = context.coordinator
-        return picker
-    }
-    
-    func updateUIViewController(_ uiViewController: UIDocumentPickerViewController, context: Context) { }
-    
-    func makeCoordinator() -> Coordinator { Coordinator(self) }
-    
-    final class Coordinator: NSObject, UIDocumentPickerDelegate {
-        let parent: DocumentPicker
-        init(_ parent: DocumentPicker) { self.parent = parent }
-        
-        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-            parent.completion(urls.first)
-            parent.presentationMode.wrappedValue.dismiss()
-        }
-        
-        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
-            parent.completion(nil)
-            parent.presentationMode.wrappedValue.dismiss()
-        }
-    }
-}
-
-// MARK: - Attachment Tray Sheet
-private struct ThreadAttachmentTraySheet: View {
-    let conversationId: Int
-    @ObservedObject var store: VelCallStore
-    @Environment(\.presentationMode) private var presentationMode
-    @State private var showImagePicker = false
-    @State private var showDocumentPicker = false
-    @State private var lastImage: UIImage?
-    
-    var body: some View {
-        NavigationStack {
-            VStack(spacing: 16) {
-                HStack(spacing: 20) {
-                    Button { showImagePicker = true } label: {
-                        VStack { Image(systemName: "photo"); Text("Photo") }
-                    }
-                    Button { showDocumentPicker = true } label: {
-                        VStack { Image(systemName: "doc"); Text("Document") }
-                    }
-                    Button {
-                        Task {
-                            await store.sendLocation(conversationId: conversationId, latitude: 25.2048, longitude: 55.2708, label: "Dubai")
-                            presentationMode.wrappedValue.dismiss()
-                        }
-                    } label: {
-                        VStack { Image(systemName: "mappin.circle"); Text("Location") }
-                    }
-                    Button {
-                        Task {
-                            await store.sendContactCard(conversationId: conversationId, name: "Contact", phone: "000")
-                            presentationMode.wrappedValue.dismiss()
-                        }
-                    } label: {
-                        VStack { Image(systemName: "person.crop.circle"); Text("Contact") }
-                    }
-                }
-                .buttonStyle(.plain)
-                .padding(.top, 20)
-                Spacer()
-            }
-            .navigationTitle("Attachment")
-            .toolbar {
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    Button("Cancel") { presentationMode.wrappedValue.dismiss() }
-                }
-            }
-        }
-        .sheet(isPresented: $showImagePicker) {
-            ImagePicker { image in
-                if let image = image, let data = image.jpegData(compressionQuality: 0.9) {
-                    Task {
-                        await store.sendMediaAttachment(conversationId: conversationId, data: data, fileName: "photo.jpg", mimeType: "image/jpeg", kind: .image, durationSec: 0, waveform: [], isViewOnce: false, caption: "")
-                    }
-                }
-                showImagePicker = false
-            }
-        }
-        .sheet(isPresented: $showDocumentPicker) {
-            DocumentPicker { url in
-                if let url = url, let data = try? Data(contentsOf: url) {
-                    Task {
-                        await store.sendMediaAttachment(conversationId: conversationId, data: data, fileName: url.lastPathComponent, mimeType: "application/octet-stream", kind: .document, durationSec: 0, waveform: [], isViewOnce: false, caption: "")
-                    }
-                }
-                showDocumentPicker = false
-            }
-        }
-    }
-}
-
-// MARK: - Sticker and GIF Picker Sheet
-private struct ThreadStickerAndGifSheet: View {
-    let conversationId: Int
-    @ObservedObject var store: VelCallStore
-    @Environment(\.presentationMode) private var presentationMode
-    
-    private let stickers = ["😀","😂","😍","😘","🤩","😎","🥳","🤔","😇","😏","😴","😭","🤣","😅","😉","🙃","🥰","😜","🤗","🫡","😤","😱","🤑","🤠"]
-    
-    var body: some View {
-        NavigationStack {
-            ScrollView {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 64), spacing: 8)], spacing: 8) {
-                    ForEach(stickers, id: \.self) { sticker in
-                        Button {
-                            Task { await store.sendMessage(conversationId: conversationId, text: sticker) }
-                            presentationMode.wrappedValue.dismiss()
-                        } label: {
-                            Text(sticker)
-                                .font(.system(size: 36))
-                                .padding(8)
-                                .background(Color.gray.opacity(0.1))
-                                .clipShape(RoundedRectangle(cornerRadius: 10))
-                        }
-                    }
-                }
-                .padding()
-            }
-            .navigationTitle("Stickers")
-            .toolbar {
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    Button("Cancel") { presentationMode.wrappedValue.dismiss() }
-                }
-            }
-        }
-    }
-}
-
 // MARK: - Forward Picker Sheet
 private struct ForwardPickerSheet: View {
     let originalMessage: VCMessage
@@ -776,40 +663,6 @@ private struct MessageInfoSheet: View {
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button("Done") { presentationMode.wrappedValue.dismiss() }
                 }
-            }
-        }
-    }
-}
-
-// MARK: - Media Viewer Sheet
-private struct MediaViewerSheet: View {
-    let urlString: String
-    let palette: VelCallPalette
-    @Environment(\.presentationMode) private var presentationMode
-    
-    var body: some View {
-        ZStack {
-            Color.black.ignoresSafeArea()
-            AsyncImage(url: URL(string: urlString)) { phase in
-                if case .success(let image) = phase {
-                    image.resizable().scaledToFit()
-                } else {
-                    ProgressView().foregroundColor(.white)
-                }
-            }
-            VStack {
-                HStack {
-                    Spacer()
-                    Button {
-                        presentationMode.wrappedValue.dismiss()
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.title)
-                            .foregroundColor(.white)
-                            .padding()
-                    }
-                }
-                Spacer()
             }
         }
     }
@@ -893,10 +746,15 @@ public struct ThreadView: View {
             if let last = messages.last { scrollTarget = last.id }
         }
         .sheet(isPresented: $showAttachmentTray) {
-            ThreadAttachmentTraySheet(conversationId: conversation.id, store: store)
+            AttachmentTraySheet(conversationId: conversation.id)
+                .environmentObject(store)
         }
         .sheet(isPresented: $showStickerPicker) {
-            ThreadStickerAndGifSheet(conversationId: conversation.id, store: store)
+            StickerAndGifPickerSheet { sticker in
+                showStickerPicker = false
+                VelCallHaptics.light()
+                Task { await store.sendMessage(conversationId: conversation.id, text: sticker) }
+            }
         }
         .sheet(isPresented: $showSafetySheet) {
             safetySheet
@@ -919,7 +777,17 @@ public struct ThreadView: View {
         }
         .fullScreenCover(isPresented: Binding(get: { mediaViewerURL != nil }, set: { if !$0 { mediaViewerURL = nil } })) {
             if let urlString = mediaViewerURL {
-                MediaViewerSheet(urlString: urlString, palette: palette)
+                MediaLightboxViewer(
+                    urls: [urlString],
+                    initialIndex: 0,
+                    onReply: { url in
+                        mediaViewerURL = nil
+                        draft = "Re: \(url) "
+                    },
+                    onForward: { _ in
+                        mediaViewerURL = nil
+                    }
+                )
             }
         }
     }
@@ -1228,13 +1096,17 @@ public struct ThreadView: View {
                     .foregroundColor(palette.textPrimary)
                 
                 if draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    Button { voiceRecorder.start() } label: {
+                    Button {
+                        VelCallHaptics.medium()
+                        voiceRecorder.start()
+                    } label: {
                         Image(systemName: "mic.fill")
                             .font(.system(size: 20, weight: .semibold))
                             .foregroundColor(palette.gold)
                     }
                 } else {
                     Button {
+                        VelCallHaptics.light()
                         Task { await sendDraft() }
                     } label: {
                         Image(systemName: "arrow.up.circle.fill")
@@ -1362,6 +1234,7 @@ public struct ThreadView: View {
             Button(store.tr("Done")) { showSafetySheet = false }
                 .buttonStyle(.borderedProminent)
                 .tint(palette.gold)
+                .foregroundStyle(palette.onGold)
         }
         .padding()
         .frame(maxWidth: .infinity, maxHeight: .infinity)

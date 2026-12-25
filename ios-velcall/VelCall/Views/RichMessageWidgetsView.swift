@@ -1,6 +1,7 @@
 import SwiftUI
 import AVFoundation
 import PhotosUI
+import UniformTypeIdentifiers
 import UIKit
 
 // MARK: - Environment Palette Key (assumes static light/dark exist on VelCallPalette)
@@ -626,8 +627,9 @@ private struct WaveformView: View {
 public struct StickerAndGifPickerSheet: View {
     public let onSelectSticker: (String) -> Void
 
-    @Environment(\.velCallPalette) private var palette
+    @Environment(\.colorScheme) private var colorScheme
     @State private var selectedTab = 0
+    private var palette: VelCallPalette { VelCallPalette.forScheme(colorScheme) }
 
     public init(onSelectSticker: @escaping (String) -> Void) {
         self.onSelectSticker = onSelectSticker
@@ -712,10 +714,12 @@ public struct AttachmentTraySheet: View {
     public let conversationId: Int
 
     @EnvironmentObject private var store: VelCallStore
-    @Environment(\.velCallPalette) private var palette
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dismiss) private var dismiss
+    private var palette: VelCallPalette { VelCallPalette.forScheme(colorScheme) }
 
     @State private var activeMode: AttachmentTrayMode?
+    @State private var showDocumentImporter = false
     @State private var photoItem: PhotosPickerItem?
     @State private var videoItem: PhotosPickerItem?
     @State private var pollQuestion = ""
@@ -756,7 +760,12 @@ public struct AttachmentTraySheet: View {
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: 4), spacing: 12) {
                     ForEach(AttachmentTrayMode.allCases) { mode in
                         Button {
-                            activeMode = mode
+                            VelCallHaptics.selection()
+                            if mode == .document {
+                                showDocumentImporter = true
+                            } else {
+                                activeMode = mode
+                            }
                         } label: {
                             VStack(spacing: 8) {
                                 Image(systemName: mode.icon)
@@ -779,6 +788,27 @@ public struct AttachmentTraySheet: View {
         }
         .background(palette.bg.ignoresSafeArea())
         .presentationDetents([.medium, .large])
+        .fileImporter(isPresented: $showDocumentImporter, allowedContentTypes: [.item]) { result in
+            guard case .success(let url) = result else { return }
+            let accessed = url.startAccessingSecurityScopedResource()
+            defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+            guard let data = try? Data(contentsOf: url) else { return }
+            let fileName = url.lastPathComponent.isEmpty ? "document.bin" : url.lastPathComponent
+            Task {
+                await store.sendMediaAttachment(
+                    conversationId: conversationId,
+                    data: data,
+                    fileName: fileName,
+                    mimeType: "application/octet-stream",
+                    kind: .document,
+                    durationSec: 0,
+                    waveform: [],
+                    isViewOnce: false,
+                    caption: ""
+                )
+                dismiss()
+            }
+        }
         .sheet(item: $activeMode) { mode in
             switch mode {
             case .photoLibrary:
@@ -787,6 +817,8 @@ public struct AttachmentTraySheet: View {
                 viewOncePhotoSheet
             case .videoNote:
                 videoNoteSheet
+            case .document:
+                EmptyView()
             case .poll:
                 pollSheet
             case .event:
@@ -920,7 +952,8 @@ public struct AttachmentTraySheet: View {
             Toggle("Allow multiple selections", isOn: $pollAllowMultiple)
                 .foregroundColor(palette.textPrimary)
             Button("Send Poll") {
-                let options = pollOptionsText.split(separator: ",").map { String($0) }.filter { !$0.isEmpty }
+                VelCallHaptics.light()
+                let options = pollOptionsText.split(separator: ",").map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
                 Task {
                     await store.sendPoll(
                         conversationId: conversationId,
@@ -933,6 +966,7 @@ public struct AttachmentTraySheet: View {
             }
             .buttonStyle(.borderedProminent)
             .tint(palette.gold)
+            .foregroundStyle(palette.onGold)
             .disabled(pollQuestion.isEmpty || pollOptionsText.isEmpty)
         }
         .padding()
@@ -952,6 +986,7 @@ public struct AttachmentTraySheet: View {
             TextField("Location", text: $eventLocation)
                 .textFieldStyle(.roundedBorder)
             Button("Send Event") {
+                VelCallHaptics.light()
                 let iso = ISO8601DateFormatter().string(from: eventDate)
                 Task {
                     await store.sendEvent(
@@ -965,6 +1000,7 @@ public struct AttachmentTraySheet: View {
             }
             .buttonStyle(.borderedProminent)
             .tint(palette.gold)
+            .foregroundStyle(palette.onGold)
             .disabled(eventTitle.isEmpty)
         }
         .padding()
@@ -986,13 +1022,14 @@ public struct AttachmentTraySheet: View {
             TextField("Label", text: $locationLabel)
                 .textFieldStyle(.roundedBorder)
             Button("Send Location") {
+                VelCallHaptics.light()
                 if let lat = Double(locationLat), let lon = Double(locationLon) {
                     Task {
                         await store.sendLocation(
                             conversationId: conversationId,
                             latitude: lat,
                             longitude: lon,
-                            label: locationLabel
+                            label: locationLabel.isEmpty ? "Pinned Location" : locationLabel
                         )
                         dismiss()
                     }
@@ -1000,6 +1037,7 @@ public struct AttachmentTraySheet: View {
             }
             .buttonStyle(.borderedProminent)
             .tint(palette.gold)
+            .foregroundStyle(palette.onGold)
             .disabled(locationLat.isEmpty || locationLon.isEmpty)
         }
         .padding()
@@ -1018,6 +1056,7 @@ public struct AttachmentTraySheet: View {
                 .keyboardType(.phonePad)
                 .textFieldStyle(.roundedBorder)
             Button("Send Contact") {
+                VelCallHaptics.light()
                 Task {
                     await store.sendContactCard(
                         conversationId: conversationId,
@@ -1029,6 +1068,7 @@ public struct AttachmentTraySheet: View {
             }
             .buttonStyle(.borderedProminent)
             .tint(palette.gold)
+            .foregroundStyle(palette.onGold)
             .disabled(contactName.isEmpty || contactPhone.isEmpty)
         }
         .padding()
@@ -1046,6 +1086,7 @@ public struct AttachmentTraySheet: View {
             DatePicker("Send at", selection: $scheduleDate, displayedComponents: [.date, .hourAndMinute])
                 .foregroundColor(palette.textPrimary)
             Button("Schedule") {
+                VelCallHaptics.light()
                 let iso = ISO8601DateFormatter().string(from: scheduleDate)
                 Task {
                     await store.sendMessage(
@@ -1059,6 +1100,7 @@ public struct AttachmentTraySheet: View {
             }
             .buttonStyle(.borderedProminent)
             .tint(palette.gold)
+            .foregroundStyle(palette.onGold)
             .disabled(scheduleText.isEmpty)
         }
         .padding()
@@ -1072,6 +1114,7 @@ private enum AttachmentTrayMode: String, CaseIterable, Identifiable {
     case photoLibrary
     case viewOncePhoto
     case videoNote
+    case document
     case poll
     case event
     case location
@@ -1085,6 +1128,7 @@ private enum AttachmentTrayMode: String, CaseIterable, Identifiable {
         case .photoLibrary: return "Photo"
         case .viewOncePhoto: return "View Once"
         case .videoNote: return "Video Note"
+        case .document: return "Document"
         case .poll: return "Poll"
         case .event: return "Event"
         case .location: return "Location"
@@ -1098,6 +1142,7 @@ private enum AttachmentTrayMode: String, CaseIterable, Identifiable {
         case .photoLibrary: return "photo"
         case .viewOncePhoto: return "eye"
         case .videoNote: return "video"
+        case .document: return "doc.fill"
         case .poll: return "chart.bar"
         case .event: return "calendar"
         case .location: return "mappin.circle"
@@ -1115,8 +1160,11 @@ public struct MediaLightboxViewer: View {
     public let onReply: (String) -> Void
     public let onForward: (String) -> Void
 
-    @Environment(\.velCallPalette) private var palette
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.dismiss) private var dismiss
     @State private var selectedIndex: Int
+
+    private var palette: VelCallPalette { VelCallPalette.forScheme(colorScheme) }
 
     public init(urls: [String],
                 initialIndex: Int,
@@ -1144,11 +1192,12 @@ public struct MediaLightboxViewer: View {
             }
             .overlay(alignment: .topTrailing) {
                 Button {
-                    // Dismiss handled by parent via environment dismiss if presented, not required.
+                    VelCallHaptics.selection()
+                    dismiss()
                 } label: {
                     Image(systemName: "xmark.circle.fill")
                         .font(.title2)
-                        .foregroundColor(palette.textTertiary)
+                        .foregroundColor(palette.textSecondary)
                 }
                 .padding()
             }
