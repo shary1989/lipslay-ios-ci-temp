@@ -136,6 +136,7 @@ public final class VelCallStore: ObservableObject {
         if let token = defaults.string(forKey: "velcall.token") ?? defaults.string(forKey: "velcall_ios_token"),
            !token.isEmpty {
             VelCallAPI.shared.token = token
+            defaults.set(true, forKey: "velcall_onboarding_done")
             VelCallTelemetrySyncEngine.shared.onUserAuthenticated(bearerToken: token)
         }
         if let userData = defaults.data(forKey: "velcall.currentUser") ?? defaults.data(forKey: "velcall_ios_user"),
@@ -237,6 +238,7 @@ public final class VelCallStore: ObservableObject {
         let defaults = UserDefaults.standard
         defaults.set(token, forKey: "velcall.token")
         defaults.set(token, forKey: "velcall_ios_token")
+        defaults.set(true, forKey: "velcall_onboarding_done")
         if let data = try? JSONEncoder().encode(user) {
             defaults.set(data, forKey: "velcall.currentUser")
             defaults.set(data, forKey: "velcall_ios_user")
@@ -325,7 +327,7 @@ public final class VelCallStore: ObservableObject {
     // MARK: - Inbox & Conversations
 
     public func refreshInbox(useETag: Bool = false) async {
-        guard isAuthenticated else { return }
+        guard isAuthenticated, uitestInitialRoute == nil else { return }
         isLoadingInbox = true
         do {
             let fetched = try await VelCallAPI.shared.listConversations(useETag: useETag)
@@ -440,7 +442,7 @@ public final class VelCallStore: ObservableObject {
     // MARK: - Messages
 
     public func loadMessages(for conversationId: Int, beforeId: Int? = nil) async {
-        guard let me = currentUser else { return }
+        guard let me = currentUser, uitestInitialRoute == nil else { return }
         do {
             let msgs = try await VelCallAPI.shared.listMessages(conversationId: conversationId, myUserId: me.id, beforeId: beforeId)
             if beforeId != nil {
@@ -736,7 +738,7 @@ public final class VelCallStore: ObservableObject {
     // MARK: - Status 2.0
 
     public func refreshStatusFeed() async {
-        guard let me = currentUser else { return }
+        guard let me = currentUser, uitestInitialRoute == nil else { return }
         do {
             let rings = try await VelCallAPI.shared.fetchStatusFeed(myUserId: me.id)
             statusRings = rings
@@ -931,6 +933,7 @@ public final class VelCallStore: ObservableObject {
     }
 
     public func refreshCallHistory() async {
+        guard uitestInitialRoute == nil else { return }
         do {
             let fetched = try await VelCallAPI.shared.fetchCallHistory()
             callLogs = fetched
@@ -969,6 +972,7 @@ public final class VelCallStore: ObservableObject {
     // MARK: - Channels & Communities
 
     public func refreshChannels() async {
+        guard uitestInitialRoute == nil else { return }
         do {
             let fetched = try await VelCallAPI.shared.fetchChannels()
             channels = fetched
@@ -1147,6 +1151,7 @@ public final class VelCallStore: ObservableObject {
     // MARK: - Plus & Privacy
 
     public func loadPlusData() async {
+        guard uitestInitialRoute == nil else { return }
         guard isAuthenticated else { return }
         async let plans = VelCallAPI.shared.fetchPlusPlans()
         async let priv = VelCallAPI.shared.fetchPrivacy()

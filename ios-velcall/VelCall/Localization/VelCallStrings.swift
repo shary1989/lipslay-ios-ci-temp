@@ -288,18 +288,107 @@ public enum VelStrings: String, CaseIterable, Sendable {
     }
 
     public static func tr(_ lang: String, _ key: String) -> String {
-        if let item = VelStrings(rawValue: key) {
+        let normalizedKey = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lowerKey = normalizedKey.lowercased()
+        if let item = VelStrings(rawValue: normalizedKey) ?? VelStrings(rawValue: lowerKey) {
             return item.localized(forLanguageCode: lang)
         }
-        switch key {
-        case "new_chat":
-            return isRTL(lang) ? (lang.lowercased().hasPrefix("ur") ? "نئی چیٹ" : "دردشة جديدة") : "New chat"
-        case "delete_account":
-            return isRTL(lang) ? (lang.lowercased().hasPrefix("ur") ? "اکاؤنٹ حذف کریں" : "حذف الحساب") : "Delete Account"
-        default:
-            return key
+        let code = String(lang.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().prefix(2))
+        if let extra = extraTable[lowerKey] {
+            switch code {
+            case "ar": return extra.ar
+            case "ur": return extra.ur
+            default: return extra.en
+            }
         }
+        // Humanize any unmapped snake_case identifier so raw keys never leak into UI
+        if normalizedKey.contains("_") {
+            return normalizedKey
+                .split(separator: "_")
+                .map { $0.prefix(1).uppercased() + $0.dropFirst().lowercased() }
+                .joined(separator: " ")
+        }
+        return normalizedKey
     }
+
+    private static let extraTable: [String: (en: String, ar: String, ur: String)] = [
+        "new_chat": ("New chat", "دردشة جديدة", "نئی چیٹ"),
+        "delete_account": ("Delete Account", "حذف الحساب", "اکاؤنٹ حذف کریں"),
+        "delete_account_confirm": ("This permanently deletes your VelCall account and local session.", "سيؤدي هذا إلى حذف حسابك نهائياً.", "یہ آپ کا ویل کال اکاؤنٹ مستقل طور پر حذف کر دے گا۔"),
+        "search": ("Search chats", "البحث في الدردشات", "چیٹس تلاش کریں"),
+        "search_contacts": ("Search contacts", "البحث في جهات الاتصال", "رابطے تلاش کریں"),
+        "new_group": ("New Group", "مجموعة جديدة", "نیا گروپ"),
+        "new_contact": ("New Contact", "جهة اتصال جديدة", "نیا رابطہ"),
+        "find_contacts": ("Find Friends", "اكتشف الأصدقاء", "دوست تلاش کریں"),
+        "contacts_connected": ("Contacts connected", "تم ربط جهات الاتصال", "رابطے منسلک ہو گئے"),
+        "edit_profile": ("Edit Profile", "تعديل الملف الشخصي", "پروفائل میں ترمیم کریں"),
+        "encryption_active": ("End-to-end encrypted · Active", "مشفر تماماً بين الطرفين · نشط", "مکمل خفیہ کاری · فعال"),
+        "velcall_plus": ("VELCALL PLUS · 50% LAUNCH OFFER", "VELCALL PLUS · عرض الإطلاق", "ویل کال پلس · خصوصی پیشکش"),
+        "checkout": ("Upgrade", "ترقية", "اپ گریڈ"),
+        "checkout_failed": ("Unable to open checkout right now", "تعذر فتح الدفع الآن", "ابھی چیک آؤٹ نہیں کھل سکا"),
+        "ghost_stealth_privacy": ("GHOST & STEALTH PRIVACY", "خصوصية الشبح والتخفي", "گھوسٹ اور اسٹیلتھ پرائیویسی"),
+        "hide_blue_ticks": ("Hide Blue Read Ticks", "إخفاء علامات القراءة", "پڑھے جانے کے نشان چھپائیں"),
+        "hide_online_last_seen": ("Hide Online & Last Seen", "إخفاء الظهور وآخر ظهور", "آن لائن اور لاسٹ سین چھپائیں"),
+        "hide_typing_indicator": ("Hide Typing Indicator", "إخفاء مؤشر الكتابة", "ٹائپنگ انڈیکیٹر چھپائیں"),
+        "anti_delete_private_vault": ("Anti-Delete Private Vault", "خزنة الرسائل المحذوفة", "اینٹی ڈیلیٹ پرائیویٹ والٹ"),
+        "encrypted_backup": ("Encrypted Chat Backup", "النسخ الاحتياطي المشفر", "خفیہ چیٹ بیک اپ"),
+        "storage_data": ("Storage & Data", "التخزين والبيانات", "اسٹوریج اور ڈیٹا"),
+        "status_hub": ("Status Updates", "تحديثات الحالة", "اسٹیٹس اپ ڈیٹس"),
+        "channels_communities": ("Channels & Communities", "القنوات والمجتمعات", "چینلز اور کمیونٹیز"),
+        "help_diagnostics": ("Help Centre & Diagnostics", "مركز المساعدة والتشخيص", "مدد مرکز اور تشخیص"),
+        "my_status": ("My Status", "حالتي", "میرا اسٹیٹس"),
+        "locked": ("Locked", "مقفلة", "لاک شدہ"),
+        "lock": ("Lock", "قفل", "لاک"),
+        "unlock": ("Unlock", "فتح القفل", "ان لاک"),
+        "pin": ("Pin", "تثبيت", "پن کریں"),
+        "pin_invalid": ("Incorrect PIN", "رمز غير صحيح", "غلط پن"),
+        "pin_prompt_message": ("Enter your 6-digit PIN to unlock chats.", "أدخل رمز PIN لفتح الدردشات.", "لاک چیٹس کھولنے کے لیے پن درج کریں۔"),
+        "favourite": ("Favourite", "مفضلة", "پسندیدہ"),
+        "archive": ("Archive", "أرشفة", "آرکائیو"),
+        "mute": ("Mute", "كتم", "خاموش"),
+        "typing": ("typing…", "يكتب الآن…", "لکھ رہا ہے…"),
+        "online": ("Online", "متصل الآن", "آن لائن"),
+        "message": ("Message", "رسالة", "پیغام"),
+        "done": ("Done", "تم", "مکمل"),
+        "cancel": ("Cancel", "إلغاء", "منسوخ"),
+        "save": ("Save", "حفظ", "محفوظ کریں"),
+        "delete": ("Delete", "حذف", "حذف کریں"),
+        "block": ("Block", "حظر", "بلاک"),
+        "blocked": ("Blocked", "محظور", "بلاک شدہ"),
+        "report": ("Report", "إبلاغ", "رپورٹ"),
+        "reported": ("Report submitted", "تم إرسال البلاغ", "رپورٹ بھیج دی گئی"),
+        "logout": ("Log out", "تسجيل الخروج", "لاگ آؤٹ"),
+        "logout_confirm": ("Log out of VelCall on this iPhone?", "هل تريد تسجيل الخروج؟", "کیا آپ لاگ آؤٹ کرنا چاہتے ہیں؟"),
+        "system": ("System", "النظام", "سسٹم"),
+        "glacier_pearl": ("Glacier Pearl", "لؤلؤي فاتح", "گلیشیئر پرل"),
+        "noir_titanium": ("Noir Titanium", "تيتانيوم داكن", "نوئر ٹائٹینیم"),
+        "velcall_user": ("VelCall Member", "مستخدم VelCall", "ویل کال ممبر"),
+        "no_chats_title": ("No chats yet", "لا توجد دردشات بعد", "ابھی کوئی چیٹ نہیں"),
+        "no_chats_subtitle": ("Tap the gold pencil to start an encrypted conversation.", "اضغط على القلم لبدء محادثة مشفرة.", "نئی گفتگو شروع کرنے کے لیے پنسل دبائیں۔"),
+        "no_groups_title": ("No groups yet", "لا توجد مجموعات بعد", "ابھی کوئی گروپ نہیں"),
+        "no_groups_subtitle": ("Create a group to chat and host HD rooms.", "أنشئ مجموعة للدردشة والمكالمات الجماعية.", "گروپ چیٹ اور کال کے لیے نیا گروپ بنائیں۔"),
+        "no_unread_title": ("All caught up", "تمت قراءة كل الرسائل", "تمام پیغامات پڑھ لیے گئے"),
+        "no_results": ("No matches found", "لا توجد نتائج", "کوئی نتیجہ نہیں ملا"),
+        "no_results_subtitle": ("Try a different name or keyword.", "جرّب اسماً آخر.", "کوئی دوسرا لفظ تلاش کریں۔"),
+        "no_contacts": ("No contacts connected yet", "لا توجد جهات اتصال بعد", "ابھی کوئی رابطہ موجود نہیں"),
+        "no_contacts_found": ("No matching contacts", "لم يتم العثور على جهات اتصال", "کوئی مماثل رابطہ نہیں ملا"),
+        "create": ("Create", "إنشاء", "بنائیں"),
+        "create_new": ("Create New", "إنشاء جديد", "نیا بنائیں"),
+        "channel": ("Channel", "قناة", "چینل"),
+        "community": ("Community", "مجتمع", "کمیونٹی"),
+        "discover": ("Discover", "استكشف", "دریافت کریں"),
+        "members": ("members", "أعضاء", "ارکان"),
+        "linked_groups": ("Linked Groups", "المجموعات المرتبطة", "منسلک گروپس"),
+        "link_groups": ("Link Groups", "ربط مجموعات", "گروپس جوڑیں"),
+        "start_community_room": ("Start HD Room", "بدء غرفة صوت/فيديو", "ایچ ڈی روم شروع کریں"),
+        "name": ("Name", "الاسم", "نام"),
+        "group_name": ("Group Name", "اسم المجموعة", "گروپ کا نام"),
+        "description": ("Description", "الوصف", "تفصیل"),
+        "direct": ("Direct Chat", "محادثة مباشرة", "براہ راست چیٹ"),
+        "deleted": ("This message was deleted", "تم حذف هذه الرسالة", "یہ پیغام حذف کر دیا گیا"),
+        "invalid_image": ("Could not process image", "تعذر معالجة الصورة", "تصویر پراسیس نہیں ہو سکی"),
+        "error": ("Connection unavailable", "الاتصال غير متاح", "کنکشن دستیاب نہیں")
+    ]
 
     public static func isRTL(_ lang: String) -> Bool {
         let code = String(lang.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().prefix(2))

@@ -229,9 +229,9 @@ private struct CallControlButton: View {
 
     var body: some View {
         Button(action: action) {
-            VStack(spacing: 4) {
+            VStack(spacing: 2) {
                 Image(systemName: icon)
-                    .font(.system(size: 22, weight: .semibold))
+                    .font(.system(size: 18, weight: .semibold))
                     .foregroundColor(tint)
                 if let label = label {
                     Text(label)
@@ -240,9 +240,9 @@ private struct CallControlButton: View {
                         .lineLimit(1)
                 }
             }
-            .frame(width: 52, height: 52)
+            .frame(width: 44, height: 44)
             .background(Circle().fill(.ultraThinMaterial))
-            .overlay(Circle().stroke(tint.opacity(0.2), lineWidth: 1))
+            .overlay(Circle().stroke(tint.opacity(0.25), lineWidth: 1))
         }
         .buttonStyle(.plain)
     }
@@ -275,7 +275,7 @@ private struct IncomingCallButtons: View {
                 Button(action: acceptAction) {
                     Image(systemName: "phone.fill")
                         .font(.system(size: 26, weight: .bold))
-                        .foregroundColor(palette.goldInk)
+                        .foregroundColor(palette.onGold)
                         .frame(width: 72, height: 72)
                         .background(Circle().fill(palette.gold))
                         .shadow(color: palette.gold.opacity(0.4), radius: 10, y: 4)
@@ -293,21 +293,34 @@ private struct IncomingCallButtons: View {
 private struct ActiveCallDock: View {
     let palette: VelCallPalette
     let session: VCCallSession
+    @Binding var isMuted: Bool
+    @Binding var isSpeakerOn: Bool
     let toggleVideo: () -> Void
     let flipCamera: () -> Void
     let toggleScreenShare: () -> Void
     let endCall: () -> Void
 
     var body: some View {
-        HStack(spacing: 16) {
-            CallControlButton(icon: "mic.fill", tint: palette.textPrimary) {}
-            CallControlButton(icon: "speaker.wave.2.fill", tint: palette.textPrimary) {}
-            CallControlButton(icon: session.isVideo ? "video.slash.fill" : "video.fill", tint: palette.textPrimary, action: toggleVideo)
+        HStack(spacing: 8) {
+            CallControlButton(icon: isMuted ? "mic.slash.fill" : "mic.fill", tint: isMuted ? palette.gold : palette.textPrimary) {
+                isMuted.toggle()
+            }
+            CallControlButton(icon: isSpeakerOn ? "speaker.wave.3.fill" : "speaker.wave.2.fill", tint: isSpeakerOn ? palette.gold : palette.textPrimary) {
+                isSpeakerOn.toggle()
+            }
+            CallControlButton(icon: session.isVideo ? "video.fill" : "video.slash.fill", tint: session.isVideo ? palette.gold : palette.textPrimary, action: toggleVideo)
             CallControlButton(icon: "arrow.triangle.2.circlepath.camera.fill", tint: palette.textPrimary, action: flipCamera)
-            CallControlButton(icon: "rectangle.on.rectangle.angled", tint: palette.textPrimary, action: toggleScreenShare)
-            CallControlButton(icon: "phone.down.fill", tint: palette.danger, action: endCall)
+            CallControlButton(icon: "rectangle.on.rectangle.angled", tint: session.isScreenSharing ? palette.gold : palette.textPrimary, action: toggleScreenShare)
+            Button(action: endCall) {
+                Image(systemName: "phone.down.fill")
+                    .font(.system(size: 18, weight: .bold))
+                    .foregroundColor(.white)
+                    .frame(width: 46, height: 46)
+                    .background(Circle().fill(palette.danger))
+            }
+            .buttonStyle(.plain)
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, 12)
         .padding(.vertical, 14)
         .background(Capsule().fill(.ultraThinMaterial))
         .overlay(Capsule().stroke(palette.hairline, lineWidth: 0.5))
@@ -317,10 +330,12 @@ private struct ActiveCallDock: View {
 // MARK: - CallOverlayView
 public struct CallOverlayView: View {
     @Environment(\.colorScheme) private var colorScheme
-    @StateObject private var store = VelCallStore()
+    @EnvironmentObject private var store: VelCallStore
     @State private var connectedDate: Date?
     @State private var pipOffset: CGSize = .zero
     @State private var isCameraAuthorized = false
+    @State private var isMuted = false
+    @State private var isSpeakerOn = true
     public let session: VCCallSession
 
     public init(session: VCCallSession) {
@@ -374,6 +389,8 @@ public struct CallOverlayView: View {
                     ActiveCallDock(
                         palette: palette,
                         session: session,
+                        isMuted: $isMuted,
+                        isSpeakerOn: $isSpeakerOn,
                         toggleVideo: { store.toggleCallVideo() },
                         flipCamera: { store.flipCallCamera() },
                         toggleScreenShare: { store.toggleCallScreenShare() },
@@ -493,13 +510,13 @@ public struct CallOverlayView: View {
                     CameraFallbackView(palette: palette)
                 }
             }
-            .frame(width: 120, height: 180)
+            .frame(width: 104, height: 148)
             .clipShape(RoundedRectangle(cornerRadius: 16))
             .overlay(RoundedRectangle(cornerRadius: 16).stroke(palette.hairline, lineWidth: 1))
             .shadow(color: Color.black.opacity(0.35), radius: 10, y: 4)
             .position(
-                x: geo.size.width - 70 + pipOffset.width,
-                y: geo.size.height - 130 + pipOffset.height
+                x: max(68, min(geo.size.width - 68, geo.size.width - 68 + pipOffset.width)),
+                y: max(120, min(geo.size.height - 175, geo.size.height - 185 + pipOffset.height))
             )
             .gesture(
                 DragGesture()
@@ -590,7 +607,7 @@ private struct GroupCallDock: View {
 // MARK: - GroupCallOverlayView
 public struct GroupCallOverlayView: View {
     @Environment(\.colorScheme) private var colorScheme
-    @StateObject private var store = VelCallStore()
+    @EnvironmentObject private var store: VelCallStore
     public let room: VCGroupCallRoom
 
     public init(room: VCGroupCallRoom) {

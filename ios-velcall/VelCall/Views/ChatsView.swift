@@ -635,7 +635,7 @@ public struct ChatsView: View {
                     .shadow(color: Color.black.opacity(0.20), radius: 12, x: 0, y: 6)
                 Image(systemName: "pencil")
                     .font(.system(size: 20, weight: .bold))
-                    .foregroundColor(Color.white)
+                    .foregroundColor(palette.onGold)
             }
         }
         .buttonStyle(.plain)

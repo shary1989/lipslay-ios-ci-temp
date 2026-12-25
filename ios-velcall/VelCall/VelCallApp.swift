@@ -129,15 +129,16 @@ public struct VelCallRootView: View {
     }
 
     private var mainTabbedScaffold: some View {
-        tabContent
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                AtelierGlassBottomBar(
-                    selectedTab: $store.selectedTab,
-                    palette: palette,
-                    unreadCount: store.totalUnreadChats,
-                    labels: tabLabels
-                )
-            }
+        VStack(spacing: 0) {
+            tabContent
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            AtelierGlassBottomBar(
+                selectedTab: $store.selectedTab,
+                palette: palette,
+                unreadCount: store.totalUnreadChats,
+                labels: tabLabels
+            )
+        }
     }
 
     @ViewBuilder

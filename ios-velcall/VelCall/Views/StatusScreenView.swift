@@ -147,7 +147,7 @@ public struct StatusHubSheetView: View {
                 PhotosPicker(selection: $selectedPhoto, matching: .images) {
                     Image(systemName: "camera.fill")
                         .font(.system(size: 22, weight: .semibold))
-                        .foregroundColor(store.palette.goldInk)
+                        .foregroundColor(store.palette.onGold)
                         .frame(width: 56, height: 56)
                         .background(store.palette.gold)
                         .clipShape(RoundedRectangle(cornerRadius: 20))
@@ -288,8 +288,8 @@ public struct StatusHubSheetView: View {
                 store.showStatusTextComposer = true
             } label: {
                 Text("+ Add")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundColor(store.palette.goldInk)
+                    .font(.subheadline.weight(.bold))
+                    .foregroundColor(store.palette.onGold)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 8)
                     .background(Capsule().fill(store.palette.gold))
@@ -438,11 +438,11 @@ public struct StatusTextComposerView: View {
                         }
                     } label: {
                         Text("Post")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundColor(store.palette.goldInk)
+                            .font(.subheadline.weight(.bold))
+                            .foregroundColor(Color(hex: 0x0E0F13))
                             .padding(.horizontal, 18)
                             .padding(.vertical, 8)
-                            .background(Capsule().fill(store.palette.gold))
+                            .background(Capsule().fill(Color(hex: 0xD4AF6A)))
                     }
                     .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
@@ -788,10 +788,19 @@ public struct StatusFullscreenViewer: View {
                         }
                         Spacer()
                     }
-                    HStack(spacing: 8) {
-                        TextField("Reply...", text: $replyText)
-                            .textFieldStyle(.roundedBorder)
-                            .foregroundColor(.white)
+                    HStack(spacing: 10) {
+                        TextField(
+                            "",
+                            text: $replyText,
+                            prompt: Text("Reply to \(initialRing.userName)…").foregroundColor(.white.opacity(0.72))
+                        )
+                        .font(.system(size: 14))
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 16)
+                        .frame(height: 42)
+                        .background(Capsule().fill(Color.white.opacity(0.16)))
+                        .overlay(Capsule().stroke(Color.white.opacity(0.28), lineWidth: 1))
+
                         Button {
                             let content = replyText
                             Task {
@@ -799,9 +808,11 @@ public struct StatusFullscreenViewer: View {
                                 replyText = ""
                             }
                         } label: {
-                            Image(systemName: "arrow.up.circle.fill")
-                                .font(.title2)
-                                .foregroundColor(.white)
+                            Image(systemName: "paperplane.fill")
+                                .font(.system(size: 15, weight: .bold))
+                                .foregroundColor(Color(hex: 0x0E0F13))
+                                .frame(width: 42, height: 42)
+                                .background(Circle().fill(Color(hex: 0xD4AF6A)))
                         }
                     }
                 }

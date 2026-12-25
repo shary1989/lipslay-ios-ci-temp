@@ -554,15 +554,14 @@ public struct ProfileSettingsView: View {
         NavigationStack {
             VStack(spacing: 0) {
                 AtelierGlassTopBar(palette: palette) {
-                    VStack(spacing: 4) {
+                    HStack {
                         Text(store.tr("profile"))
-                            .font(.system(size: 28, weight: .bold, design: .serif))
+                            .font(.system(size: 26, weight: .bold))
                             .foregroundColor(palette.textPrimary)
-                        Text("You")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundColor(palette.textSecondary)
+                        Spacer()
                     }
-                    .frame(maxWidth: .infinity)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 6)
                 }
 
                 List {
@@ -612,7 +611,6 @@ public struct ProfileSettingsView: View {
             } message: {
                 Text(store.tr("delete_account_confirm"))
             }
-            .preferredColorScheme(preferredScheme)
         }
     }
 
@@ -735,14 +733,14 @@ public struct ProfileSettingsView: View {
                         startPlusCheckout(plan: plan)
                     } label: {
                         if plusCheckoutInProgress {
-                            ProgressView().tint(palette.goldInk)
+                            ProgressView().tint(palette.onGold)
                         } else {
                             Text(store.tr("checkout"))
-                                .font(.system(size: 14, weight: .bold))
-                                .foregroundColor(palette.goldInk)
-                                .padding(.horizontal, 12)
+                                .font(.system(size: 13, weight: .bold))
+                                .foregroundColor(palette.onGold)
+                                .padding(.horizontal, 14)
                                 .padding(.vertical, 8)
-                                .background(palette.gold, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                                .background(palette.gold, in: Capsule())
                         }
                     }
                     .buttonStyle(.plain)
@@ -763,14 +761,14 @@ public struct ProfileSettingsView: View {
                 title: store.tr("hide_blue_ticks"),
                 icon: "eye.slash.fill",
                 isOn: Binding(
-                    get: { hideBlueTicks },
+                    get: { store.privacy.hideBlueTicks },
                     set: { val in
-                        hideBlueTicks = val
+                        store.privacy.hideBlueTicks = val
                         Task {
                             await store.togglePrivacy(
-                                key: "hideBlueTicks",
+                                key: "hide_blue_ticks",
                                 value: val,
-                                revert: { hideBlueTicks = !val }
+                                revert: { store.privacy.hideBlueTicks = !val }
                             )
                         }
                     }
@@ -780,14 +778,14 @@ public struct ProfileSettingsView: View {
                 title: store.tr("hide_online_last_seen"),
                 icon: "moon.zzz.fill",
                 isOn: Binding(
-                    get: { hideOnline },
+                    get: { store.privacy.hideOnline },
                     set: { val in
-                        hideOnline = val
+                        store.privacy.hideOnline = val
                         Task {
                             await store.togglePrivacy(
-                                key: "hideOnline",
+                                key: "hide_online",
                                 value: val,
-                                revert: { hideOnline = !val }
+                                revert: { store.privacy.hideOnline = !val }
                             )
                         }
                     }
@@ -797,14 +795,14 @@ public struct ProfileSettingsView: View {
                 title: store.tr("hide_typing_indicator"),
                 icon: "keyboard.fill",
                 isOn: Binding(
-                    get: { hideTyping },
+                    get: { store.privacy.hideTyping },
                     set: { val in
-                        hideTyping = val
+                        store.privacy.hideTyping = val
                         Task {
                             await store.togglePrivacy(
-                                key: "hideTyping",
+                                key: "hide_typing",
                                 value: val,
-                                revert: { hideTyping = !val }
+                                revert: { store.privacy.hideTyping = !val }
                             )
                         }
                     }
@@ -814,14 +812,14 @@ public struct ProfileSettingsView: View {
                 title: store.tr("anti_delete_private_vault"),
                 icon: "archivebox.fill",
                 isOn: Binding(
-                    get: { antiDeleteVault },
+                    get: { store.privacy.antiDeleteVault },
                     set: { val in
-                        antiDeleteVault = val
+                        store.privacy.antiDeleteVault = val
                         Task {
                             await store.togglePrivacy(
-                                key: "antiDeleteVault",
+                                key: "anti_delete_vault",
                                 value: val,
-                                revert: { antiDeleteVault = !val }
+                                revert: { store.privacy.antiDeleteVault = !val }
                             )
                         }
                     }
@@ -848,10 +846,10 @@ public struct ProfileSettingsView: View {
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundColor(palette.textSecondary)
         ) {
-            Picker(selection: $appearanceMode) {
-                Text(store.tr("system")).tag("System")
-                Text(store.tr("glacier_pearl")).tag("Light")
-                Text(store.tr("noir_titanium")).tag("Dark")
+            Picker(selection: $store.appearanceMode) {
+                Text(store.tr("system")).tag(0)
+                Text(store.tr("glacier_pearl")).tag(1)
+                Text(store.tr("noir_titanium")).tag(2)
             } label: {
                 HStack {
                     Image(systemName: "circle.lefthalf.filled")
@@ -866,7 +864,7 @@ public struct ProfileSettingsView: View {
 
     private var inviteSection: some View {
         Section {
-            ShareLink(item: URL(string: "https://velcall.app/invite")!) {
+            ShareLink(item: URL(string: "https://velcall.com")!) {
                 HStack {
                     Image(systemName: "gift.fill")
                         .foregroundColor(palette.gold)

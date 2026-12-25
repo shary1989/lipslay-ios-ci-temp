@@ -114,6 +114,11 @@ public struct VelCallPalette: Sendable {
     public static var light: VelCallPalette { .glacierPearl }
     public static var dark: VelCallPalette { .noirTitanium }
 
+    /// High-contrast ink for text/icons placed directly on `palette.gold` buttons/badges.
+    public var onGold: Color {
+        isDark ? Color(hex: 0x0E0F13) : Color.white
+    }
+
     public func senderHue(for id: Int) -> Color {
         let safeId = abs(id)
         return hues[safeId % hues.count]
@@ -391,13 +396,14 @@ public struct AtelierUnreadBadge: View {
     public var body: some View {
         if count > 0 {
             Text(displayText)
-                .font(.system(size: 12, weight: .semibold, design: .rounded))
-                .foregroundColor(.white)
-                .padding(.horizontal, 6)
+                .font(.system(size: 11, weight: .bold, design: .rounded).monospacedDigit())
+                .foregroundColor(hasMention ? .white : palette.onGold)
+                .padding(.horizontal, 7)
                 .padding(.vertical, 3)
+                .frame(minWidth: 20, minHeight: 20)
                 .background(
                     Capsule()
-                        .fill(hasMention ? palette.danger : palette.textTertiary)
+                        .fill(hasMention ? palette.danger : palette.gold)
                 )
         }
     }
