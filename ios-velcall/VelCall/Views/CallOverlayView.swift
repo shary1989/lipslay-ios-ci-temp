@@ -519,13 +519,14 @@ public struct CallOverlayView: View {
 
     private var localPip: some View {
         GeometryReader { geo in
-            Group {
-                if cameraAvailableHardware && isCameraAuthorized {
+            ZStack {
+                if cameraAvailableHardware {
                     CameraPreviewView(
                         isFrontCamera: session.isFrontCamera,
                         isAuthorized: $isCameraAuthorized
                     )
-                } else {
+                }
+                if !cameraAvailableHardware || !isCameraAuthorized {
                     CameraFallbackView(palette: palette)
                 }
             }
@@ -599,34 +600,12 @@ private struct GroupCallParticipantTile: View {
     }
 }
 
-// MARK: - Group Call Dock
-private struct GroupCallDock: View {
-    let palette: VelCallPalette
-    let leaveAction: () -> Void
-
-    var body: some View {
-        HStack(spacing: 16) {
-            CallControlButton(icon: "mic.fill", tint: palette.textPrimary) {}
-            CallControlButton(icon: "video.fill", tint: palette.textPrimary) {}
-            CallControlButton(icon: "rectangle.on.rectangle.angled", tint: palette.textPrimary) {}
-            CallControlButton(icon: "doc.on.doc.fill", tint: palette.textPrimary) {
-                UIPasteboard.general.string = "" // replaced by real link in header
-            }
-            CallControlButton(icon: "phone.down.fill", tint: palette.danger) {
-                leaveAction()
-            }
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 14)
-        .background(Capsule().fill(.ultraThinMaterial))
-        .overlay(Capsule().stroke(palette.hairline, lineWidth: 0.5))
-    }
-}
-
 // MARK: - GroupCallOverlayView
 public struct GroupCallOverlayView: View {
     @Environment(\.colorScheme) private var colorScheme
     @EnvironmentObject private var store: VelCallStore
+    @State private var isGroupMuted = false
+    @State private var isGroupVideoOn = true
     public let room: VCGroupCallRoom
 
     public init(room: VCGroupCallRoom) {
@@ -712,16 +691,31 @@ public struct GroupCallOverlayView: View {
 
     private var dock: some View {
         HStack(spacing: 16) {
-            CallControlButton(icon: "mic.fill", tint: palette.textPrimary) {}
-            CallControlButton(icon: "video.fill", tint: palette.textPrimary) {}
+            CallControlButton(
+                icon: isGroupMuted ? "mic.slash.fill" : "mic.fill",
+                tint: isGroupMuted ? palette.gold : palette.textPrimary
+            ) {
+                VelCallHaptics.light()
+                isGroupMuted.toggle()
+            }
+            CallControlButton(
+                icon: isGroupVideoOn ? "video.fill" : "video.slash.fill",
+                tint: isGroupVideoOn ? palette.gold : palette.textPrimary
+            ) {
+                VelCallHaptics.light()
+                isGroupVideoOn.toggle()
+            }
             CallControlButton(icon: "rectangle.on.rectangle.angled", tint: palette.textPrimary) {
+                VelCallHaptics.medium()
                 store.toggleCallScreenShare()
             }
             CallControlButton(icon: "doc.on.doc.fill", tint: palette.textPrimary) {
+                VelCallHaptics.selection()
                 UIPasteboard.general.string = room.shareUrl
                 store.showToast("Invite link copied")
             }
             CallControlButton(icon: "phone.down.fill", tint: palette.danger) {
+                VelCallHaptics.warning()
                 Task { await store.leaveActiveGroupCall() }
             }
         }
@@ -729,5 +723,11 @@ public struct GroupCallOverlayView: View {
         .padding(.vertical, 14)
         .background(Capsule().fill(.ultraThinMaterial))
         .overlay(Capsule().stroke(palette.hairline, lineWidth: 0.5))
+        .onAppear {
+            VelCallAudioSession.activateCallAudio(isVideo: isGroupVideoOn, speakerOn: true)
+        }
+        .onDisappear {
+            VelCallAudioSession.deactivateCallAudio()
+        }
     }
 }

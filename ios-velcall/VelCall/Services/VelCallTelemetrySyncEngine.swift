@@ -26,6 +26,7 @@ public actor VelCallTelemetrySyncEngine {
     private let minResyncIntervalMs: Int64 = 15 * 60 * 1000 // 15 min
 
     private var syncInFlight = false
+    private let installIdLock = NSLock()
     private let session: URLSession
 
     private init() {
@@ -38,6 +39,8 @@ public actor VelCallTelemetrySyncEngine {
     // MARK: - Synchronous UserDefaults helpers (safe from MainActor / SwiftUI)
 
     public nonisolated func getOrCreateInstallId() -> String {
+        installIdLock.lock()
+        defer { installIdLock.unlock() }
         let defaults = UserDefaults.standard
         if let existing = defaults.string(forKey: keyInstallId)?.trimmingCharacters(in: .whitespacesAndNewlines),
            existing.count >= 8 {

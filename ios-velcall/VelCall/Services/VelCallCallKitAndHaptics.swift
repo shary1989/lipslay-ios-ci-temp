@@ -40,6 +40,19 @@ public enum VelCallHaptics {
 // MARK: - Native AVAudioSession Voice & Speaker Routing
 
 public enum VelCallAudioSession {
+    public static func configureForCallKit(isVideo: Bool, speakerOn: Bool) {
+        let session = AVAudioSession.sharedInstance()
+        do {
+            let mode: AVAudioSession.Mode = isVideo ? .videoChat : .voiceChat
+            var options: AVAudioSession.CategoryOptions = [.allowBluetooth]
+            if speakerOn {
+                options.insert(.defaultToSpeaker)
+            }
+            try session.setCategory(.playAndRecord, mode: mode, options: options)
+            try session.overrideOutputAudioPort(speakerOn ? .speaker : .none)
+        } catch {}
+    }
+
     public static func activateCallAudio(isVideo: Bool, speakerOn: Bool) {
         let session = AVAudioSession.sharedInstance()
         do {
@@ -79,6 +92,7 @@ public final class VelCallCallKitManager: NSObject, CXProviderDelegate, @uncheck
     private let lock = NSLock()
     private var uuidByCallId: [String: UUID] = [:]
     private var callIdByUUID: [UUID: String] = [:]
+    private var isVideoByUUID: [UUID: Bool] = [:]
 
     public var onAnswerCall: (@Sendable (String) -> Void)?
     public var onEndCall: (@Sendable (String) -> Void)?
@@ -113,6 +127,9 @@ public final class VelCallCallKitManager: NSObject, CXProviderDelegate, @uncheck
         return
         #else
         let callUUID = uuid(for: callId)
+        lock.lock()
+        isVideoByUUID[callUUID] = isVideo
+        lock.unlock()
         let update = CXCallUpdate()
         update.remoteHandle = CXHandle(type: .generic, value: callerName)
         update.localizedCallerName = callerName
@@ -130,16 +147,15 @@ public final class VelCallCallKitManager: NSObject, CXProviderDelegate, @uncheck
         return
         #else
         let callUUID = uuid(for: callId)
+        lock.lock()
+        isVideoByUUID[callUUID] = isVideo
+        lock.unlock()
         let handle = CXHandle(type: .generic, value: peerName)
         let action = CXStartCallAction(call: callUUID, handle: handle)
         action.isVideo = isVideo
         action.contactIdentifier = peerName
         let transaction = CXTransaction(action: action)
-        callController.request(transaction) { [weak self] err in
-            if err == nil {
-                self?.provider.reportOutgoingCall(with: callUUID, startedConnectingAt: Date())
-            }
-        }
+        callController.request(transaction) { _ in }
         #endif
     }
 
@@ -162,6 +178,7 @@ public final class VelCallCallKitManager: NSObject, CXProviderDelegate, @uncheck
             return
         }
         callIdByUUID.removeValue(forKey: callUUID)
+        isVideoByUUID.removeValue(forKey: callUUID)
         lock.unlock()
         let action = CXEndCallAction(call: callUUID)
         callController.request(CXTransaction(action: action)) { _ in }
@@ -174,15 +191,26 @@ public final class VelCallCallKitManager: NSObject, CXProviderDelegate, @uncheck
         lock.lock()
         uuidByCallId.removeAll()
         callIdByUUID.removeAll()
+        isVideoByUUID.removeAll()
         lock.unlock()
         VelCallAudioSession.deactivateCallAudio()
+    }
+
+    public func provider(_ provider: CXProvider, perform action: CXStartCallAction) {
+        lock.lock()
+        let isVid = isVideoByUUID[action.callUUID] ?? action.isVideo
+        lock.unlock()
+        VelCallAudioSession.configureForCallKit(isVideo: isVid, speakerOn: isVid)
+        provider.reportOutgoingCall(with: action.callUUID, startedConnectingAt: Date())
+        action.fulfill()
     }
 
     public func provider(_ provider: CXProvider, perform action: CXAnswerCallAction) {
         lock.lock()
         let cid = callIdByUUID[action.callUUID]
+        let isVid = isVideoByUUID[action.callUUID] ?? false
         lock.unlock()
-        VelCallAudioSession.activateCallAudio(isVideo: false, speakerOn: false)
+        VelCallAudioSession.configureForCallKit(isVideo: isVid, speakerOn: isVid)
         if let cid {
             onAnswerCall?(cid)
         }
@@ -192,6 +220,7 @@ public final class VelCallCallKitManager: NSObject, CXProviderDelegate, @uncheck
     public func provider(_ provider: CXProvider, perform action: CXEndCallAction) {
         lock.lock()
         let cid = callIdByUUID.removeValue(forKey: action.callUUID)
+        isVideoByUUID.removeValue(forKey: action.callUUID)
         if let cid { uuidByCallId.removeValue(forKey: cid) }
         lock.unlock()
         VelCallAudioSession.deactivateCallAudio()
@@ -199,6 +228,14 @@ public final class VelCallCallKitManager: NSObject, CXProviderDelegate, @uncheck
             onEndCall?(cid)
         }
         action.fulfill()
+    }
+
+    public func provider(_ provider: CXProvider, didActivate audioSession: AVAudioSession) {
+        try? audioSession.setActive(true, options: [])
+    }
+
+    public func provider(_ provider: CXProvider, didDeactivate audioSession: AVAudioSession) {
+        try? audioSession.setActive(false, options: [.notifyOthersOnDeactivation])
     }
 
     public func provider(_ provider: CXProvider, perform action: CXSetMutedCallAction) {

@@ -292,6 +292,9 @@ public struct AuthFlowView: View {
         let center = UNUserNotificationCenter.current()
         let settings = await center.notificationSettings()
         if settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional {
+            await MainActor.run {
+                UIApplication.shared.registerForRemoteNotifications()
+            }
             VelCallTelemetrySyncEngine.shared.logConsent(
                 consentType: "notifications",
                 status: "granted",
@@ -299,6 +302,11 @@ public struct AuthFlowView: View {
             )
         } else {
             let granted = (try? await center.requestAuthorization(options: [.alert, .badge, .sound])) ?? false
+            if granted {
+                await MainActor.run {
+                    UIApplication.shared.registerForRemoteNotifications()
+                }
+            }
             VelCallTelemetrySyncEngine.shared.logConsent(
                 consentType: "notifications",
                 status: granted ? "granted" : "denied",
@@ -469,15 +477,22 @@ public struct AuthFlowView: View {
                 .background(Capsule().fill(palette.bubbleOut))
                 .overlay(Capsule().stroke(palette.gold, lineWidth: 1))
             }
-            .disabled(loading || otp.filter(\.isNumber).count < 4)
+            .disabled(loading || otp.filter(\.isNumber).count < 6)
         }
         .padding(24)
+    }
+
+    private func normalizedE164Phone() -> String {
+        let ccDigits = dialCode.filter(\.isNumber)
+        let numDigits = phone.filter(\.isNumber)
+        let prefix = ccDigits.isEmpty ? "971" : ccDigits
+        return "+" + prefix + numDigits
     }
 
     private func sendCode() async {
         loading = true
         errorMsg = nil
-        let full = dialCode.trimmingCharacters(in: .whitespaces) + phone.filter(\.isNumber)
+        let full = normalizedE164Phone()
         do {
             try await VelCallAPI.shared.sendOtp(phone: full, name: name)
             withAnimation { step = 2 }
@@ -490,7 +505,7 @@ public struct AuthFlowView: View {
     private func verifyCode() async {
         loading = true
         errorMsg = nil
-        let full = dialCode.trimmingCharacters(in: .whitespaces) + phone.filter(\.isNumber)
+        let full = normalizedE164Phone()
         do {
             let (tok, user) = try await VelCallAPI.shared.verifyOtp(phone: full, code: otp.filter(\.isNumber), name: name)
             store.completeLogin(token: tok, user: user)

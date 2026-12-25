@@ -608,8 +608,25 @@ private struct ForwardPickerSheet: View {
         NavigationStack {
             List(store.conversations.filter { $0.id != originalMessage.conversationId }) { conv in
                 Button {
-                    let text = originalMessage.text.isEmpty ? "📎 Media" : originalMessage.text
-                    Task { await store.sendMessage(conversationId: conv.id, text: text) }
+                    VelCallHaptics.light()
+                    Task {
+                        if let loc = originalMessage.location {
+                            await store.sendLocation(conversationId: conv.id, latitude: loc.latitude, longitude: loc.longitude, label: loc.label)
+                        } else if let c = originalMessage.contactCard {
+                            await store.sendContactCard(conversationId: conv.id, name: c.name, phone: c.phone)
+                        } else if let p = originalMessage.poll {
+                            await store.sendPoll(conversationId: conv.id, question: p.question, options: p.options.map(\.text), allowMultiple: p.allowMultiple)
+                        } else if let att = originalMessage.attachmentUrl, !att.isEmpty {
+                            let body = originalMessage.text.isEmpty ? att : "\(originalMessage.text)\n\(att)"
+                            await store.sendMessage(conversationId: conv.id, text: body)
+                        } else if !originalMessage.mediaUrls.isEmpty {
+                            let joined = originalMessage.mediaUrls.joined(separator: "\n")
+                            let body = originalMessage.text.isEmpty ? joined : "\(originalMessage.text)\n\(joined)"
+                            await store.sendMessage(conversationId: conv.id, text: body)
+                        } else if !originalMessage.text.isEmpty {
+                            await store.sendMessage(conversationId: conv.id, text: originalMessage.text)
+                        }
+                    }
                     presentationMode.wrappedValue.dismiss()
                 } label: {
                     HStack {
@@ -692,6 +709,9 @@ public struct ThreadView: View {
     @State private var selectedForwardMessage: VCMessage?
     @State private var showMessageInfo = false
     @State private var selectedInfoMessage: VCMessage?
+    @State private var showDisappearingSheet = false
+    @State private var showStarredInChatSheet = false
+    @State private var disappearingTimerOption: String = "Off"
     @State private var mediaViewerURL: String?
     @State private var linkPreview: ThreadLinkPreview?
     @StateObject private var voiceRecorder = VoiceNoteRecorder()
@@ -735,6 +755,7 @@ public struct ThreadView: View {
         }
         .background(palette.bg)
         .onAppear {
+            disappearingTimerOption = UserDefaults.standard.string(forKey: "velcall.disappearing.\(conversation.id)") ?? "Off"
             Task { await store.loadMessages(for: conversation.id) }
         }
         .onChange(of: draft) { newValue in
@@ -774,6 +795,12 @@ public struct ThreadView: View {
             if let msg = selectedInfoMessage {
                 MessageInfoSheet(message: msg, store: store)
             }
+        }
+        .sheet(isPresented: $showDisappearingSheet) {
+            disappearingMessagesSheet
+        }
+        .sheet(isPresented: $showStarredInChatSheet) {
+            starredInChatSheet
         }
         .fullScreenCover(isPresented: Binding(get: { mediaViewerURL != nil }, set: { if !$0 { mediaViewerURL = nil } })) {
             if let urlString = mediaViewerURL {
@@ -851,12 +878,12 @@ public struct ThreadView: View {
                 
                 Menu {
                     Button {
-                        store.showToast(store.tr("Disappearing messages settings"))
+                        showDisappearingSheet = true
                     } label: {
                         Label(store.tr("Disappearing messages"), systemImage: "timer")
                     }
                     Button {
-                        store.showToast(store.tr("Starred in chat"))
+                        showStarredInChatSheet = true
                     } label: {
                         Label(store.tr("Starred in chat"), systemImage: "star")
                     }
@@ -960,7 +987,11 @@ public struct ThreadView: View {
     
     // MARK: - Pinned Banner
     private var pinnedMessage: VCMessage? {
-        guard let pinnedId = conversation.pinnedMessageId else { return nil }
+        if let liveMsg = messages.first(where: \.isPinned) {
+            return liveMsg
+        }
+        let livePinnedId = store.conversations.first(where: { $0.id == conversation.id })?.pinnedMessageId ?? conversation.pinnedMessageId
+        guard let pinnedId = livePinnedId else { return nil }
         return messages.first { $0.id == pinnedId }
     }
     
@@ -1239,6 +1270,88 @@ public struct ThreadView: View {
         .padding()
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(palette.bg)
+    }
+
+    private var disappearingMessagesSheet: some View {
+        NavigationStack {
+            List(["Off", "24 Hours", "7 Days", "90 Days"], id: \.self) { opt in
+                Button {
+                    VelCallHaptics.selection()
+                    disappearingTimerOption = opt
+                    UserDefaults.standard.set(opt, forKey: "velcall.disappearing.\(conversation.id)")
+                    let secs: Int
+                    switch opt {
+                    case "24 Hours": secs = 86_400
+                    case "7 Days": secs = 604_800
+                    case "90 Days": secs = 7_776_000
+                    default: secs = 0
+                    }
+                    store.setDisappearingTimer(conversationId: conversation.id, seconds: secs)
+                    showDisappearingSheet = false
+                    store.showToast("Disappearing messages: \(opt)")
+                } label: {
+                    HStack {
+                        Text(opt)
+                            .foregroundColor(palette.textPrimary)
+                        Spacer()
+                        if disappearingTimerOption == opt {
+                            Image(systemName: "checkmark.circle.fill")
+                                .foregroundColor(palette.gold)
+                        }
+                    }
+                }
+            }
+            .navigationTitle(store.tr("Disappearing messages"))
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button(store.tr("Done")) { showDisappearingSheet = false }
+                }
+            }
+        }
+        .presentationDetents([.medium])
+    }
+
+    private var starredInChatSheet: some View {
+        let starred = messages.filter(\.isStarred)
+        return NavigationStack {
+            Group {
+                if starred.isEmpty {
+                    VStack(spacing: 10) {
+                        Image(systemName: "star")
+                            .font(.largeTitle)
+                            .foregroundColor(palette.gold)
+                        Text("No starred messages in this chat")
+                            .font(.subheadline)
+                            .foregroundColor(palette.textSecondary)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    List(starred) { msg in
+                        Button {
+                            showStarredInChatSheet = false
+                            scrollTarget = msg.id
+                        } label: {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(msg.senderName)
+                                    .font(.caption.bold())
+                                    .foregroundColor(palette.gold)
+                                Text(msg.text.isEmpty ? (msg.attachmentUrl ?? "Media") : msg.text)
+                                    .font(.subheadline)
+                                    .foregroundColor(palette.textPrimary)
+                                    .lineLimit(2)
+                            }
+                        }
+                    }
+                }
+            }
+            .navigationTitle(store.tr("Starred in chat"))
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button(store.tr("Done")) { showStarredInChatSheet = false }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
     }
     
     // MARK: - Helpers

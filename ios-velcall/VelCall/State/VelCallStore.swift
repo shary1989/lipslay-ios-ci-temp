@@ -171,6 +171,10 @@ public final class VelCallStore: ObservableObject {
            let ids = try? JSONDecoder().decode(Set<Int>.self, from: blockedData) {
             blockedConversationIds = ids
         }
+        if let commData = defaults.data(forKey: "velcall.communities.v1"),
+           let savedComms = try? JSONDecoder().decode([VCCommunity].self, from: commData) {
+            communities = savedComms
+        }
 
         Task { @MainActor [weak self] in
             guard let self else { return }
@@ -206,20 +210,22 @@ public final class VelCallStore: ObservableObject {
     }
 
     private func startIdleTicker() {
+        idleRefreshTask?.cancel()
         idleRefreshTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 30_000_000_000)
-                guard let self, self.isAuthenticated else { continue }
+                guard let self, !Task.isCancelled, self.isAuthenticated else { continue }
                 await self.refreshInbox(useETag: true)
             }
         }
     }
 
     private func startIncomingCallPolling() {
+        stopIncomingCallPolling()
         incomingCallPollTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 2_500_000_000)
-                guard let self, self.isAuthenticated else { continue }
+                guard let self, !Task.isCancelled, self.isAuthenticated else { continue }
                 if let session = await VelCallAPI.shared.pollIncomingCall() {
                     if self.pendingIncomingCallId == session.id {
                         if let seenAt = self.incomingCallSeenAt,
@@ -238,6 +244,11 @@ public final class VelCallStore: ObservableObject {
                             isVideo: session.isVideo
                         )
                     }
+                } else if let staleId = self.pendingIncomingCallId {
+                    self.incomingCallBanner = nil
+                    self.pendingIncomingCallId = nil
+                    self.incomingCallSeenAt = nil
+                    VelCallCallKitManager.shared.endCall(callId: staleId)
                 }
             }
         }
@@ -299,6 +310,9 @@ public final class VelCallStore: ObservableObject {
     }
 
     public func logout() {
+        idleRefreshTask?.cancel()
+        idleRefreshTask = nil
+        stopIncomingCallPolling()
         VelCallAPI.shared.token = nil
         currentUser = nil
         requiresTwoStepVerification = false
@@ -617,11 +631,24 @@ public final class VelCallStore: ObservableObject {
         let newPin = !msg.isPinned
         do {
             try await VelCallAPI.shared.pinMessage(conversationId: conversationId, messageId: newPin ? msg.id : nil)
-            if let idx = messagesByConv[conversationId]?.firstIndex(where: { $0.id == msg.id }) {
-                messagesByConv[conversationId]![idx].isPinned = newPin
+            if let arr = messagesByConv[conversationId] {
+                for i in arr.indices {
+                    messagesByConv[conversationId]?[i].isPinned = (newPin && arr[i].id == msg.id)
+                }
+            }
+            if let cIdx = conversations.firstIndex(where: { $0.id == conversationId }) {
+                conversations[cIdx].pinnedMessageId = newPin ? msg.id : nil
             }
         } catch {
             showToast(error.localizedDescription)
+        }
+    }
+
+    public func setDisappearingTimer(conversationId: Int, seconds: Int) {
+        if let cIdx = conversations.firstIndex(where: { $0.id == conversationId }) {
+            conversations[cIdx].disappearingSeconds = seconds
+            let snap = conversations
+            Task { await VelCallLocalCache.shared.saveConversations(snap) }
         }
     }
 
@@ -1062,26 +1089,43 @@ public final class VelCallStore: ObservableObject {
     }
 
     public func reactInChannel(channelId: Int, postId: Int, emoji: String) {
-        // Mock optimistic for UI; no direct API provided
-        if let chIdx = channels.firstIndex(where: { $0.id == channelId }),
-           let postIdx = channels[chIdx].posts.firstIndex(where: { $0.id == postId }) {
-            var post = channels[chIdx].posts[postIdx]
+        guard let chIdx = channels.firstIndex(where: { $0.id == channelId }),
+              let postIdx = channels[chIdx].posts.firstIndex(where: { $0.id == postId }) else { return }
+        var post = channels[chIdx].posts[postIdx]
+        if post.myReaction == emoji {
+            post.reactions[emoji] = max(0, (post.reactions[emoji] ?? 1) - 1)
+            post.myReaction = nil
+        } else {
+            if let prev = post.myReaction {
+                post.reactions[prev] = max(0, (post.reactions[prev] ?? 1) - 1)
+            }
             post.reactions[emoji, default: 0] += 1
             post.myReaction = emoji
-            channels[chIdx].posts[postIdx] = post
         }
+        channels[chIdx].posts[postIdx] = post
+        let snapshot = channels
+        Task { await VelCallLocalCache.shared.saveChannels(snapshot) }
     }
 
     public func createNewCommunity(name: String, description: String, groupIds: [Int]) {
+        let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanName.isEmpty else { return }
+        var hasher = Hasher()
+        hasher.combine(cleanName)
+        hasher.combine(Date().timeIntervalSince1970)
+        let deterministicId = abs(hasher.finalize() % 900_000) + 100_000
         let newCommunity = VCCommunity(
-            id: Int.random(in: 10000...99999),
-            name: name,
-            description: description,
-            memberCount: groupIds.count,
+            id: deterministicId,
+            name: cleanName,
+            description: description.trimmingCharacters(in: .whitespacesAndNewlines),
+            memberCount: max(1, groupIds.count),
             linkedGroupIds: groupIds,
-            announcementGroupId: nil
+            announcementGroupId: groupIds.first
         )
         communities.insert(newCommunity, at: 0)
+        if let encoded = try? JSONEncoder().encode(communities) {
+            UserDefaults.standard.set(encoded, forKey: "velcall.communities.v1")
+        }
     }
 
     // MARK: - Contacts & Group Chats
@@ -1331,6 +1375,23 @@ public final class VelCallStore: ObservableObject {
         let starredMessages: [VCMessage]
     }
 
+    private func derivePortableBackupSymmetricKey() -> SymmetricKey {
+        let identitySeed: String
+        if let u = currentUser {
+            let digits = (u.phone ?? "").filter(\.isNumber)
+            identitySeed = "velcall-portable-backup-v2:\(u.id):\(digits)"
+        } else {
+            identitySeed = "velcall-portable-backup-v2:guest"
+        }
+        let ikm = SymmetricKey(data: Data(identitySeed.utf8))
+        return HKDF<SHA256>.deriveKey(
+            inputKeyMaterial: ikm,
+            salt: Data("com.velcall.app.backup.salt".utf8),
+            info: Data("AES-256-GCM".utf8),
+            outputByteCount: 32
+        )
+    }
+
     private func loadOrCreateBackupSymmetricKey() -> SymmetricKey {
         let keyName = "velcall.backup.aes256.key"
         if let b64 = UserDefaults.standard.string(forKey: keyName),
@@ -1357,7 +1418,7 @@ public final class VelCallStore: ObservableObject {
             starredMessages: starredMessages
         )
         guard let plainData = try? JSONEncoder().encode(snapshot) else { return "" }
-        let key = loadOrCreateBackupSymmetricKey()
+        let key = derivePortableBackupSymmetricKey()
         guard let sealed = try? AES.GCM.seal(plainData, using: key),
               let combined = sealed.combined else {
             return ""
@@ -1365,7 +1426,7 @@ public final class VelCallStore: ObservableObject {
         prefs.lastBackupAt = nowStr
         savePreferences()
         VelCallHaptics.success()
-        return "vcbackup:v1:" + combined.base64EncodedString()
+        return "vcbackup:v2:" + combined.base64EncodedString()
     }
 
     public func restoreBackupJSON(_ raw: String) -> Bool {
@@ -1373,12 +1434,25 @@ public final class VelCallStore: ObservableObject {
         guard !trimmed.isEmpty else { return false }
 
         let plainData: Data
-        if trimmed.hasPrefix("vcbackup:v1:") {
+        if trimmed.hasPrefix("vcbackup:v2:") {
+            let b64 = String(trimmed.dropFirst("vcbackup:v2:".count))
+            guard let combined = Data(base64Encoded: b64),
+                  combined.count >= 28,
+                  let box = try? AES.GCM.SealedBox(combined: combined),
+                  let opened = (try? AES.GCM.open(box, using: derivePortableBackupSymmetricKey()))
+                    ?? (try? AES.GCM.open(box, using: loadOrCreateBackupSymmetricKey())) else {
+                showToast("Backup account mismatch or corrupted ciphertext")
+                return false
+            }
+            plainData = opened
+        } else if trimmed.hasPrefix("vcbackup:v1:") {
             let b64 = String(trimmed.dropFirst("vcbackup:v1:".count))
             guard let combined = Data(base64Encoded: b64),
                   combined.count >= 28,
                   let box = try? AES.GCM.SealedBox(combined: combined),
-                  let opened = try? AES.GCM.open(box, using: loadOrCreateBackupSymmetricKey()) else {
+                  let opened = (try? AES.GCM.open(box, using: loadOrCreateBackupSymmetricKey()))
+                    ?? (try? AES.GCM.open(box, using: derivePortableBackupSymmetricKey())) else {
+                showToast("Backup device key mismatch")
                 return false
             }
             plainData = opened
@@ -1418,7 +1492,8 @@ public final class VelCallStore: ObservableObject {
             let msgs = messagesByConv[conv.id] ?? []
             let messageCount = msgs.count
             let mediaBytes = msgs.reduce(0) { partial, msg in
-                partial + (msg.attachmentUrl != nil ? 1024 * 1024 : 0) + msg.fileSizeBytes
+                let textUTF8Bytes = msg.text.utf8.count
+                return partial + max(0, msg.fileSizeBytes) + textUTF8Bytes
             }
             return VCStorageChatUsage(
                 conversationId: conv.id,
@@ -1468,24 +1543,22 @@ public final class VelCallStore: ObservableObject {
 
     private func mergeConversations(_ fetched: [VCConversation]) {
         var existingMap = Dictionary(uniqueKeysWithValues: conversations.map { ($0.id, $0) })
+        let fetchedIds = Set(fetched.map(\.id))
+        let localUnsynced = conversations.filter { !fetchedIds.contains($0.id) }
         for var conv in fetched {
-            // Preserve local flags
             if let local = existingMap[conv.id] {
                 conv.isLocked = local.isLocked
                 conv.isFavourite = local.isFavourite
                 conv.isArchived = local.isArchived
                 conv.isMuted = local.isMuted
+                if conv.disappearingSeconds == 0 && local.disappearingSeconds > 0 {
+                    conv.disappearingSeconds = local.disappearingSeconds
+                }
             }
             existingMap[conv.id] = conv
         }
-        conversations = fetched.map { fetchedConv -> VCConversation in
-            if let merged = existingMap[fetchedConv.id] {
-                return merged
-            } else {
-                return fetchedConv
-            }
-        }
-        // Remove any conversations not in fetched? No, keep local ones (e.g. newly created)
+        let mergedFetched = fetched.map { existingMap[$0.id] ?? $0 }
+        conversations = localUnsynced + mergedFetched
     }
 
     private func updateConversationPreview(conversationId: Int, text: String) {

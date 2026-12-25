@@ -244,6 +244,11 @@ public struct StatusHubSheetView: View {
                    let image = UIImage(data: data) {
                     await MainActor.run {
                         photoDraft = StatusPhotoDraft(image: image)
+                        selectedPhoto = nil
+                    }
+                } else {
+                    await MainActor.run {
+                        selectedPhoto = nil
                     }
                 }
             }
@@ -260,8 +265,8 @@ public struct StatusHubSheetView: View {
                     palette: store.palette,
                     userId: user.id,
                     avatarUrl: user.avatar,
-                    hasRing: true,
-                    ringSeen: ownRing?.hasUnseen ?? false
+                    hasRing: !(ownRing?.slides.isEmpty ?? true),
+                    ringSeen: !(ownRing?.hasUnseen ?? false)
                 )
             } else {
                 Circle()
@@ -902,6 +907,10 @@ public struct StatusFullscreenViewer: View {
         if initialRing.isMine {
             Task {
                 viewers = await VelCallAPI.shared.fetchStatusViewers(slideId: slide.id)
+            }
+        } else {
+            Task {
+                await store.markSlideViewed(slide)
             }
         }
     }

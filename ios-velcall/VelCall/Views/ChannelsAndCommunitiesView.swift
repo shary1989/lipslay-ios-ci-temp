@@ -187,10 +187,10 @@ private struct ChannelCard: View {
     @State private var isFollowToggling: Bool = false
 
     var body: some View {
-        NavigationLink {
-            ChannelFeedDetailView(channelId: channel.id)
-        } label: {
-            VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 8) {
+            NavigationLink {
+                ChannelFeedDetailView(channelId: channel.id)
+            } label: {
                 HStack(spacing: 12) {
                     LuxuryAvatarView(
                         name: channel.name,
@@ -225,36 +225,39 @@ private struct ChannelCard: View {
                         .font(.caption.monospaced())
                         .foregroundColor(store.palette.textSecondary)
                 }
-                HStack {
-                    Spacer()
-                    Button {
-                        Task {
-                            isFollowToggling = true
-                            await store.toggleFollowChannel(channel)
-                            isFollowToggling = false
-                        }
-                    } label: {
-                        Text(channel.isFollowing ? store.tr("following") : store.tr("follow"))
-                            .font(.subheadline.weight(.semibold))
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 6)
-                            .background(channel.isFollowing ? store.palette.goldSoft : store.palette.gold)
-                            .foregroundColor(channel.isFollowing ? store.palette.goldInk : store.palette.onGold)
-                            .clipShape(Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(isFollowToggling)
-                }
+                .contentShape(Rectangle())
             }
-            .padding()
-            .background(store.palette.card)
-            .cornerRadius(16)
-            .overlay(
-                RoundedRectangle(cornerRadius: 16)
-                    .stroke(store.palette.hairline, lineWidth: 1)
-            )
+            .buttonStyle(.plain)
+
+            HStack {
+                Spacer()
+                Button {
+                    VelCallHaptics.selection()
+                    Task {
+                        isFollowToggling = true
+                        await store.toggleFollowChannel(channel)
+                        isFollowToggling = false
+                    }
+                } label: {
+                    Text(channel.isFollowing ? store.tr("following") : store.tr("follow"))
+                        .font(.subheadline.weight(.semibold))
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 6)
+                        .background(channel.isFollowing ? store.palette.goldSoft : store.palette.gold)
+                        .foregroundColor(channel.isFollowing ? store.palette.goldInk : store.palette.onGold)
+                        .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .disabled(isFollowToggling)
+            }
         }
-        .buttonStyle(.plain)
+        .padding()
+        .background(store.palette.card)
+        .cornerRadius(16)
+        .overlay(
+            RoundedRectangle(cornerRadius: 16)
+                .stroke(store.palette.hairline, lineWidth: 1)
+        )
     }
 }
 

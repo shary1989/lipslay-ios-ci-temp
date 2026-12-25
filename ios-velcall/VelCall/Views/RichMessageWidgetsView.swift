@@ -740,6 +740,15 @@ public struct AttachmentTraySheet: View {
         self.conversationId = conversationId
     }
 
+    private func closeSubSheetAndTray() {
+        photoItem = nil
+        videoItem = nil
+        activeMode = nil
+        DispatchQueue.main.async {
+            dismiss()
+        }
+    }
+
     public var body: some View {
         VStack(spacing: 0) {
             HStack {
@@ -806,7 +815,7 @@ public struct AttachmentTraySheet: View {
                     isViewOnce: false,
                     caption: ""
                 )
-                dismiss()
+                closeSubSheetAndTray()
             }
         }
         .sheet(item: $activeMode) { mode in
@@ -858,7 +867,7 @@ public struct AttachmentTraySheet: View {
                             isViewOnce: false,
                             caption: ""
                         )
-                        dismiss()
+                        closeSubSheetAndTray()
                     }
                 }
             }
@@ -893,7 +902,7 @@ public struct AttachmentTraySheet: View {
                             isViewOnce: true,
                             caption: ""
                         )
-                        dismiss()
+                        closeSubSheetAndTray()
                     }
                 }
             }
@@ -928,7 +937,7 @@ public struct AttachmentTraySheet: View {
                             isViewOnce: false,
                             caption: ""
                         )
-                        dismiss()
+                        closeSubSheetAndTray()
                     }
                 }
             }
@@ -961,7 +970,7 @@ public struct AttachmentTraySheet: View {
                         options: options,
                         allowMultiple: pollAllowMultiple
                     )
-                    dismiss()
+                    closeSubSheetAndTray()
                 }
             }
             .buttonStyle(.borderedProminent)
@@ -995,7 +1004,7 @@ public struct AttachmentTraySheet: View {
                         startsAt: iso,
                         location: eventLocation
                     )
-                    dismiss()
+                    closeSubSheetAndTray()
                 }
             }
             .buttonStyle(.borderedProminent)
@@ -1031,7 +1040,7 @@ public struct AttachmentTraySheet: View {
                             longitude: lon,
                             label: locationLabel.isEmpty ? "Pinned Location" : locationLabel
                         )
-                        dismiss()
+                        closeSubSheetAndTray()
                     }
                 }
             }
@@ -1063,7 +1072,7 @@ public struct AttachmentTraySheet: View {
                         name: contactName,
                         phone: contactPhone
                     )
-                    dismiss()
+                    closeSubSheetAndTray()
                 }
             }
             .buttonStyle(.borderedProminent)
@@ -1095,7 +1104,7 @@ public struct AttachmentTraySheet: View {
                         replyTo: nil,
                         scheduledAt: iso
                     )
-                    dismiss()
+                    closeSubSheetAndTray()
                 }
             }
             .buttonStyle(.borderedProminent)

@@ -69,9 +69,11 @@ private func platformIcon(for platform: String) -> String {
 
 private func relativeTime(from dateString: String?) -> String {
     guard let dateString else { return "never" }
-    let formatter = ISO8601DateFormatter()
-    formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-    guard let date = formatter.date(from: dateString) ?? formatter.date(from: dateString) else {
+    let fractional = ISO8601DateFormatter()
+    fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    let plain = ISO8601DateFormatter()
+    plain.formatOptions = [.withInternetDateTime]
+    guard let date = fractional.date(from: dateString) ?? plain.date(from: dateString) else {
         return dateString
     }
     return RelativeDateTimeFormatter().localizedString(for: date, relativeTo: Date())
@@ -579,9 +581,9 @@ public struct EncryptedChatBackupView: View {
                 }
                 Button("Back up now") {
                     let json = store.exportEncryptedBackupJSON()
-                    if let url = saveBackupToTemporaryFile(json: json) {
+                    if !json.isEmpty, let url = saveBackupToTemporaryFile(json: json) {
                         backupFileURL = url
-                        lastBackupText = Date().formatted(date: .abbreviated, time: .standard)
+                        lastBackupText = store.prefs.lastBackupAt ?? Date().formatted(date: .abbreviated, time: .standard)
                         store.showToast("Backup created")
                     } else {
                         store.showToast("Backup failed")

@@ -413,10 +413,13 @@ public final class VelCallAPI: @unchecked Sendable {
         }
 
         var locPayload: VCLocationPayload? = nil
-        if let lObj = (m["location"] as? [String: Any]) ?? ((m["meta"] as? [String: Any])?["location"] as? [String: Any]) {
+        if let lObj = (m["location"] as? [String: Any]) ?? ((m["meta"] as? [String: Any])?["location"] as? [String: Any]),
+           let lat = (lObj["latitude"] as? Double) ?? Double("\(lObj["latitude"] ?? "")"),
+           let lon = (lObj["longitude"] as? Double) ?? Double("\(lObj["longitude"] ?? "")"),
+           lat.isFinite, lon.isFinite {
             locPayload = VCLocationPayload(
-                latitude: (lObj["latitude"] as? Double) ?? 25.2048,
-                longitude: (lObj["longitude"] as? Double) ?? 55.2708,
+                latitude: lat,
+                longitude: lon,
                 label: strOf(lObj["label"] ?? lObj["address"], fallback: "Shared Location")
             )
         }
@@ -705,6 +708,8 @@ public final class VelCallAPI: @unchecked Sendable {
         let endpoints = ["v1/messenger/contacts/match", "v1/messenger/contacts/sync", "v1/contacts/match"]
 
         var offset = 0
+        var anyBatchSucceeded = false
+        var terminalBatchError: Error? = nil
         while offset < phones.count {
             let end = min(offset + chunkSize, phones.count)
             let batch = Array(phones[offset..<end])
@@ -721,9 +726,10 @@ public final class VelCallAPI: @unchecked Sendable {
                 }
             }
             guard let res = responseJSON else {
-                if let lastError { throw lastError }
+                terminalBatchError = lastError
                 continue
             }
+            anyBatchSucceeded = true
             let data = (res["data"] as? [String: Any]) ?? res
             let arr = (data["matches"] as? [[String: Any]])
                 ?? (data["users"] as? [[String: Any]])
@@ -742,6 +748,9 @@ public final class VelCallAPI: @unchecked Sendable {
                     about: strOf(u["about"], fallback: "Hey there! I am using VelCall.")
                 ))
             }
+        }
+        if !anyBatchSucceeded, let terminalBatchError {
+            throw terminalBatchError
         }
         return results
     }
@@ -936,29 +945,20 @@ public final class VelCallAPI: @unchecked Sendable {
     }
 
     public func createChannel(name: String, description: String) async throws -> VCChannel {
-        if let res = try? await send("POST", path: "v1/plus/channels", body: ["name": name, "description": description]) {
-            let d = (res["channel"] as? [String: Any]) ?? (res["data"] as? [String: Any]) ?? res
-            let id = max(1, intOf(d["id"]))
-            return VCChannel(
-                id: id,
-                name: name,
-                handle: "@" + name.lowercased().filter { $0.isLetter || $0.isNumber },
-                description: description,
-                followersCount: 1,
-                isFollowing: true,
-                isVerified: false,
-                isOwner: true,
-                posts: []
-            )
+        let res = try await send("POST", path: "v1/plus/channels", body: ["name": name, "description": description])
+        let d = (res["channel"] as? [String: Any]) ?? (res["data"] as? [String: Any]) ?? res
+        let id = intOf(d["id"])
+        guard id > 0 else {
+            throw NSError(domain: "VelCallAPI", code: 422, userInfo: [NSLocalizedDescriptionKey: "Channel creation returned invalid ID"])
         }
         return VCChannel(
-            id: Int.random(in: 10000...99999),
+            id: id,
             name: name,
             handle: "@" + name.lowercased().filter { $0.isLetter || $0.isNumber },
             description: description,
-            followersCount: 1,
+            followersCount: max(1, intOf(d["followers_count"])),
             isFollowing: true,
-            isVerified: false,
+            isVerified: boolOf(d["is_verified"]),
             isOwner: true,
             posts: []
         )
