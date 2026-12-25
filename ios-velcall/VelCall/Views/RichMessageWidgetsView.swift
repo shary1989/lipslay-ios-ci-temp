@@ -33,8 +33,6 @@ public struct RichMessageContentView: View {
     @State private var timer: Timer?
     @State private var showViewOnceSheet = false
 
-    private let cache = VelCallLocalCache()
-
     public init(message: VCMessage,
                 palette: VelCallPalette,
                 searchHighlight: String,
@@ -212,6 +210,7 @@ public struct RichMessageContentView: View {
             if audioPlayer != nil {
                 audioPlayer?.rate = playbackRate
                 audioPlayer?.play()
+                isPlaying = true
                 startTimer()
             } else {
                 Task { await prepareAudioAndPlay() }
@@ -245,10 +244,12 @@ public struct RichMessageContentView: View {
         await MainActor.run {
             if audioPlayer != nil {
                 audioPlayer?.play()
+                isPlaying = true
                 startTimer()
             } else {
                 duration = Double(message.voiceDurationSec > 0 ? message.voiceDurationSec : 30)
                 currentTime = 0
+                isPlaying = true
                 startTimer()
             }
         }
@@ -509,12 +510,14 @@ public struct RichMessageContentView: View {
     // MARK: - View Once
     private var viewOnceView: some View {
         Button {
-            showViewOnceSheet = true
+            if !message.isViewOnceOpened {
+                showViewOnceSheet = true
+            }
         } label: {
             HStack(spacing: 6) {
-                Image(systemName: "eye")
+                Image(systemName: message.isViewOnceOpened ? "eye.slash" : "eye")
                     .font(.footnote)
-                Text(message.isViewOnceOpened ? "Opened" : "View Once")
+                Text(message.isViewOnceOpened ? "Opened" : "View Once (1x)")
                     .font(.footnote.weight(.medium))
             }
             .foregroundColor(palette.goldInk)
@@ -523,24 +526,31 @@ public struct RichMessageContentView: View {
             .background(Capsule().fill(palette.goldSoft))
         }
         .buttonStyle(.plain)
+        .disabled(message.isViewOnceOpened)
     }
 
     private var viewOnceSheet: some View {
-        VStack(spacing: 16) {
-            if let url = message.attachmentUrl ?? message.mediaUrls.first {
-                TurboCachedImage(urlString: url, placeholder: { Rectangle().fill(palette.surface2) })
-                    .frame(maxWidth: .infinity)
-                    .aspectRatio(contentMode: .fit)
-            } else {
-                Text(message.text)
-                    .font(.largeTitle)
+        SecureScreenshotProtectedContainer {
+            VStack(spacing: 16) {
+                if let url = message.attachmentUrl ?? message.mediaUrls.first {
+                    TurboCachedImage(urlString: url, placeholder: { Rectangle().fill(palette.surface2) })
+                        .frame(maxWidth: .infinity)
+                        .aspectRatio(contentMode: .fit)
+                } else {
+                    Text(message.text)
+                        .font(.largeTitle)
+                }
+                Label("Screenshot-Protected View Once Media", systemImage: "lock.shield.fill")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundColor(palette.gold)
+                Text("This media is view once and will disappear when closed")
+                    .font(.footnote)
+                    .foregroundColor(palette.textTertiary)
             }
-            Text("This media is view once and will disappear")
-                .font(.footnote)
-                .foregroundColor(palette.textTertiary)
+            .padding()
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(palette.bg.ignoresSafeArea())
         }
-        .padding()
-        .background(palette.bg.ignoresSafeArea())
         .onAppear {
             store.markViewOnceOpened(message)
         }
@@ -647,7 +657,7 @@ public struct StickerAndGifPickerSheet: View {
 
     private var filteredItems: [VCStickerGifItem] {
         let wantKind = selectedTab == 0 ? "sticker" : "gif"
-        let source = remoteItems.isEmpty ? fallbackItems.filter { $0.kind == wantKind } : remoteItems
+        let source = (remoteItems.isEmpty ? fallbackItems : remoteItems).filter { $0.kind == wantKind }
         return source.filter { item in
             let packOk = (selectedPack == "All") || (item.pack.caseInsensitiveCompare(selectedPack) == .orderedSame)
             let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)

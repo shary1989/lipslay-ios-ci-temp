@@ -138,9 +138,17 @@ public enum VelCallE2EE {
         return String(decoding: plain, as: UTF8.self)
     }
 
-    /// Deterministic 60-digit Safety Number formatted as 12 groups of 5 digits.
+    /// Normalizes any supported P-256 public key (65-byte x963, 32-byte compact, or 91-byte X.509 DER) to X.509 DER base64.
+    public static func normalizePublicKeyToDerBase64(_ base64: String) -> String {
+        guard let parsed = try? parsePeerPublicKey(base64) else { return base64 }
+        return parsed.derRepresentation.base64EncodedString()
+    }
+
+    /// Deterministic 60-digit Safety Number formatted as 12 groups of 5 digits (X.509 DER normalized — bit-identical to Android!).
     public static func safetyNumber(pubA: String, pubB: String) -> String {
-        let sorted = [pubA, pubB].sorted()
+        let normA = normalizePublicKeyToDerBase64(pubA)
+        let normB = normalizePublicKeyToDerBase64(pubB)
+        let sorted = [normA, normB].sorted()
         let material = Data((sorted[0] + "|" + sorted[1]).utf8)
         var block = Data(SHA256.hash(data: material))
         var groups: [String] = []

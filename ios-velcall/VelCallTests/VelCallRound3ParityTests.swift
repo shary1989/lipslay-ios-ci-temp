@@ -37,10 +37,16 @@ final class VelCallRound3ParityTests: XCTestCase {
         )
         XCTAssertEqual(decryptedV1, plaintext)
 
-        // Deterministic symmetric 60-digit Safety Number (12 groups of 5 digits)
+        // Deterministic symmetric 60-digit Safety Number (12 groups of 5 digits) & DER vs x963 bit-equality
         let sn1 = VelCallE2EE.safetyNumber(pubA: alice.publicKeyDerBase64, pubB: bob.publicKeyDerBase64)
         let sn2 = VelCallE2EE.safetyNumber(pubA: bob.publicKeyDerBase64, pubB: alice.publicKeyDerBase64)
+        let aliceX963 = alice.privateKey.publicKey.x963Representation.base64EncodedString()
+        let bobX963 = bob.privateKey.publicKey.x963Representation.base64EncodedString()
+        let snX963 = VelCallE2EE.safetyNumber(pubA: aliceX963, pubB: bobX963)
+        let snMixed = VelCallE2EE.safetyNumber(pubA: aliceX963, pubB: bob.publicKeyDerBase64)
         XCTAssertEqual(sn1, sn2)
+        XCTAssertEqual(sn1, snX963)
+        XCTAssertEqual(sn1, snMixed)
         XCTAssertEqual(sn1.split(separator: " ").count, 12)
     }
 

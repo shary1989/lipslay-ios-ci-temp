@@ -377,12 +377,41 @@ public struct TwoStepPinSettingsView: View {
     @EnvironmentObject var store: VelCallStore
     @State private var showSetupSheet = false
     @State private var showDisableSheet = false
+    @State private var showPrivacyCheckup = false
+    @State private var showUsernameSheet = false
+    @State private var showChangePhoneSheet = false
     private var palette: VelCallPalette { store.palette }
 
     public init() {}
 
     public var body: some View {
         List {
+            Section(header: Text("Privacy Checkup & Account Handle")) {
+                Button {
+                    showPrivacyCheckup = true
+                } label: {
+                    Label("4-Step Privacy Checkup Wizard", systemImage: "checkmark.shield.fill")
+                        .fontWeight(.semibold)
+                }
+                Button {
+                    showUsernameSheet = true
+                } label: {
+                    HStack {
+                        Label("@username & PIN Privacy Handle", systemImage: "at.badge.plus")
+                        Spacer()
+                        if let h = store.prefs.usernameHandle, !h.isEmpty {
+                            Text("@\(h)")
+                                .font(.caption)
+                                .foregroundStyle(palette.textSecondary)
+                        }
+                    }
+                }
+                Button {
+                    showChangePhoneSheet = true
+                } label: {
+                    Label("Change Phone Number Migration", systemImage: "phone.arrow.right")
+                }
+            }
             Section(header: Text("Two-Step Verification")) {
                 if store.prefs.twoStepPinEnabled {
                     Label("Enabled", systemImage: "checkmark.shield.fill")
@@ -424,6 +453,32 @@ public struct TwoStepPinSettingsView: View {
                     )
                 ) {
                     Label("Low-Data Call Mode", systemImage: "antenna.radiowaves.left.and.right")
+                }
+                .tint(palette.goldInk)
+
+                Toggle(
+                    isOn: Binding(
+                        get: { store.prefs.silenceUnknownCallers ?? false },
+                        set: { newVal in
+                            store.prefs.silenceUnknownCallers = newVal
+                            store.savePreferences()
+                        }
+                    )
+                ) {
+                    Label("Silence Unknown Callers", systemImage: "phone.down.waves.left.and.right")
+                }
+                .tint(palette.goldInk)
+
+                Toggle(
+                    isOn: Binding(
+                        get: { store.prefs.protectIpInCalls ?? false },
+                        set: { newVal in
+                            store.prefs.protectIpInCalls = newVal
+                            store.savePreferences()
+                        }
+                    )
+                ) {
+                    Label("Protect IP Address in Calls (CoTURN Relay)", systemImage: "network.badge.shield.half.filled")
                 }
                 .tint(palette.goldInk)
             }
@@ -513,6 +568,18 @@ public struct TwoStepPinSettingsView: View {
         }
         .sheet(isPresented: $showDisableSheet) {
             TwoStepPinDisableView()
+                .environmentObject(store)
+        }
+        .sheet(isPresented: $showPrivacyCheckup) {
+            PrivacyCheckupWizardSheet()
+                .environmentObject(store)
+        }
+        .sheet(isPresented: $showUsernameSheet) {
+            UsernameAndPinPrivacySheet()
+                .environmentObject(store)
+        }
+        .sheet(isPresented: $showChangePhoneSheet) {
+            ChangePhoneNumberWizardSheet()
                 .environmentObject(store)
         }
     }
@@ -743,7 +810,10 @@ public struct EncryptedChatBackupView: View {
                     let json = store.exportEncryptedBackupJSON()
                     if !json.isEmpty, let url = saveBackupToTemporaryFile(json: json) {
                         backupFileURL = url
-                        lastBackupText = store.prefs.lastBackupAt ?? Date().formatted(date: .abbreviated, time: .standard)
+                        let stamp = Date().formatted(date: .abbreviated, time: .standard)
+                        store.prefs.lastBackupAt = stamp
+                        store.savePreferences()
+                        lastBackupText = stamp
                         store.showToast("Backup created")
                     } else {
                         store.showToast("Backup failed")

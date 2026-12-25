@@ -134,7 +134,7 @@ public final class VelCallWebRtcController: NSObject, ObservableObject {
         super.init()
     }
 
-    public func start1to1(callId: String, isCaller: Bool, isVideo: Bool) {
+    public func start1to1(callId: String, isCaller: Bool, isVideo: Bool, protectIpRelayOnly: Bool = false) {
         guard !callId.isEmpty else { return }
         ended = false
         activeCallId = callId
@@ -143,13 +143,14 @@ public final class VelCallWebRtcController: NSObject, ObservableObject {
             guard let self, !self.ended else { return }
             let iceJSON = await VelCallAPI.shared.fetchRtcIceServersJSON()
             let escapedCallId = Self.jsEscape(callId)
-            let js = "window.velcallStart1to1('\(escapedCallId)', \(isCaller ? "true" : "false"), \(isVideo ? "true" : "false"), \(iceJSON));"
+            let relayLit = protectIpRelayOnly ? "true" : "false"
+            let js = "window.velcallStart1to1('\(escapedCallId)', \(isCaller ? "true" : "false"), \(isVideo ? "true" : "false"), \(iceJSON), \(relayLit));"
             self.evalOrQueue(js)
             self.start1to1PollingLoop(callId: callId)
         }
     }
 
-    public func startGroupMesh(roomCode: String, myUserId: Int, isVideo: Bool) {
+    public func startGroupMesh(roomCode: String, myUserId: Int, isVideo: Bool, protectIpRelayOnly: Bool = false) {
         guard !roomCode.isEmpty else { return }
         ended = false
         activeRoomCode = roomCode
@@ -157,7 +158,7 @@ public final class VelCallWebRtcController: NSObject, ObservableObject {
         Task { @MainActor [weak self] in
             guard let self, !self.ended else { return }
             let joinRes = await VelCallAPI.shared.joinGroupCallRtc(roomCode: roomCode, userId: myUserId, video: isVideo)
-            var iceJSON = "[{\"urls\":[\"stun:stun.l.google.com:19302\"]}]"
+            var iceJSON = await VelCallAPI.shared.fetchRtcIceServersJSON()
             if let servers = joinRes?["ice_servers"],
                let d = try? JSONSerialization.data(withJSONObject: servers),
                let s = String(data: d, encoding: .utf8) {
@@ -166,7 +167,8 @@ public final class VelCallWebRtcController: NSObject, ObservableObject {
             if let seq = joinRes?["latest_seq"] as? Int, seq > self.groupSeq {
                 self.groupSeq = seq
             }
-            let initJS = "window.velcallInitGroup(\(myUserId), \(isVideo ? "true" : "false"), \(iceJSON));"
+            let relayLit = protectIpRelayOnly ? "true" : "false"
+            let initJS = "window.velcallInitGroup(\(myUserId), \(isVideo ? "true" : "false"), \(iceJSON), \(relayLit));"
             self.evalOrQueue(initJS)
             if let parts = joinRes?["participants"] as? [[String: Any]] {
                 self.applyGroupParticipants(parts, myUserId: myUserId)
@@ -492,24 +494,52 @@ public struct VelCallWebRtcStageView: UIViewRepresentable {
     <style>
       html,body{margin:0;padding:0;width:100%;height:100%;background:transparent;overflow:hidden;}
       #remoteVideo{width:100%;height:100%;object-fit:cover;display:none;}
+      #localVideo{position:fixed;right:16px;bottom:130px;width:104px;height:148px;object-fit:cover;border-radius:16px;border:1px solid rgba(212,175,106,0.45);box-shadow:0 6px 16px rgba(0,0,0,0.45);background:#11131A;display:none;z-index:20;transform:scaleX(-1);}
       #grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;width:100%;height:100%;padding:8px;box-sizing:border-box;display:none;}
       .tile{width:100%;height:100%;object-fit:cover;border-radius:16px;background:#11131A;}
     </style>
     </head>
     <body>
     <video id="remoteVideo" autoplay playsinline></video>
+    <video id="localVideo" autoplay muted playsinline></video>
     <div id="grid"></div>
     <canvas id="screenCanvas" width="360" height="640" style="display:none;"></canvas>
     <script>
     (function(){
       function post(msg){try{window.webkit.messageHandlers.velcallRtc.postMessage(msg);}catch(e){}}
       let pc=null, localStream=null, facing='user', wantVideo=false, remoteSet=false, pendingIce=[], lastOffer='';
-      let myUid=0, iceCfg=[{urls:['stun:stun.l.google.com:19302']}], groupPcs={}, groupRemoteSet={}, groupPending={};
+      let myUid=0, iceCfg=[{urls:['stun:stun.l.google.com:19302']}], protectRelay=false, groupPcs={}, groupRemoteSet={}, groupPending={};
       let screenTrack=null, cameraTrack=null;
+
+      function hasTurnServer(servers){
+        return (servers||[]).some(s => {
+          const u = Array.isArray(s.urls) ? s.urls : [s.urls||''];
+          return u.some(x => String(x).toLowerCase().startsWith('turn:') || String(x).toLowerCase().startsWith('turns:'));
+        });
+      }
+
+      function buildRtcConfig(){
+        const cfg = {iceServers: iceCfg};
+        if(protectRelay && hasTurnServer(iceCfg)) cfg.iceTransportPolicy = 'relay';
+        return cfg;
+      }
+
+      function syncLocalVideoPreview(){
+        const lv = document.getElementById('localVideo');
+        if(!lv) return;
+        if(localStream && wantVideo){
+          lv.srcObject = localStream;
+          lv.style.transform = (facing === 'user') ? 'scaleX(-1)' : 'none';
+          lv.style.display = 'block';
+          lv.play().catch(()=>{});
+        } else {
+          lv.style.display = 'none';
+        }
+      }
 
       async function ensureLocal(video){
         wantVideo=!!video;
-        if(localStream) return localStream;
+        if(localStream){ syncLocalVideoPreview(); return localStream; }
         try{
           localStream = await navigator.mediaDevices.getUserMedia({
             audio: true,
@@ -519,13 +549,15 @@ public struct VelCallWebRtcStageView: UIViewRepresentable {
         }catch(err){
           try{ localStream = await navigator.mediaDevices.getUserMedia({audio:true, video:false}); }catch(_){}
         }
+        syncLocalVideoPreview();
         return localStream;
       }
 
-      window.velcallStart1to1 = async function(callId, isCaller, isVideo, servers){
+      window.velcallStart1to1 = async function(callId, isCaller, isVideo, servers, relayOnly){
         iceCfg = (servers && servers.length) ? servers : iceCfg;
+        protectRelay = !!relayOnly;
         await ensureLocal(isVideo);
-        pc = new RTCPeerConnection({iceServers: iceCfg});
+        pc = new RTCPeerConnection(buildRtcConfig());
         if(localStream){ localStream.getTracks().forEach(t => pc.addTrack(t, localStream)); }
         pc.onicecandidate = e => {
           if(e.candidate){
@@ -576,16 +608,17 @@ public struct VelCallWebRtcStageView: UIViewRepresentable {
         }
       };
 
-      window.velcallInitGroup = async function(uid, isVideo, servers){
+      window.velcallInitGroup = async function(uid, isVideo, servers, relayOnly){
         myUid = uid;
         iceCfg = (servers && servers.length) ? servers : iceCfg;
+        protectRelay = !!relayOnly;
         document.getElementById('grid').style.display = 'grid';
         await ensureLocal(isVideo);
       };
 
       function ensureGroupPeer(peerId){
         if(groupPcs[peerId]) return groupPcs[peerId];
-        const gpc = new RTCPeerConnection({iceServers: iceCfg});
+        const gpc = new RTCPeerConnection(buildRtcConfig());
         groupPcs[peerId] = gpc;
         if(localStream){ localStream.getTracks().forEach(t => gpc.addTrack(t, localStream)); }
         gpc.onicecandidate = e => {
@@ -651,7 +684,9 @@ public struct VelCallWebRtcStageView: UIViewRepresentable {
         if(localStream) localStream.getAudioTracks().forEach(t => t.enabled = !m);
       };
       window.velcallSetVideo = function(on){
+        wantVideo = !!on;
         if(localStream) localStream.getVideoTracks().forEach(t => t.enabled = !!on);
+        syncLocalVideoPreview();
       };
       window.velcallFlipCamera = async function(){
         facing = (facing === 'user') ? 'environment' : 'user';
@@ -660,10 +695,13 @@ public struct VelCallWebRtcStageView: UIViewRepresentable {
           const ns = await navigator.mediaDevices.getUserMedia({video:{facingMode:facing}});
           const nt = ns.getVideoTracks()[0];
           if(nt){
+            if(cameraTrack){ try{ cameraTrack.stop(); }catch(_){} if(localStream) localStream.removeTrack(cameraTrack); }
             cameraTrack = nt;
+            if(localStream) localStream.addTrack(nt);
             const replace = c => { const s = c.getSenders().find(x => x.track && x.track.kind==='video'); if(s) s.replaceTrack(nt); };
             if(pc) replace(pc);
             Object.values(groupPcs).forEach(replace);
+            syncLocalVideoPreview();
           }
         }catch(_){}
       };

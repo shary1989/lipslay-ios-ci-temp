@@ -461,6 +461,8 @@ public struct TurboCachedImage<Placeholder: View>: View {
 
     @State private var image: UIImage?
     @State private var loadedURL: String?
+    @State private var blockedByCellularGate: Bool = false
+    @State private var manualDownloadOverride: Bool = false
 
     public init(
         urlString: String,
@@ -483,6 +485,23 @@ public struct TurboCachedImage<Placeholder: View>: View {
                     .resizable()
                     .aspectRatio(contentMode: contentMode)
                     .transition(.opacity)
+            } else if blockedByCellularGate {
+                ZStack {
+                    placeholder
+                    Button {
+                        manualDownloadOverride = true
+                        blockedByCellularGate = false
+                        Task { await loadImage() }
+                    } label: {
+                        Label("Tap to load", systemImage: "arrow.down.circle.fill")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(Capsule().fill(Color.black.opacity(0.65)))
+                    }
+                    .buttonStyle(.plain)
+                }
             } else {
                 placeholder
             }
@@ -491,6 +510,18 @@ public struct TurboCachedImage<Placeholder: View>: View {
         .task(id: urlString) {
             await loadImage()
         }
+    }
+
+    private static func isAutoDownloadAllowedForCurrentNetwork() -> Bool {
+        let net = VelCallConnectivityMonitor.shared
+        guard let raw = UserDefaults.standard.data(forKey: "velcall.prefs.v2"),
+              let prefs = try? JSONDecoder().decode(VCAppPreferences.self, from: raw) else {
+            return true
+        }
+        if net.interfaceType == "Cellular" || net.isConstrainedOrExpensive {
+            return prefs.autoDownloadCellular
+        }
+        return prefs.autoDownloadWifi
     }
 
     @MainActor
@@ -504,6 +535,12 @@ public struct TurboCachedImage<Placeholder: View>: View {
         if let cached = VelCallMediaCache.shared.cachedImage(for: requestedURL) {
             self.image = cached
             self.loadedURL = requestedURL
+            self.blockedByCellularGate = false
+            return
+        }
+
+        if !manualDownloadOverride && !Self.isAutoDownloadAllowedForCurrentNetwork() {
+            self.blockedByCellularGate = true
             return
         }
 
@@ -512,6 +549,7 @@ public struct TurboCachedImage<Placeholder: View>: View {
            self.urlString == requestedURL {
             self.image = fetched
             self.loadedURL = requestedURL
+            self.blockedByCellularGate = false
         }
     }
 }

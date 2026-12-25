@@ -327,12 +327,26 @@ public final class VelCallStore: ObservableObject {
                     } else {
                         self.pendingIncomingCallId = session.id
                         self.incomingCallSeenAt = Date()
-                        self.incomingCallBanner = session
-                        VelCallCallKitManager.shared.reportIncomingCall(
-                            callId: session.id,
-                            callerName: session.peerName,
-                            isVideo: session.isVideo
-                        )
+                        let isKnownContactOrChat: Bool = {
+                            if let pid = session.peerId {
+                                if self.syncedContacts.contains(where: { $0.id == pid }) { return true }
+                                if self.conversations.contains(where: { $0.peerId == pid }) { return true }
+                            }
+                            if let cid = session.conversationId, self.conversations.contains(where: { $0.id == cid }) {
+                                return true
+                            }
+                            return false
+                        }()
+                        if self.prefs.silenceUnknownCallers == true && !isKnownContactOrChat {
+                            self.showToast("🔕 Silenced unknown caller: \(session.peerName)")
+                        } else {
+                            self.incomingCallBanner = session
+                            VelCallCallKitManager.shared.reportIncomingCall(
+                                callId: session.id,
+                                callerName: session.peerName,
+                                isVideo: session.isVideo
+                            )
+                        }
                     }
                 } else if let staleId = self.pendingIncomingCallId {
                     self.incomingCallBanner = nil

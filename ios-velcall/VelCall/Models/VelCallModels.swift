@@ -885,6 +885,10 @@ public struct VCAppPreferences: Codable, Equatable, Sendable {
     public var hideLockedChatsFolder: Bool?
     public var passkeyRegistered: Bool?
     public var defaultHdMedia: Bool?
+    public var silenceUnknownCallers: Bool?
+    public var protectIpInCalls: Bool?
+    public var usernameHandle: String?
+    public var usernamePin: String?
 
     public init(
         language: String = "en",
@@ -909,7 +913,11 @@ public struct VCAppPreferences: Codable, Equatable, Sendable {
         lockedChatsSecretCode: String? = nil,
         hideLockedChatsFolder: Bool? = nil,
         passkeyRegistered: Bool? = nil,
-        defaultHdMedia: Bool? = nil
+        defaultHdMedia: Bool? = nil,
+        silenceUnknownCallers: Bool? = nil,
+        protectIpInCalls: Bool? = nil,
+        usernameHandle: String? = nil,
+        usernamePin: String? = nil
     ) {
         self.language = language
         self.enterIsSend = enterIsSend
@@ -934,6 +942,10 @@ public struct VCAppPreferences: Codable, Equatable, Sendable {
         self.hideLockedChatsFolder = hideLockedChatsFolder
         self.passkeyRegistered = passkeyRegistered
         self.defaultHdMedia = defaultHdMedia
+        self.silenceUnknownCallers = silenceUnknownCallers
+        self.protectIpInCalls = protectIpInCalls
+        self.usernameHandle = usernameHandle
+        self.usernamePin = usernamePin
     }
 
     public static let `default` = VCAppPreferences()

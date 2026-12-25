@@ -249,18 +249,21 @@ public struct PreSendMediaStudioSheet: View {
         let renderer = UIGraphicsImageRenderer(size: imgSize)
         return renderer.image { uiCtx in
             base.draw(in: CGRect(origin: .zero, size: imgSize))
-            let scaleX = imgSize.width / canvasSize.width
-            let scaleY = imgSize.height / canvasSize.height
+            let fitScale = max(0.0001, min(canvasSize.width / max(1, imgSize.width), canvasSize.height / max(1, imgSize.height)))
+            let padX = (canvasSize.width - imgSize.width * fitScale) / 2.0
+            let padY = (canvasSize.height - imgSize.height * fitScale) / 2.0
+            let invScale = 1.0 / fitScale
             let cg = uiCtx.cgContext
             cg.setLineCap(.round)
             cg.setLineJoin(.round)
-            cg.setLineWidth(4.0 * max(scaleX, scaleY))
+            cg.setLineWidth(4.0 * invScale)
             for stroke in strokes where stroke.points.count > 1 {
                 cg.setStrokeColor(UIColor(Color(hexString: stroke.colorHex)).cgColor)
                 cg.beginPath()
-                cg.move(to: CGPoint(x: stroke.points[0].x * scaleX, y: stroke.points[0].y * scaleY))
+                let p0 = stroke.points[0]
+                cg.move(to: CGPoint(x: max(0, min(imgSize.width, (p0.x - padX) * invScale)), y: max(0, min(imgSize.height, (p0.y - padY) * invScale))))
                 for p in stroke.points.dropFirst() {
-                    cg.addLine(to: CGPoint(x: p.x * scaleX, y: p.y * scaleY))
+                    cg.addLine(to: CGPoint(x: max(0, min(imgSize.width, (p.x - padX) * invScale)), y: max(0, min(imgSize.height, (p.y - padY) * invScale))))
                 }
                 cg.strokePath()
             }
@@ -481,15 +484,15 @@ public struct DocumentScannerSheet: UIViewControllerRepresentable {
             }
             let name = "VelCall_Scan_\(Int(Date().timeIntervalSince1970)).pdf"
             parent.onScannedPDF(pdfData, name)
-            parent.dismiss()
+            controller.dismiss(animated: true)
         }
 
         public func documentCameraViewControllerDidCancel(_ controller: VNDocumentCameraViewController) {
-            parent.dismiss()
+            controller.dismiss(animated: true)
         }
 
         public func documentCameraViewController(_ controller: VNDocumentCameraViewController, didFailWithError error: Error) {
-            parent.dismiss()
+            controller.dismiss(animated: true)
         }
     }
 }
@@ -695,17 +698,27 @@ public struct ExportChatFormatSheet: View {
         )
     }
 
+    @State private var zipWithMediaURL: URL?
+    @State private var zipTextOnlyURL: URL?
+
     public var body: some View {
         NavigationStack {
             List {
                 Section("EXPORT FORMAT (PKZIP ARCHIVE)") {
-                    if let zipWithMedia = makeZip(includeMedia: true) {
+                    if let zipWithMedia = zipWithMediaURL {
                         ShareLink(item: zipWithMedia) {
                             Label("Attach Media (.zip)", systemImage: "doc.zipper")
                                 .font(.system(size: 15, weight: .semibold))
                         }
+                    } else {
+                        HStack {
+                            ProgressView()
+                            Text("Preparing media archive…")
+                                .font(.footnote)
+                                .foregroundColor(palette.textSecondary)
+                        }
                     }
-                    if let zipTextOnly = makeZip(includeMedia: false) {
+                    if let zipTextOnly = zipTextOnlyURL {
                         ShareLink(item: zipTextOnly) {
                             Label("Without Media (.zip)", systemImage: "doc.text")
                                 .font(.system(size: 15, weight: .medium))
@@ -719,6 +732,12 @@ public struct ExportChatFormatSheet: View {
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button("Close") { dismiss() }
                 }
+            }
+            .task {
+                let withMedia = makeZip(includeMedia: true)
+                let textOnly = makeZip(includeMedia: false)
+                zipWithMediaURL = withMedia
+                zipTextOnlyURL = textOnly
             }
         }
     }
@@ -789,11 +808,15 @@ public enum VelCallPasskeyManager {
     }
 
     private static func authenticateBiometric(reason: String) async -> Bool {
+        #if targetEnvironment(simulator)
+        return true
+        #else
         let ctx = LAContext()
         var err: NSError?
         if ctx.canEvaluatePolicy(.deviceOwnerAuthentication, error: &err) {
             return (try? await ctx.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason)) ?? false
         }
-        return true
+        return false
+        #endif
     }
 }

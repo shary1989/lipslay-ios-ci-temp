@@ -350,6 +350,7 @@ public struct CallOverlayView: View {
     @EnvironmentObject private var store: VelCallStore
     @State private var connectedDate: Date?
     @State private var pipOffset: CGSize = .zero
+    @State private var savedPipOffset: CGSize = .zero
     @State private var isCameraAuthorized = false
     @State private var isMuted = false
     @State private var isSpeakerOn = true
@@ -391,16 +392,17 @@ public struct CallOverlayView: View {
         ZStack {
             palette.bg.ignoresSafeArea()
 
-            // Live WebKit Hardware WebRTC Audio/Video & CoTURN PeerEngine (runs in both audio & video modes)
+            // Live WebKit Hardware WebRTC Audio/Video & CoTURN PeerEngine (runs in both audio & video modes; renders localVideo PiP too)
             if !isIncoming && store.uitestInitialRoute == nil {
                 VelCallWebRtcStageView(controller: rtc, isGroup: false)
                     .ignoresSafeArea()
-                    .opacity(isVideo && rtc.hasRemoteVideo ? 1 : 0.001)
+                    .opacity(isVideo ? 1 : 0.001)
             }
 
             if isVideo {
                 if !rtc.hasRemoteVideo {
                     remoteVideoStage
+                        .allowsHitTesting(false)
                 }
             } else {
                 audioStage
@@ -474,7 +476,8 @@ public struct CallOverlayView: View {
             .padding(.horizontal, 16)
             .padding(.bottom, 24)
 
-            if isVideo && !isIncoming {
+            // Only mount AVCaptureSession CameraPreviewView in Simulator/UITest mode when WebRTC stage isn't holding the camera
+            if isVideo && !isIncoming && store.uitestInitialRoute != nil {
                 localPip
             }
         }
@@ -487,7 +490,12 @@ public struct CallOverlayView: View {
                 Task { await store.endActiveCall() }
             }
             if !isIncoming && store.uitestInitialRoute == nil {
-                rtc.start1to1(callId: session.id, isCaller: !session.isIncoming, isVideo: session.isVideo)
+                rtc.start1to1(
+                    callId: session.id,
+                    isCaller: !session.isIncoming,
+                    isVideo: session.isVideo,
+                    protectIpRelayOnly: store.prefs.protectIpInCalls ?? false
+                )
             }
         }
         .onDisappear {
@@ -502,7 +510,12 @@ public struct CallOverlayView: View {
                     connectedDate = session.connectedAt ?? Date()
                 }
                 if session.isIncoming && store.uitestInitialRoute == nil {
-                    rtc.start1to1(callId: session.id, isCaller: false, isVideo: session.isVideo)
+                    rtc.start1to1(
+                        callId: session.id,
+                        isCaller: false,
+                        isVideo: session.isVideo,
+                        protectIpRelayOnly: store.prefs.protectIpInCalls ?? false
+                    )
                 }
             }
         }
@@ -723,12 +736,18 @@ public struct CallOverlayView: View {
             .shadow(color: Color.black.opacity(0.35), radius: 10, y: 4)
             .position(
                 x: max(68, min(geo.size.width - 68, geo.size.width - 68 + pipOffset.width)),
-                y: max(120, min(geo.size.height - 175, geo.size.height - 185 + pipOffset.height))
+                y: max(120, min(geo.size.height - 180, geo.size.height - 180 + pipOffset.height))
             )
             .gesture(
                 DragGesture()
                     .onChanged { value in
-                        pipOffset = CGSize(width: value.translation.width, height: value.translation.height)
+                        pipOffset = CGSize(
+                            width: savedPipOffset.width + value.translation.width,
+                            height: savedPipOffset.height + value.translation.height
+                        )
+                    }
+                    .onEnded { _ in
+                        savedPipOffset = pipOffset
                     }
             )
             .onTapGesture {
@@ -968,7 +987,8 @@ public struct GroupCallOverlayView: View {
                 groupRtc.startGroupMesh(
                     roomCode: room.code,
                     myUserId: store.currentUser?.id ?? 1,
-                    isVideo: room.isVideo
+                    isVideo: room.isVideo,
+                    protectIpRelayOnly: store.prefs.protectIpInCalls ?? false
                 )
             }
         }

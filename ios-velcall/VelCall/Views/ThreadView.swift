@@ -89,7 +89,12 @@ private final class VoiceNoteRecorder: NSObject, ObservableObject {
         meterTimer?.invalidate()
         timer = nil
         meterTimer = nil
-        let data = try? Data(contentsOf: recordingURL ?? URL(fileURLWithPath: ""))
+        let url = recordingURL
+        let data = url.flatMap { try? Data(contentsOf: $0) }
+        if let url {
+            try? FileManager.default.removeItem(at: url)
+        }
+        recordingURL = nil
         recordedData = data
         isRecording = false
         isPaused = false
@@ -114,7 +119,7 @@ private final class VoiceNoteRecorder: NSObject, ObservableObject {
     func durationString() -> String {
         let seconds = Int(elapsed)
         let hundredths = Int((elapsed - TimeInterval(seconds)) * 100)
-        return String(format: "%02d:%02d", seconds / 60, seconds % 60) + String(format: ".%02d", hundredths).dropFirst()
+        return String(format: "%02d:%02d.%02d", seconds / 60, seconds % 60, hundredths)
     }
 }
 
@@ -127,16 +132,20 @@ private struct ThreadInlineRichContentView: View {
 
     @EnvironmentObject private var store: VelCallStore
     @ObservedObject private var globalVoice = VelCallGlobalVoicePlayer.shared
+    @ObservedObject private var voiceTranscriber = VelCallVoiceTranscriber.shared
     @State private var showPollVotesSheet = false
+    @State private var showInlineViewOnceModal = false
     @State private var isPlayingVoice = false
-    @State private var voiceProgressBars: Int = 9
+    @State private var voiceProgressBars: Int = 0
     @State private var voicePlaybackSpeed: Float = 1.0
     @State private var voiceTimer: Timer?
     @State private var voicePlayer: AVAudioPlayer?
     
     var body: some View {
         Group {
-            if let poll = message.poll {
+            if message.isViewOnce || message.kind == .viewOnce {
+                inlineViewOnceBubble
+            } else if let poll = message.poll {
                 pollView(poll)
             } else if let event = message.event {
                 eventView(event)
@@ -222,9 +231,90 @@ private struct ThreadInlineRichContentView: View {
         }
     }
 
+    @ViewBuilder
+    private var inlineViewOnceBubble: some View {
+        let isVoiceOnce = (message.kind == .voice || message.voiceDurationSec > 0)
+        Button {
+            guard !message.isViewOnceOpened else { return }
+            VelCallHaptics.selection()
+            showInlineViewOnceModal = true
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: message.isViewOnceOpened ? "eye.slash" : "1.circle.fill")
+                    .font(.system(size: 16, weight: .bold))
+                    .foregroundColor(palette.gold)
+                Text(message.isViewOnceOpened ? "Opened" : (isVoiceOnce ? "Voice Note (1x)" : "Photo (1x)"))
+                    .font(.footnote.weight(.semibold))
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+            .background(Capsule().fill(palette.surface2))
+        }
+        .buttonStyle(.plain)
+        .disabled(message.isViewOnceOpened)
+        .sheet(isPresented: $showInlineViewOnceModal) {
+            SecureScreenshotProtectedContainer {
+                VStack(spacing: 18) {
+                    if isVoiceOnce {
+                        Image(systemName: "waveform.circle.fill")
+                            .font(.system(size: 64))
+                            .foregroundColor(palette.gold)
+                        Text("1x View-Once Voice Note")
+                            .font(.headline)
+                            .foregroundColor(palette.textPrimary)
+                        Button {
+                            let title = store.conversations.first(where: { $0.id == message.conversationId })?.title ?? message.senderName
+                            globalVoice.togglePlay(message: message, chatTitle: title)
+                        } label: {
+                            Label(globalVoice.isPlaying && globalVoice.activeMessageId == message.id ? "Pause" : "Play Voice Note", systemImage: "play.fill")
+                                .font(.subheadline.bold())
+                                .padding(.horizontal, 18)
+                                .padding(.vertical, 10)
+                                .background(Capsule().fill(palette.gold))
+                                .foregroundColor(palette.onGold)
+                        }
+                    } else if let url = message.attachmentUrl ?? message.mediaUrls.first, !url.isEmpty {
+                        TurboCachedImage(urlString: url) {
+                            RoundedRectangle(cornerRadius: 14).fill(palette.surface2)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .aspectRatio(contentMode: .fit)
+                    } else {
+                        Text(message.text)
+                            .font(.title3.weight(.semibold))
+                            .foregroundColor(palette.textPrimary)
+                    }
+                    Label("Screenshot & Screen Recording Blocked", systemImage: "lock.shield.fill")
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(palette.gold)
+                    Button("Close") {
+                        showInlineViewOnceModal = false
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(palette.gold)
+                    .foregroundStyle(palette.onGold)
+                }
+                .padding(20)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(palette.bg.ignoresSafeArea())
+            }
+            .onAppear {
+                store.markViewOnceOpened(message)
+            }
+        }
+    }
+
     private func markdownStyledText(_ raw: String) -> Text {
-        // Support WhatsApp-style *bold* and ~strikethrough~ inline formatting
+        // Support WhatsApp-style *bold*, _italic_, ~strike~, `inline code`, ```code block```, and > block quote
         var md = raw
+        if let quoteRegex = try? NSRegularExpression(pattern: "(?m)^>\\s?(.*)$") {
+            let range = NSRange(md.startIndex..<md.endIndex, in: md)
+            md = quoteRegex.stringByReplacingMatches(in: md, options: [], range: range, withTemplate: "▎ _$1_")
+        }
+        if let tripleCodeRegex = try? NSRegularExpression(pattern: "```([\\s\\S]*?)```") {
+            let range = NSRange(md.startIndex..<md.endIndex, in: md)
+            md = tripleCodeRegex.stringByReplacingMatches(in: md, options: [], range: range, withTemplate: "`$1`")
+        }
         if let boldRegex = try? NSRegularExpression(pattern: "(?<!\\*)\\*([^\\*\\n]+)\\*(?!\\*)") {
             let range = NSRange(md.startIndex..<md.endIndex, in: md)
             md = boldRegex.stringByReplacingMatches(in: md, options: [], range: range, withTemplate: "**$1**")
@@ -420,9 +510,10 @@ private struct ThreadInlineRichContentView: View {
         let activePlaying = isGlobalActive ? globalVoice.isPlaying : isPlayingVoice
         let activeBars = isGlobalActive
             ? Int(round(globalVoice.progress * Double(bars.count)))
-            : voiceProgressBars
+            : (isPlayingVoice ? voiceProgressBars : 0)
         let activeSpeed = isGlobalActive ? globalVoice.playbackRate : voicePlaybackSpeed
 
+        VStack(alignment: .leading, spacing: 6) {
         HStack(spacing: 10) {
             Button {
                 VelCallHaptics.light()
@@ -450,9 +541,20 @@ private struct ThreadInlineRichContentView: View {
                             .frame(width: 3, height: max(5, CGFloat(value) * 20))
                     }
                 }
-                Text(String(format: "0:%02d · HD Voice", max(1, message.voiceDurationSec)))
-                    .font(.caption2.monospacedDigit())
-                    .foregroundColor(message.isMine ? palette.textOnOut.opacity(0.75) : palette.textSecondary)
+                HStack(spacing: 8) {
+                    Text(String(format: "0:%02d · HD Voice", max(1, message.voiceDurationSec)))
+                        .font(.caption2.monospacedDigit())
+                        .foregroundColor(message.isMine ? palette.textOnOut.opacity(0.75) : palette.textSecondary)
+                    Button {
+                        VelCallHaptics.selection()
+                        Task { await voiceTranscriber.transcribe(message: message, languageCode: store.prefs.language) }
+                    } label: {
+                        Text(voiceTranscriber.activeIds.contains(message.id) ? "Transcribing…" : "Transcribe")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundColor(palette.gold)
+                    }
+                    .buttonStyle(.plain)
+                }
             }
 
             Button {
@@ -481,6 +583,14 @@ private struct ThreadInlineRichContentView: View {
             .buttonStyle(.plain)
         }
         .padding(.vertical, 2)
+        if let transcript = voiceTranscriber.transcripts[message.id], !transcript.isEmpty {
+            Text("“\(transcript)”")
+                .font(.caption)
+                .italic()
+                .foregroundColor(message.isMine ? palette.textOnOut.opacity(0.88) : palette.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        }
     }
 
     private func toggleVoicePlayback(barCount: Int) {
@@ -519,7 +629,7 @@ private struct ThreadInlineRichContentView: View {
         voicePlayer?.stop()
         voicePlayer = nil
         isPlayingVoice = false
-        voiceProgressBars = 9
+        voiceProgressBars = 0
     }
     
     @ViewBuilder
@@ -985,6 +1095,9 @@ public struct ThreadView: View {
     @State private var disappearingTimerOption: String = "Off"
     @State private var mediaViewerURL: String?
     @State private var linkPreview: ThreadLinkPreview?
+    @State private var isViewOnceVoiceNote: Bool = false
+    @State private var pinnedBannerIndex: Int = 0
+    @State private var showVelCallAiSheet: Bool = false
     @StateObject private var voiceRecorder = VoiceNoteRecorder()
     
     public init(conversation: VCConversation) {
@@ -1112,6 +1225,14 @@ public struct ThreadView: View {
         .sheet(isPresented: $showStarredInChatSheet) {
             starredInChatSheet
         }
+        .sheet(isPresented: $showVelCallAiSheet) {
+            VelCallAiThreadAssistantSheet(
+                conversationTitle: conversation.title,
+                recentMessages: messages,
+                palette: palette,
+                onInsertDraft: { suggested in draft = suggested }
+            )
+        }
         .sheet(item: $reactionPickerTarget) { targetMsg in
             customEmojiReactionSheet(for: targetMsg)
         }
@@ -1221,6 +1342,11 @@ public struct ThreadView: View {
                         Label(isSelectingMessages ? "Done Selecting" : "Select messages", systemImage: "checkmark.circle")
                     }
                     Button {
+                        showVelCallAiSheet = true
+                    } label: {
+                        Label("@VelCallAI Summary & Translate", systemImage: "sparkles")
+                    }
+                    Button {
                         showDisappearingSheet = true
                     } label: {
                         Label(store.tr("Disappearing messages"), systemImage: "timer")
@@ -1328,24 +1454,41 @@ public struct ThreadView: View {
         .background(palette.card)
     }
     
-    // MARK: - Pinned Banner
-    private var pinnedMessage: VCMessage? {
-        if let liveMsg = messages.first(where: \.isPinned) {
-            return liveMsg
+    // MARK: - Pinned Banner (Supports Up to 3 Pinned Messages Per Chat)
+    private var pinnedMessagesList: [VCMessage] {
+        var pinned = Array(messages.filter(\.isPinned).suffix(3))
+        if pinned.isEmpty {
+            let livePinnedId = store.conversations.first(where: { $0.id == conversation.id })?.pinnedMessageId ?? conversation.pinnedMessageId
+            if let pid = livePinnedId, let found = messages.first(where: { $0.id == pid }) {
+                pinned.append(found)
+            }
         }
-        let livePinnedId = store.conversations.first(where: { $0.id == conversation.id })?.pinnedMessageId ?? conversation.pinnedMessageId
-        guard let pinnedId = livePinnedId else { return nil }
-        return messages.first { $0.id == pinnedId }
+        return pinned
+    }
+
+    private var pinnedMessage: VCMessage? {
+        let list = pinnedMessagesList
+        guard !list.isEmpty else { return nil }
+        return list[pinnedBannerIndex % list.count]
     }
     
     private func pinnedBanner(_ pinned: VCMessage) -> some View {
-        HStack(spacing: 10) {
+        let list = pinnedMessagesList
+        return HStack(spacing: 10) {
             Button {
                 scrollTarget = pinned.id
+                if list.count > 1 {
+                    pinnedBannerIndex = (pinnedBannerIndex + 1) % list.count
+                }
             } label: {
                 HStack(spacing: 6) {
                     Image(systemName: "pin.fill")
                         .font(.caption)
+                    if list.count > 1 {
+                        Text("\((pinnedBannerIndex % list.count) + 1)/\(list.count)")
+                            .font(.caption2.bold().monospacedDigit())
+                            .foregroundColor(palette.gold)
+                    }
                     Text(pinned.text.isEmpty ? "📎 Media" : pinned.text)
                         .font(.caption)
                         .lineLimit(1)
@@ -1578,11 +1721,24 @@ public struct ThreadView: View {
                 } else {
                     Button {
                         VelCallHaptics.light()
-                        Task { await sendDraft() }
+                        Task { await sendDraft(silent: false) }
                     } label: {
                         Image(systemName: "arrow.up.circle.fill")
                             .font(.system(size: 30, weight: .semibold))
                             .foregroundColor(palette.gold)
+                    }
+                    .contextMenu {
+                        Button {
+                            VelCallHaptics.selection()
+                            Task { await sendDraft(silent: true) }
+                        } label: {
+                            Label("Send Silently (Without Sound)", systemImage: "bell.slash.fill")
+                        }
+                        Button {
+                            showVelCallAiSheet = true
+                        } label: {
+                            Label("Ask @VelCallAI", systemImage: "sparkles")
+                        }
                     }
                 }
             }
@@ -1615,6 +1771,17 @@ public struct ThreadView: View {
             Spacer(minLength: 4)
             Button {
                 VelCallHaptics.selection()
+                isViewOnceVoiceNote.toggle()
+            } label: {
+                Text("1x")
+                    .font(.caption.bold())
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 4)
+                    .background(Capsule().fill(isViewOnceVoiceNote ? palette.gold : palette.surface2))
+                    .foregroundColor(isViewOnceVoiceNote ? palette.onGold : palette.textSecondary)
+            }
+            Button {
+                VelCallHaptics.selection()
                 voiceRecorder.togglePause()
             } label: {
                 Image(systemName: voiceRecorder.isPaused ? "mic.fill" : "pause.circle.fill")
@@ -1622,6 +1789,8 @@ public struct ThreadView: View {
                     .foregroundColor(palette.gold)
             }
             Button {
+                let sendAsViewOnce = isViewOnceVoiceNote
+                isViewOnceVoiceNote = false
                 voiceRecorder.stop { data in
                     guard let data = data else { return }
                     Task {
@@ -1633,7 +1802,7 @@ public struct ThreadView: View {
                             kind: .voice,
                             durationSec: Int(voiceRecorder.elapsed),
                             waveform: voiceRecorder.levels.map { Float($0) },
-                            isViewOnce: false,
+                            isViewOnce: sendAsViewOnce,
                             caption: ""
                         )
                     }
@@ -1922,7 +2091,7 @@ public struct ThreadView: View {
     }
     
     // MARK: - Helpers
-    private func sendDraft() async {
+    private func sendDraft(silent: Bool = false) async {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
         if let editTarget = editTarget {
@@ -1930,6 +2099,9 @@ public struct ThreadView: View {
             self.editTarget = nil
         } else {
             await store.sendMessage(conversationId: conversation.id, text: text, replyTo: replyTarget)
+            if silent {
+                store.showToast("🔕 Sent silently without notification sound")
+            }
         }
         draft = ""
         replyTarget = nil

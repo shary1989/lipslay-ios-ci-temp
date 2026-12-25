@@ -18,6 +18,9 @@ public struct ChatsView: View {
     @State private var showPINPrompt: Bool = false
     @State private var pinInput: String = ""
     @State private var ipadSelectedConversation: VCConversation? = nil
+    @State private var customLists: [VCCustomChatList] = VelCallCustomChatListsStore.load()
+    @State private var activeCustomListId: String? = nil
+    @State private var showCustomListsSheet: Bool = false
 
     public init(groupsOnly: Bool = false) {
         self.groupsOnly = groupsOnly
@@ -75,6 +78,11 @@ public struct ChatsView: View {
             }
             if filter == .groups {
                 list = list.filter { $0.isGroup }
+            }
+            if let cidListId = activeCustomListId,
+               let custom = customLists.first(where: { $0.id == cidListId }) {
+                let idSet = Set(custom.conversationIds)
+                list = list.filter { idSet.contains($0.id) }
             }
         }
         let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -191,6 +199,10 @@ public struct ChatsView: View {
         }
         .sheet(isPresented: $showBroadcastSheet) {
             BroadcastListsSheetView(palette: palette)
+                .environmentObject(store)
+        }
+        .sheet(isPresented: $showCustomListsSheet) {
+            CustomChatListsManagerSheet(customLists: $customLists)
                 .environmentObject(store)
         }
         .alert(store.tr("locked_chats"), isPresented: $showPINPrompt) {
@@ -492,12 +504,55 @@ public struct ChatsView: View {
 
     // MARK: - Filter chips
 
+    private var visibleStandardFilters: [VCInboxFilter] {
+        VCInboxFilter.allCases.filter { item in
+            if item == .locked && store.prefs.hideLockedChatsFolder == true && !matchesSecretCode && filter != .locked {
+                return false
+            }
+            return true
+        }
+    }
+
     private var filterRow: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
-                ForEach(VCInboxFilter.allCases, id: \.self) { item in
+                ForEach(visibleStandardFilters, id: \.self) { item in
                     filterChip(item)
                 }
+                ForEach(customLists) { custom in
+                    let isCustomActive = (activeCustomListId == custom.id)
+                    Button {
+                        VelCallHaptics.selection()
+                        activeCustomListId = isCustomActive ? nil : custom.id
+                        filter = .all
+                    } label: {
+                        HStack(spacing: 5) {
+                            Text(custom.name)
+                                .font(.system(size: 13, weight: .semibold))
+                            Text("\(custom.conversationIds.count)")
+                                .font(.system(size: 11, weight: .bold).monospacedDigit())
+                        }
+                        .foregroundColor(isCustomActive ? palette.onGold : palette.textSecondary)
+                        .padding(.horizontal, 12)
+                        .frame(height: 34)
+                        .background(Capsule().fill(isCustomActive ? palette.gold : palette.surface2))
+                        .overlay(Capsule().stroke(isCustomActive ? Color.clear : palette.hairline, lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                }
+                Button {
+                    VelCallHaptics.selection()
+                    showCustomListsSheet = true
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundColor(palette.goldInk)
+                        .frame(width: 34, height: 34)
+                        .background(Circle().fill(palette.surface2))
+                        .overlay(Circle().stroke(palette.hairline, lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Add custom chat list")
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 4)
@@ -509,10 +564,11 @@ public struct ChatsView: View {
     }
 
     private func filterChip(_ item: VCInboxFilter) -> some View {
-        let isActive = filter == item
+        let isActive = (filter == item && activeCustomListId == nil)
         let title = store.tr(item.rawValue)
         let count = filterCount(item)
         return Button {
+            activeCustomListId = nil
             if item == .locked {
                 requestUnlockLocked()
             } else {
