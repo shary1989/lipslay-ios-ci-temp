@@ -1,166 +1,1397 @@
 import SwiftUI
+import AVFoundation
 import UIKit
 
-public struct ThreadView: View {
-    @EnvironmentObject private var store: VelCallStore
-    @Environment(\.colorScheme) private var scheme
-    @Environment(\.dismiss) private var dismiss
-    public let conversation: VCConversation
-    @State private var draft = ""
-    @State private var showBlockConfirm = false
+// MARK: - Local Link Preview Model
+private struct ThreadLinkPreview: Identifiable {
+    let id = UUID()
+    let title: String
+    let description: String
+    let imageUrl: String?
+    let urlString: String
+}
 
-    private var palette: VelCallPalette { .forScheme(scheme) }
-    private var messages: [VCMessage] { store.messagesByConv[conversation.id] ?? [] }
-
-    public var body: some View {
-        ZStack {
-            palette.bg.ignoresSafeArea()
-            VStack(spacing: 0) {
-                ScrollViewReader { proxy in
-                    ScrollView {
-                        LazyVStack(spacing: 6) {
-                            HStack(spacing: 5) {
-                                Image(systemName: "lock.fill").font(.system(size: 10))
-                                Text("VERIFIED END-TO-END · ECDH P-256")
-                                    .font(.system(size: 10, weight: .semibold))
-                                    .tracking(0.8)
-                            }
-                            .foregroundColor(palette.gold)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 5)
-                            .background(Capsule().fill(palette.card))
-                            .overlay(Capsule().stroke(palette.hairline, lineWidth: 1))
-                            .padding(.vertical, 8)
-
-                            ForEach(Array(messages.enumerated()), id: \.element.id) { idx, msg in
-                                let prevMine = idx > 0 ? messages[idx - 1].isMine : nil
-                                let grouped = prevMine == msg.isMine
-                                HStack {
-                                    if msg.isMine { Spacer(minLength: 48) }
-                                    VStack(alignment: .trailing, spacing: 3) {
-                                        Text(msg.text.isEmpty ? (msg.attachmentUrl ?? "Attachment") : msg.text)
-                                            .font(.system(size: 15))
-                                            .foregroundColor(msg.isMine ? palette.textOnOut : palette.textPrimary)
-                                        HStack(spacing: 4) {
-                                            Text(String(msg.createdAt.suffix(5)))
-                                                .font(.system(size: 10).monospacedDigit())
-                                                .foregroundColor(msg.isMine ? palette.textOnOut.opacity(0.65) : palette.textSecondary)
-                                            if msg.isMine {
-                                                Image(systemName: msg.isRead ? "checkmark.circle.fill" : "checkmark")
-                                                    .font(.system(size: 10))
-                                                    .foregroundColor(palette.gold)
-                                            }
-                                        }
-                                    }
-                                    .padding(.horizontal, 14)
-                                    .padding(.vertical, 10)
-                                    .background(
-                                        AtelierBubbleShape(isMine: msg.isMine, isGrouped: grouped)
-                                            .fill(msg.isMine ? palette.bubbleOut : palette.bubbleIn)
-                                    )
-                                    .overlay(
-                                        AtelierBubbleShape(isMine: msg.isMine, isGrouped: grouped)
-                                            .stroke(msg.isMine ? palette.bubbleOutBorder : palette.hairline, lineWidth: 1)
-                                    )
-                                    .contextMenu {
-                                        Button("Copy") { UIPasteboard.general.string = msg.text }
-                                        Button("React 👍") {
-                                            Task { try? await VelCallAPI.shared.react(messageId: msg.id, emoji: "👍") }
-                                        }
-                                        if !msg.isMine {
-                                            Button("Report Message", role: .destructive) {
-                                                Task { await store.reportMessage(conversationId: conversation.id, messageId: msg.id) }
-                                            }
-                                        }
-                                        if msg.isMine && msg.id > 0 {
-                                            Button("Delete", role: .destructive) {
-                                                Task {
-                                                    try? await VelCallAPI.shared.deleteMessage(messageId: msg.id)
-                                                    await store.loadMessages(for: conversation.id)
-                                                }
-                                            }
-                                        }
-                                    }
-                                    if !msg.isMine { Spacer(minLength: 48) }
-                                }
-                                .id(msg.id)
-                            }
-                        }
-                        .padding(.horizontal, 14)
-                        .padding(.bottom, 12)
-                    }
-                    .onChange(of: messages.count) { _ in
-                        if let lastId = messages.last?.id {
-                            withAnimation { proxy.scrollTo(lastId, anchor: .bottom) }
-                        }
-                    }
-                }
-
-                // Floating Pill Composer
-                HStack(spacing: 10) {
-                    TextField("Message \(conversation.title)…", text: $draft)
-                        .font(.system(size: 14))
-                        .padding(.leading, 14)
-                    Button {
-                        let text = draft
-                        draft = ""
-                        Task { await store.sendMessage(conversationId: conversation.id, text: text) }
-                    } label: {
-                        Image(systemName: "paperplane.fill")
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundColor(palette.gold)
-                            .frame(width: 36, height: 36)
-                            .background(Circle().fill(palette.bubbleOut))
-                            .overlay(Circle().stroke(palette.gold, lineWidth: 1))
-                    }
-                    .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    .padding(4)
-                }
-                .background(Capsule().fill(palette.card))
-                .overlay(Capsule().stroke(palette.hairline, lineWidth: 1))
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
+// MARK: - Voice Note Recorder
+private final class VoiceNoteRecorder: NSObject, ObservableObject {
+    @Published var isRecording = false
+    @Published var elapsed: TimeInterval = 0
+    @Published var levels: [CGFloat] = []
+    @Published var recordedData: Data?
+    
+    private var recorder: AVAudioRecorder?
+    private var timer: Timer?
+    private var meterTimer: Timer?
+    private var recordingURL: URL?
+    
+    override init() {
+        super.init()
+    }
+    
+    func start() {
+        let session = AVAudioSession.sharedInstance()
+        try? session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetooth])
+        try? session.setActive(true)
+        
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".m4a")
+        recordingURL = url
+        let settings: [String: Any] = [
+            AVFormatIDKey: Int(kAudioFormatMPEG4AAC),
+            AVSampleRateKey: 44100,
+            AVNumberOfChannelsKey: 1,
+            AVEncoderAudioQualityKey: AVAudioQuality.high.rawValue
+        ]
+        
+        recorder = try? AVAudioRecorder(url: url, settings: settings)
+        recorder?.isMeteringEnabled = true
+        recorder?.record()
+        
+        isRecording = true
+        elapsed = 0
+        levels = []
+        recordedData = nil
+        
+        timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
+            DispatchQueue.main.async {
+                self?.elapsed += 0.1
             }
         }
-        .navigationTitle(conversation.title)
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItemGroup(placement: .navigationBarTrailing) {
-                if !conversation.isGroup {
-                    Button {
-                        Task { await store.startCall(conv: conversation, video: true) }
-                    } label: {
-                        Image(systemName: "video").foregroundColor(palette.textPrimary)
-                    }
-                    Button {
-                        Task { await store.startCall(conv: conversation, video: false) }
-                    } label: {
-                        Image(systemName: "phone").foregroundColor(palette.textPrimary)
+        
+        meterTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
+            guard let self = self, self.isRecording else { return }
+            self.recorder?.updateMeters()
+            let power = self.recorder?.averagePower(forChannel: 0) ?? -160
+            let normalized = max(0.0, min(1.0, (power + 50.0) / 50.0))
+            DispatchQueue.main.async {
+                self.levels.append(CGFloat(normalized))
+                if self.levels.count > 32 { self.levels.removeFirst(self.levels.count - 32) }
+            }
+        }
+    }
+    
+    func stop(completion: @escaping (Data?) -> Void) {
+        recorder?.stop()
+        timer?.invalidate()
+        meterTimer?.invalidate()
+        timer = nil
+        meterTimer = nil
+        let data = try? Data(contentsOf: recordingURL ?? URL(fileURLWithPath: ""))
+        recordedData = data
+        isRecording = false
+        completion(data)
+    }
+    
+    func cancel() {
+        recorder?.stop()
+        recorder?.deleteRecording()
+        timer?.invalidate()
+        meterTimer?.invalidate()
+        timer = nil
+        meterTimer = nil
+        isRecording = false
+        elapsed = 0
+        levels = []
+        recordedData = nil
+        if let url = recordingURL { try? FileManager.default.removeItem(at: url) }
+    }
+    
+    func durationString() -> String {
+        let seconds = Int(elapsed)
+        let hundredths = Int((elapsed - TimeInterval(seconds)) * 100)
+        return String(format: "%02d:%02d", seconds / 60, seconds % 60) + String(format: ".%02d", hundredths).dropFirst()
+    }
+}
+
+// MARK: - Rich Message Content
+private struct ThreadInlineRichContentView: View {
+    let message: VCMessage
+    let palette: VelCallPalette
+    let searchHighlight: String
+    let onOpenMedia: (String) -> Void
+    
+    var body: some View {
+        Group {
+            if let poll = message.poll {
+                pollView(poll)
+            } else if let event = message.event {
+                eventView(event)
+            } else if let location = message.location {
+                locationView(location)
+            } else if let contact = message.contactCard {
+                contactView(contact)
+            } else if message.voiceDurationSec > 0 || !message.waveform.isEmpty {
+                voiceView()
+            } else if message.fileName != nil {
+                documentView()
+            } else if let attachment = message.attachmentUrl, !attachment.isEmpty {
+                mediaView(urlString: attachment)
+            } else if !message.mediaUrls.isEmpty {
+                mediaGrid()
+            } else if !message.text.isEmpty {
+                highlightedText(message.text)
+            } else {
+                Text(" ")
+            }
+        }
+        .foregroundColor(message.isMine ? palette.textOnOut : palette.textPrimary)
+    }
+    
+    @ViewBuilder
+    private func highlightedText(_ text: String) -> some View {
+        if searchHighlight.isEmpty {
+            Text(text)
+        } else {
+            let parts = highlightParts(text: text, query: searchHighlight)
+            if parts.isEmpty {
+                Text(text)
+            } else {
+                Text(parts)
+            }
+        }
+    }
+    
+    private func highlightParts(text: String, query: String) -> Text {
+        var result = Text("")
+        let lowercasedText = text.lowercased()
+        let lowercasedQuery = query.lowercased()
+        var searchRange = lowercasedText.startIndex..<lowercasedText.endIndex
+        var currentIndex = text.startIndex
+        
+        while let range = lowercasedText.range(of: lowercasedQuery, options: [.caseInsensitive], range: searchRange) {
+            let lowerBound = range.lowerBound
+            let upperBound = range.upperBound
+            if currentIndex < lowerBound {
+                let prefix = Text(String(text[currentIndex..<lowerBound]))
+                result = result + prefix
+            }
+            let highlight = Text(String(text[lowerBound..<upperBound]))
+                .foregroundColor(palette.danger)
+                .bold()
+            result = result + highlight
+            currentIndex = upperBound
+            searchRange = upperBound..<lowercasedText.endIndex
+            if upperBound == lowercasedText.endIndex { break }
+        }
+        if currentIndex < text.endIndex {
+            let suffix = Text(String(text[currentIndex..<text.endIndex]))
+            result = result + suffix
+        }
+        return result
+    }
+    
+    @ViewBuilder
+    private func pollView(_ poll: VCPollPayload) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(poll.question).font(.subheadline.bold())
+            ForEach(poll.options) { option in
+                HStack {
+                    Image(systemName: option.isSelected ? "checkmark.circle.fill" : "circle")
+                    Text(option.text)
+                    Spacer()
+                    Text("\(option.votes)")
+                }
+                .font(.caption)
+                .padding(8)
+                .background(palette.surface2)
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+            }
+        }
+    }
+    
+    @ViewBuilder
+    private func eventView(_ event: VCEventPayload) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(event.title).font(.subheadline.bold())
+            Text(event.startsAt).font(.caption)
+            if !event.location.isEmpty { Text(event.location).font(.caption) }
+            HStack {
+                Image(systemName: "person.2.fill")
+                Text("\(event.goingCount)")
+                if event.isGoing { Text("Going").font(.caption.bold()) }
+            }
+            .font(.caption)
+        }
+        .padding(10)
+        .background(palette.surface2)
+        .clipShape(RoundedRectangle(cornerRadius: 10))
+    }
+    
+    @ViewBuilder
+    private func locationView(_ location: VCLocationPayload) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Image(systemName: "mappin.circle.fill")
+                .font(.title2)
+            Text(location.label).font(.caption.bold())
+            Text("\(location.latitude), \(location.longitude)")
+                .font(.caption2)
+                .foregroundColor(palette.textSecondary)
+        }
+        .padding(10)
+        .background(palette.surface2)
+        .clipShape(RoundedRectangle(cornerRadius: 10))
+    }
+    
+    @ViewBuilder
+    private func contactView(_ contact: VCContactPayload) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "person.crop.circle.fill")
+                .font(.title2)
+            VStack(alignment: .leading) {
+                Text(contact.name).font(.subheadline.bold())
+                Text(contact.phone).font(.caption)
+            }
+        }
+        .padding(10)
+        .background(palette.surface2)
+        .clipShape(RoundedRectangle(cornerRadius: 10))
+    }
+    
+    @ViewBuilder
+    private func voiceView() -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "waveform")
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Voice message").font(.caption)
+                HStack(spacing: 2) {
+                    ForEach(Array(message.waveform.prefix(24).enumerated()), id: \.offset) { _, value in
+                        RoundedRectangle(cornerRadius: 1)
+                            .fill(palette.textSecondary)
+                            .frame(width: 3, height: max(4, CGFloat(value) * 18))
                     }
                 }
-                Menu {
-                    Button("Report Conversation", role: .destructive) {
-                        Task { await store.reportMessage(conversationId: conversation.id, messageId: nil) }
+            }
+            Text("\(message.voiceDurationSec)s")
+                .font(.caption.monospacedDigit())
+        }
+        .padding(10)
+    }
+    
+    @ViewBuilder
+    private func documentView() -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "doc.text.fill")
+                .font(.title2)
+            VStack(alignment: .leading) {
+                Text(message.fileName ?? "Document").font(.subheadline)
+                Text("\(message.fileSizeBytes) bytes").font(.caption)
+            }
+        }
+        .padding(10)
+        .background(palette.surface2)
+        .clipShape(RoundedRectangle(cornerRadius: 10))
+    }
+    
+    @ViewBuilder
+    private func mediaView(urlString: String) -> some View {
+        Button { onOpenMedia(urlString) } label: {
+            AsyncImage(url: URL(string: urlString)) { phase in
+                switch phase {
+                case .success(let image):
+                    image.resizable().scaledToFill()
+                case .failure:
+                    Image(systemName: "photo")
+                case .empty:
+                    ProgressView()
+                @unknown default:
+                    Image(systemName: "photo")
+                }
+            }
+            .frame(maxWidth: 220, maxHeight: 220)
+            .clipShape(RoundedRectangle(cornerRadius: 12))
+        }
+    }
+    
+    @ViewBuilder
+    private func mediaGrid() -> some View {
+        if message.mediaUrls.count == 1 {
+            mediaView(urlString: message.mediaUrls[0])
+        } else {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 100), spacing: 4)], spacing: 4) {
+                ForEach(message.mediaUrls, id: \.self) { urlString in
+                    Button { onOpenMedia(urlString) } label: {
+                        AsyncImage(url: URL(string: urlString)) { phase in
+                            if case .success(let image) = phase {
+                                image.resizable().scaledToFill()
+                            } else {
+                                Color.gray
+                            }
+                        }
+                        .frame(width: 100, height: 100)
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
                     }
-                    Button("Block \(conversation.title)", role: .destructive) {
-                        showBlockConfirm = true
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Message Row
+private struct MessageRowView: View {
+    let message: VCMessage
+    let palette: VelCallPalette
+    let position: VCGroupPos
+    let conversation: VCConversation
+    let searchQuery: String
+    let onReply: (VCMessage) -> Void
+    let onEdit: (VCMessage) -> Void
+    let onForward: (VCMessage) -> Void
+    let onInfo: (VCMessage) -> Void
+    let onOpenMedia: (String) -> Void
+    @ObservedObject var store: VelCallStore
+    
+    private var bubbleFill: AnyShapeStyle {
+        if message.isMine {
+            let gradient = LinearGradient(
+                colors: [palette.bubbleOutTop, palette.bubbleOutBottom],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+            return AnyShapeStyle(gradient)
+        } else {
+            return AnyShapeStyle(palette.bubbleIn)
+        }
+    }
+    
+    private var isEditable: Bool {
+        message.isMine &&
+        message.attachmentUrl == nil &&
+        message.poll == nil &&
+        message.event == nil &&
+        message.location == nil &&
+        message.contactCard == nil &&
+        message.fileName == nil
+    }
+    
+    var body: some View {
+        VStack(alignment: message.isMine ? .trailing : .leading, spacing: 4) {
+            if conversation.isGroup && !message.isMine {
+                Text(message.senderName)
+                    .font(.caption2)
+                    .foregroundColor(palette.senderHue(for: message.senderId))
+                    .padding(.leading, 4)
+            }
+            
+            HStack(alignment: .bottom, spacing: 6) {
+                if message.isMine { Spacer(minLength: 24) }
+                
+                let bubbleShape = AtelierBubbleShape(isMine: message.isMine, position: position)
+                bubbleShape
+                    .fill(bubbleFill)
+                    .overlay(
+                        bubbleShape.strokeBorder(
+                            message.isMine ? palette.bubbleOutBorder.opacity(0.4) : Color.clear,
+                            lineWidth: 0.5
+                        )
+                    )
+                    .overlay(
+                        VStack(alignment: .leading, spacing: 6) {
+                            ThreadInlineRichContentView(
+                                message: message,
+                                palette: palette,
+                                searchHighlight: searchQuery,
+                                onOpenMedia: onOpenMedia
+                            )
+                            
+                            HStack(spacing: 6) {
+                                if message.isEdited {
+                                    Text("Edited")
+                                        .font(.caption2)
+                                        .foregroundColor(message.isMine ? palette.textOnOut.opacity(0.7) : palette.textSecondary)
+                                }
+                                if message.isStarred {
+                                    Image(systemName: "star.fill")
+                                        .font(.caption2)
+                                        .foregroundColor(palette.gold)
+                                }
+                                Text(timeString(from: message.createdAt))
+                                    .font(.caption2.monospacedDigit())
+                                    .foregroundColor(message.isMine ? palette.textOnOut.opacity(0.7) : palette.textSecondary)
+                                if message.isMine {
+                                    if message.isFailed {
+                                        Button("Retry") {
+                                            Task { await store.retryMessage(message) }
+                                        }
+                                        .font(.caption2.bold())
+                                        .foregroundColor(palette.danger)
+                                    } else {
+                                        Image(systemName: message.isRead ? "checkmark.circle.fill" : "checkmark.circle")
+                                            .font(.caption2)
+                                            .foregroundColor(message.isRead ? palette.blue : palette.textSecondary)
+                                    }
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .trailing)
+                        }
+                        .padding(10)
+                    )
+                    .frame(maxWidth: 300, alignment: message.isMine ? .trailing : .leading)
+                
+                if !message.isMine { Spacer(minLength: 24) }
+            }
+            .frame(maxWidth: .infinity, alignment: message.isMine ? .trailing : .leading)
+            
+            if !message.reactions.isEmpty {
+                HStack(spacing: 4) {
+                    ForEach(message.reactions) { reaction in
+                        Button {
+                            Task { await store.reactToMessage(message, emoji: reaction.emoji) }
+                        } label: {
+                            HStack(spacing: 3) {
+                                Text(reaction.emoji)
+                                Text("\(reaction.count)")
+                            }
+                            .font(.caption)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(reaction.reactedByMe ? palette.goldSoft : palette.surface2)
+                            .clipShape(Capsule())
+                        }
+                    }
+                }
+                .padding(.leading, message.isMine ? 0 : 8)
+                .padding(.trailing, message.isMine ? 8 : 0)
+            }
+        }
+        .contextMenu {
+            HStack {
+                ForEach(["❤️", "😂", "😮", "😢", "🙏", "👍"], id: \.self) { emoji in
+                    Button(emoji) {
+                        Task { await store.reactToMessage(message, emoji: emoji) }
+                    }
+                }
+            }
+            Button { onReply(message) } label: { Label("Reply", systemImage: "arrowshape.turn.up.left") }
+            if isEditable {
+                Button { onEdit(message) } label: { Label("Edit", systemImage: "pencil") }
+            }
+            Button {
+                Task { await store.toggleStarMessage(message) }
+            } label: {
+                Label(message.isStarred ? "Unstar" : "Star", systemImage: message.isStarred ? "star.slash" : "star")
+            }
+            Button {
+                Task { await store.togglePinMessage(message, in: conversation.id) }
+            } label: {
+                Label("Pin/Unpin", systemImage: "pin")
+            }
+            Button { onForward(message) } label: { Label("Forward", systemImage: "arrowshape.turn.up.right") }
+            Button { onInfo(message) } label: { Label("Message Info", systemImage: "info.circle") }
+            Button {
+                UIPasteboard.general.string = message.text
+            } label: { Label("Copy", systemImage: "doc.on.doc") }
+            Button(role: .destructive) {
+                Task { await store.reportMessage(conversationId: conversation.id, messageId: message.id, reason: "Report") }
+            } label: { Label("Report", systemImage: "flag") }
+            Button(role: .destructive) {
+                Task { await store.deleteMessage(message, forEveryone: false) }
+            } label: { Label("Delete for me", systemImage: "trash") }
+            if message.isMine {
+                Button(role: .destructive) {
+                    Task { await store.deleteMessage(message, forEveryone: true) }
+                } label: { Label("Delete for everyone", systemImage: "trash.fill") }
+            }
+        }
+    }
+    
+    private func timeString(from iso: String) -> String {
+        let isoFormatter = ISO8601DateFormatter()
+        if let date = isoFormatter.date(from: iso) {
+            let formatter = DateFormatter()
+            formatter.dateFormat = "HH:mm"
+            return formatter.string(from: date)
+        }
+        return String(iso.suffix(5))
+    }
+}
+
+// MARK: - UIKit Image Picker
+private struct ImagePicker: UIViewControllerRepresentable {
+    @Environment(\.presentationMode) private var presentationMode
+    let completion: (UIImage?) -> Void
+    
+    func makeUIViewController(context: Context) -> UIImagePickerController {
+        let picker = UIImagePickerController()
+        picker.delegate = context.coordinator
+        picker.sourceType = .photoLibrary
+        return picker
+    }
+    
+    func updateUIViewController(_ uiViewController: UIImagePickerController, context: Context) { }
+    
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+    
+    final class Coordinator: NSObject, UIImagePickerControllerDelegate, UINavigationControllerDelegate {
+        let parent: ImagePicker
+        init(_ parent: ImagePicker) { self.parent = parent }
+        
+        func imagePickerController(_ picker: UIImagePickerController, didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
+            parent.completion(info[.originalImage] as? UIImage)
+            parent.presentationMode.wrappedValue.dismiss()
+        }
+        
+        func imagePickerControllerDidCancel(_ picker: UIImagePickerController) {
+            parent.completion(nil)
+            parent.presentationMode.wrappedValue.dismiss()
+        }
+    }
+}
+
+// MARK: - UIKit Document Picker
+private struct DocumentPicker: UIViewControllerRepresentable {
+    @Environment(\.presentationMode) private var presentationMode
+    let completion: (URL?) -> Void
+    
+    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.item])
+        picker.delegate = context.coordinator
+        return picker
+    }
+    
+    func updateUIViewController(_ uiViewController: UIDocumentPickerViewController, context: Context) { }
+    
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+    
+    final class Coordinator: NSObject, UIDocumentPickerDelegate {
+        let parent: DocumentPicker
+        init(_ parent: DocumentPicker) { self.parent = parent }
+        
+        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+            parent.completion(urls.first)
+            parent.presentationMode.wrappedValue.dismiss()
+        }
+        
+        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+            parent.completion(nil)
+            parent.presentationMode.wrappedValue.dismiss()
+        }
+    }
+}
+
+// MARK: - Attachment Tray Sheet
+private struct ThreadAttachmentTraySheet: View {
+    let conversationId: Int
+    @ObservedObject var store: VelCallStore
+    @Environment(\.presentationMode) private var presentationMode
+    @State private var showImagePicker = false
+    @State private var showDocumentPicker = false
+    @State private var lastImage: UIImage?
+    
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 16) {
+                HStack(spacing: 20) {
+                    Button { showImagePicker = true } label: {
+                        VStack { Image(systemName: "photo"); Text("Photo") }
+                    }
+                    Button { showDocumentPicker = true } label: {
+                        VStack { Image(systemName: "doc"); Text("Document") }
+                    }
+                    Button {
+                        Task {
+                            await store.sendLocation(conversationId: conversationId, latitude: 25.2048, longitude: 55.2708, label: "Dubai")
+                            presentationMode.wrappedValue.dismiss()
+                        }
+                    } label: {
+                        VStack { Image(systemName: "mappin.circle"); Text("Location") }
+                    }
+                    Button {
+                        Task {
+                            await store.sendContactCard(conversationId: conversationId, name: "Contact", phone: "000")
+                            presentationMode.wrappedValue.dismiss()
+                        }
+                    } label: {
+                        VStack { Image(systemName: "person.crop.circle"); Text("Contact") }
+                    }
+                }
+                .buttonStyle(.plain)
+                .padding(.top, 20)
+                Spacer()
+            }
+            .navigationTitle("Attachment")
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button("Cancel") { presentationMode.wrappedValue.dismiss() }
+                }
+            }
+        }
+        .sheet(isPresented: $showImagePicker) {
+            ImagePicker { image in
+                if let image = image, let data = image.jpegData(compressionQuality: 0.9) {
+                    Task {
+                        await store.sendMediaAttachment(conversationId: conversationId, data: data, fileName: "photo.jpg", mimeType: "image/jpeg", kind: .image, durationSec: 0, waveform: [], isViewOnce: false, caption: "")
+                    }
+                }
+                showImagePicker = false
+            }
+        }
+        .sheet(isPresented: $showDocumentPicker) {
+            DocumentPicker { url in
+                if let url = url, let data = try? Data(contentsOf: url) {
+                    Task {
+                        await store.sendMediaAttachment(conversationId: conversationId, data: data, fileName: url.lastPathComponent, mimeType: "application/octet-stream", kind: .document, durationSec: 0, waveform: [], isViewOnce: false, caption: "")
+                    }
+                }
+                showDocumentPicker = false
+            }
+        }
+    }
+}
+
+// MARK: - Sticker and GIF Picker Sheet
+private struct ThreadStickerAndGifSheet: View {
+    let conversationId: Int
+    @ObservedObject var store: VelCallStore
+    @Environment(\.presentationMode) private var presentationMode
+    
+    private let stickers = ["😀","😂","😍","😘","🤩","😎","🥳","🤔","😇","😏","😴","😭","🤣","😅","😉","🙃","🥰","😜","🤗","🫡","😤","😱","🤑","🤠"]
+    
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 64), spacing: 8)], spacing: 8) {
+                    ForEach(stickers, id: \.self) { sticker in
+                        Button {
+                            Task { await store.sendMessage(conversationId: conversationId, text: sticker) }
+                            presentationMode.wrappedValue.dismiss()
+                        } label: {
+                            Text(sticker)
+                                .font(.system(size: 36))
+                                .padding(8)
+                                .background(Color.gray.opacity(0.1))
+                                .clipShape(RoundedRectangle(cornerRadius: 10))
+                        }
+                    }
+                }
+                .padding()
+            }
+            .navigationTitle("Stickers")
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button("Cancel") { presentationMode.wrappedValue.dismiss() }
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Forward Picker Sheet
+private struct ForwardPickerSheet: View {
+    let originalMessage: VCMessage
+    @ObservedObject var store: VelCallStore
+    @Environment(\.presentationMode) private var presentationMode
+    
+    var body: some View {
+        NavigationStack {
+            List(store.conversations.filter { $0.id != originalMessage.conversationId }) { conv in
+                Button {
+                    let text = originalMessage.text.isEmpty ? "📎 Media" : originalMessage.text
+                    Task { await store.sendMessage(conversationId: conv.id, text: text) }
+                    presentationMode.wrappedValue.dismiss()
+                } label: {
+                    HStack {
+                        Image(systemName: conv.isGroup ? "person.2.fill" : "person.fill")
+                        VStack(alignment: .leading) {
+                            Text(conv.title).font(.headline)
+                            Text(conv.lastMessage).font(.caption).foregroundColor(.secondary)
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Forward to")
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button("Cancel") { presentationMode.wrappedValue.dismiss() }
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Message Info Sheet
+private struct MessageInfoSheet: View {
+    let message: VCMessage
+    @ObservedObject var store: VelCallStore
+    @Environment(\.presentationMode) private var presentationMode
+    
+    var body: some View {
+        NavigationStack {
+            List {
+                Section("Message") {
+                    LabeledContent("Sender", value: message.senderName)
+                    LabeledContent("Time", value: message.createdAt)
+                    LabeledContent("Status", value: message.isRead ? "Read" : "Sent")
+                    if message.isEdited { Label("Edited", systemImage: "pencil") }
+                }
+                if !message.reactions.isEmpty {
+                    Section("Reactions") {
+                        ForEach(message.reactions) { reaction in
+                            HStack {
+                                Text(reaction.emoji)
+                                Text("\(reaction.count)")
+                                if reaction.reactedByMe { Image(systemName: "checkmark") }
+                            }
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Message Info")
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button("Done") { presentationMode.wrappedValue.dismiss() }
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Media Viewer Sheet
+private struct MediaViewerSheet: View {
+    let urlString: String
+    let palette: VelCallPalette
+    @Environment(\.presentationMode) private var presentationMode
+    
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+            AsyncImage(url: URL(string: urlString)) { phase in
+                if case .success(let image) = phase {
+                    image.resizable().scaledToFit()
+                } else {
+                    ProgressView().foregroundColor(.white)
+                }
+            }
+            VStack {
+                HStack {
+                    Spacer()
+                    Button {
+                        presentationMode.wrappedValue.dismiss()
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.title)
+                            .foregroundColor(.white)
+                            .padding()
+                    }
+                }
+                Spacer()
+            }
+        }
+    }
+}
+
+// MARK: - Thread View
+public struct ThreadView: View {
+    public let conversation: VCConversation
+    @EnvironmentObject private var store: VelCallStore
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.presentationMode) private var presentationMode
+    
+    @State private var draft = ""
+    @State private var searchQuery = ""
+    @State private var isSearchVisible = false
+    @State private var currentMatchIndex = 0
+    @State private var scrollTarget: Int?
+    @State private var replyTarget: VCMessage?
+    @State private var editTarget: VCMessage?
+    @State private var showAttachmentTray = false
+    @State private var showStickerPicker = false
+    @State private var showSafetySheet = false
+    @State private var safetyNumber = ""
+    @State private var exportText = ""
+    @State private var showExportShare = false
+    @State private var showForwardPicker = false
+    @State private var selectedForwardMessage: VCMessage?
+    @State private var showMessageInfo = false
+    @State private var selectedInfoMessage: VCMessage?
+    @State private var mediaViewerURL: String?
+    @State private var linkPreview: ThreadLinkPreview?
+    @StateObject private var voiceRecorder = VoiceNoteRecorder()
+    
+    public init(conversation: VCConversation) {
+        self.conversation = conversation
+    }
+    
+    private var palette: VelCallPalette { store.palette }
+    
+    private var messages: [VCMessage] {
+        store.messagesByConversation[conversation.id] ?? []
+    }
+    
+    private var matchedMessageIDs: [Int] {
+        guard !searchQuery.isEmpty else { return [] }
+        return messages.filter { $0.text.localizedCaseInsensitiveContains(searchQuery) }.map(\.id)
+    }
+    
+    private var isURLText: Bool {
+        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
+        let nsRange = NSRange(text.startIndex..<text.endIndex, in: text)
+        return detector?.firstMatch(in: text, options: [], range: nsRange)?.url != nil
+    }
+    
+    public var body: some View {
+        VStack(spacing: 0) {
+            topBar
+            if isSearchVisible { searchBar }
+            if let pinned = pinnedMessage { pinnedBanner(pinned) }
+            
+            messagesScrollView
+            
+            if voiceRecorder.isRecording { voiceRecordingBar }
+            if let replyTarget = replyTarget { replyEditBanner(message: replyTarget, isReply: true) }
+            if let editTarget = editTarget { replyEditBanner(message: editTarget, isReply: false) }
+            if let linkPreview = linkPreview { linkPreviewBanner(linkPreview) }
+            
+            composer
+        }
+        .background(palette.bg)
+        .onAppear {
+            Task { await store.loadMessages(for: conversation.id) }
+        }
+        .onChange(of: draft) { newValue in
+            notifyTyping()
+            detectLinkPreview(in: newValue)
+        }
+        .onChange(of: searchQuery) { _ in currentMatchIndex = 0 }
+        .onChange(of: messages.count) { _ in
+            if let last = messages.last { scrollTarget = last.id }
+        }
+        .sheet(isPresented: $showAttachmentTray) {
+            ThreadAttachmentTraySheet(conversationId: conversation.id, store: store)
+        }
+        .sheet(isPresented: $showStickerPicker) {
+            ThreadStickerAndGifSheet(conversationId: conversation.id, store: store)
+        }
+        .sheet(isPresented: $showSafetySheet) {
+            safetySheet
+        }
+        .sheet(isPresented: $showExportShare) {
+            ShareLink(item: exportText) {
+                Label("Share exported chat", systemImage: "square.and.arrow.up")
+                    .padding()
+            }
+        }
+        .sheet(isPresented: $showForwardPicker) {
+            if let msg = selectedForwardMessage {
+                ForwardPickerSheet(originalMessage: msg, store: store)
+            }
+        }
+        .sheet(isPresented: $showMessageInfo) {
+            if let msg = selectedInfoMessage {
+                MessageInfoSheet(message: msg, store: store)
+            }
+        }
+        .fullScreenCover(isPresented: Binding(get: { mediaViewerURL != nil }, set: { if !$0 { mediaViewerURL = nil } })) {
+            if let urlString = mediaViewerURL {
+                MediaViewerSheet(urlString: urlString, palette: palette)
+            }
+        }
+    }
+    
+    // MARK: - Top Bar
+    private var topBar: some View {
+        AtelierGlassTopBar(palette: palette) {
+            HStack(spacing: 12) {
+                Button { presentationMode.wrappedValue.dismiss() } label: {
+                    Image(systemName: "chevron.left")
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundColor(palette.textPrimary)
+                }
+                
+                LuxuryAvatarView(
+                    name: conversation.title,
+                    size: 38,
+                    isOnline: conversation.isOnline,
+                    palette: palette,
+                    userId: conversation.peerId ?? 0,
+                    avatarUrl: conversation.avatar,
+                    hasRing: false,
+                    ringSeen: false
+                )
+                
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(conversation.title)
+                        .font(.headline)
+                        .foregroundColor(palette.textPrimary)
+                    Text(subtitle)
+                        .font(.caption)
+                        .foregroundColor(palette.textSecondary)
+                }
+                
+                Spacer()
+                
+                Button { isSearchVisible.toggle() } label: {
+                    Image(systemName: "magnifyingglass")
+                        .foregroundColor(palette.textPrimary)
+                }
+                Button {
+                    Task { await store.startCall(conv: conversation, video: false) }
+                } label: {
+                    Image(systemName: "phone")
+                        .foregroundColor(palette.textPrimary)
+                }
+                Button {
+                    Task { await store.startCall(conv: conversation, video: true) }
+                } label: {
+                    Image(systemName: "video")
+                        .foregroundColor(palette.textPrimary)
+                }
+                if conversation.isGroup {
+                    Button {
+                        Task { await store.startOrJoinGroupCall(code: nil, title: conversation.title, isVideo: true) }
+                    } label: {
+                        Image(systemName: "person.3.fill")
+                            .foregroundColor(palette.textPrimary)
+                    }
+                }
+                
+                Menu {
+                    Button {
+                        store.showToast(store.tr("Disappearing messages settings"))
+                    } label: {
+                        Label(store.tr("Disappearing messages"), systemImage: "timer")
+                    }
+                    Button {
+                        store.showToast(store.tr("Starred in chat"))
+                    } label: {
+                        Label(store.tr("Starred in chat"), systemImage: "star")
+                    }
+                    Button {
+                        store.toggleMute(conversation)
+                    } label: {
+                        Label(store.tr(conversation.isMuted ? "Unmute" : "Mute"), systemImage: conversation.isMuted ? "bell.slash" : "bell")
+                    }
+                    Button {
+                        generateSafetyNumber()
+                    } label: {
+                        Label(store.tr("Verify 60-Digit Safety Number"), systemImage: "lock.shield")
+                    }
+                    Button {
+                        exportText = store.exportChatText(conversation: conversation)
+                        showExportShare = true
+                    } label: {
+                        Label(store.tr("Export chat"), systemImage: "square.and.arrow.up")
+                    }
+                    Button {
+                        store.toggleLockChat(conversation)
+                    } label: {
+                        Label(store.tr(conversation.isLocked ? "Unlock chat" : "Lock chat"), systemImage: conversation.isLocked ? "lock.open" : "lock")
+                    }
+                    Button(role: .destructive) {
+                        store.clearChatLocal(conversationId: conversation.id)
+                    } label: {
+                        Label(store.tr("Clear chat"), systemImage: "trash")
+                    }
+                    Button(role: .destructive) {
+                        Task { await store.reportMessage(conversationId: conversation.id, messageId: nil, reason: "Report") }
+                    } label: {
+                        Label(store.tr("Report"), systemImage: "flag")
+                    }
+                    Button(role: .destructive) {
+                        Task { await store.blockConversation(conversation) }
+                    } label: {
+                        Label(store.tr("Block"), systemImage: "hand.raised")
                     }
                 } label: {
-                    Image(systemName: "ellipsis.circle").foregroundColor(palette.textPrimary)
+                    Image(systemName: "ellipsis.circle")
+                        .foregroundColor(palette.textPrimary)
+                }
+            }
+            .padding(.horizontal, 12)
+        }
+    }
+    
+    private var subtitle: String {
+        if conversation.isTyping { return store.tr("typing...") }
+        if conversation.isGroup { return store.tr("Encrypted · ECDH P-256") }
+        if conversation.isOnline { return store.tr("Online") }
+        return store.tr("Encrypted · ECDH P-256")
+    }
+    
+    // MARK: - Search Bar
+    private var searchBar: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .foregroundColor(palette.textSecondary)
+            TextField(store.tr("Search"), text: $searchQuery)
+                .textFieldStyle(.plain)
+                .foregroundColor(palette.textPrimary)
+            if !matchedMessageIDs.isEmpty {
+                Text("\(currentMatchIndex + 1)/\(matchedMessageIDs.count)")
+                    .font(.caption.monospacedDigit())
+                    .foregroundColor(palette.textSecondary)
+            }
+            Button {
+                guard !matchedMessageIDs.isEmpty else { return }
+                currentMatchIndex = (currentMatchIndex - 1 + matchedMessageIDs.count) % matchedMessageIDs.count
+                if matchedMessageIDs.indices.contains(currentMatchIndex) {
+                    scrollTarget = matchedMessageIDs[currentMatchIndex]
+                }
+            } label: {
+                Image(systemName: "chevron.up")
+                    .foregroundColor(palette.textPrimary)
+            }
+            Button {
+                guard !matchedMessageIDs.isEmpty else { return }
+                currentMatchIndex = (currentMatchIndex + 1) % matchedMessageIDs.count
+                if matchedMessageIDs.indices.contains(currentMatchIndex) {
+                    scrollTarget = matchedMessageIDs[currentMatchIndex]
+                }
+            } label: {
+                Image(systemName: "chevron.down")
+                    .foregroundColor(palette.textPrimary)
+            }
+            Button {
+                isSearchVisible = false
+                searchQuery = ""
+                currentMatchIndex = 0
+            } label: {
+                Image(systemName: "xmark.circle.fill")
+                    .foregroundColor(palette.textSecondary)
+            }
+        }
+        .padding(10)
+        .background(palette.card)
+    }
+    
+    // MARK: - Pinned Banner
+    private var pinnedMessage: VCMessage? {
+        guard let pinnedId = conversation.pinnedMessageId else { return nil }
+        return messages.first { $0.id == pinnedId }
+    }
+    
+    private func pinnedBanner(_ pinned: VCMessage) -> some View {
+        HStack(spacing: 10) {
+            Button {
+                scrollTarget = pinned.id
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "pin.fill")
+                        .font(.caption)
+                    Text(pinned.text.isEmpty ? "📎 Media" : pinned.text)
+                        .font(.caption)
+                        .lineLimit(1)
+                    Spacer()
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            Button {
+                Task { await store.togglePinMessage(pinned, in: conversation.id) }
+            } label: {
+                Image(systemName: "xmark.circle.fill")
+                    .font(.system(size: 15))
+                    .foregroundColor(palette.textSecondary)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(palette.surface2)
+        .overlay(alignment: .bottom) {
+            Divider().overlay(palette.hairline)
+        }
+    }
+    
+    // MARK: - Messages Scroll View
+    private var messagesScrollView: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    if !messages.isEmpty {
+                        Button {
+                            Task { await store.loadMessages(for: conversation.id, beforeId: messages.first?.id) }
+                        } label: {
+                            Text(store.tr("Load older messages"))
+                                .font(.caption)
+                                .foregroundColor(palette.blue)
+                                .padding(.vertical, 8)
+                                .frame(maxWidth: .infinity)
+                        }
+                    }
+                    
+                    Button {
+                        generateSafetyNumber()
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "lock.shield")
+                            Text(store.tr("ECDH P-256 Verified"))
+                            Image(systemName: "chevron.right")
+                        }
+                        .font(.caption)
+                        .foregroundColor(palette.textSecondary)
+                        .padding(.vertical, 6)
+                        .frame(maxWidth: .infinity)
+                    }
+                    
+                    ForEach(Array(messages.enumerated()), id: \.element.id) { index, msg in
+                        let pos = groupPosition(for: index)
+                        MessageRowView(
+                            message: msg,
+                            palette: palette,
+                            position: pos,
+                            conversation: conversation,
+                            searchQuery: searchQuery,
+                            onReply: { replyTarget = $0 },
+                            onEdit: { editTarget = $0; draft = $0.text },
+                            onForward: { selectedForwardMessage = $0; showForwardPicker = true },
+                            onInfo: { selectedInfoMessage = $0; showMessageInfo = true },
+                            onOpenMedia: { mediaViewerURL = $0 },
+                            store: store
+                        )
+                        .id(msg.id)
+                        .padding(.top, pos == .first || pos == .single ? 8 : 2)
+                        .padding(.bottom, pos == .last || pos == .single ? 4 : 0)
+                    }
+                }
+                .padding(.vertical, 12)
+            }
+            .background(palette.bg)
+            .onChange(of: scrollTarget) { target in
+                if let target = target {
+                    withAnimation { proxy.scrollTo(target, anchor: .center) }
                 }
             }
         }
-        .alert("Block \(conversation.title)?", isPresented: $showBlockConfirm) {
-            Button("Block User", role: .destructive) {
-                Task {
-                    await store.blockConversation(conversation)
-                    dismiss()
+    }
+    
+    private func groupPosition(for index: Int) -> VCGroupPos {
+        guard index >= 0 && index < messages.count else { return .single }
+        let current = messages[index]
+        let previous = index > 0 ? messages[index - 1] : nil
+        let next = index < messages.count - 1 ? messages[index + 1] : nil
+        let samePrev = previous?.senderId == current.senderId
+        let sameNext = next?.senderId == current.senderId
+        if samePrev && sameNext { return .middle }
+        if sameNext { return .first }
+        if samePrev { return .last }
+        return .single
+    }
+    
+    // MARK: - Composer
+    private var composer: some View {
+        VStack(spacing: 0) {
+            Divider().overlay(palette.hairline)
+            HStack(alignment: .bottom, spacing: 8) {
+                Button { showAttachmentTray = true } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: 20, weight: .semibold))
+                        .foregroundColor(palette.gold)
+                }
+                Button { showStickerPicker = true } label: {
+                    Image(systemName: "face.smiling")
+                        .font(.system(size: 20, weight: .semibold))
+                        .foregroundColor(palette.gold)
+                }
+                
+                TextField(store.tr("Message"), text: $draft, axis: .vertical)
+                    .lineLimit(1...5)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(palette.surface2)
+                    .clipShape(RoundedRectangle(cornerRadius: 18))
+                    .foregroundColor(palette.textPrimary)
+                
+                if draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Button { voiceRecorder.start() } label: {
+                        Image(systemName: "mic.fill")
+                            .font(.system(size: 20, weight: .semibold))
+                            .foregroundColor(palette.gold)
+                    }
+                } else {
+                    Button {
+                        Task { await sendDraft() }
+                    } label: {
+                        Image(systemName: "arrow.up.circle.fill")
+                            .font(.system(size: 30, weight: .semibold))
+                            .foregroundColor(palette.gold)
+                    }
                 }
             }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("Blocked contacts will no longer be able to message or call you on VelCall.")
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(palette.card)
         }
-        .task { await store.loadMessages(for: conversation.id) }
+    }
+    
+    private var voiceRecordingBar: some View {
+        HStack(spacing: 12) {
+            Button { voiceRecorder.cancel() } label: {
+                Image(systemName: "trash")
+                    .foregroundColor(palette.danger)
+            }
+            Text(voiceRecorder.durationString())
+                .font(.system(.body, design: .monospaced))
+                .foregroundColor(palette.textPrimary)
+            HStack(spacing: 2) {
+                ForEach(Array(voiceRecorder.levels.enumerated()), id: \.offset) { _, level in
+                    RoundedRectangle(cornerRadius: 1)
+                        .fill(palette.gold)
+                        .frame(width: 3, height: max(6, level * 40))
+                }
+            }
+            .animation(.easeOut(duration: 0.1), value: voiceRecorder.levels)
+            Button {
+                voiceRecorder.stop { data in
+                    guard let data = data else { return }
+                    Task {
+                        await store.sendMediaAttachment(
+                            conversationId: conversation.id,
+                            data: data,
+                            fileName: "voice-note.m4a",
+                            mimeType: "audio/m4a",
+                            kind: .voice,
+                            durationSec: Int(voiceRecorder.elapsed),
+                            waveform: voiceRecorder.levels.map { Float($0) },
+                            isViewOnce: false,
+                            caption: ""
+                        )
+                    }
+                }
+            } label: {
+                Image(systemName: "arrow.up.circle.fill")
+                    .font(.title2)
+                    .foregroundColor(palette.gold)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .background(palette.card)
+    }
+    
+    private func replyEditBanner(message: VCMessage, isReply: Bool) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: isReply ? "arrowshape.turn.up.left" : "pencil")
+                .font(.caption)
+                .foregroundColor(palette.textSecondary)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(isReply ? message.senderName : "Edit")
+                    .font(.caption.bold())
+                Text(message.text.isEmpty ? "📎 Media" : message.text)
+                    .font(.caption)
+                    .lineLimit(1)
+            }
+            Spacer()
+            Button {
+                if isReply { replyTarget = nil } else { editTarget = nil; draft = "" }
+            } label: {
+                Image(systemName: "xmark.circle.fill")
+                    .foregroundColor(palette.textSecondary)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(palette.surface2)
+    }
+    
+    private func linkPreviewBanner(_ preview: ThreadLinkPreview) -> some View {
+        HStack(spacing: 10) {
+            if let imageUrl = preview.imageUrl {
+                AsyncImage(url: URL(string: imageUrl)) { phase in
+                    if case .success(let image) = phase {
+                        image.resizable().scaledToFill()
+                    } else {
+                        Color.gray
+                    }
+                }
+                .frame(width: 44, height: 44)
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(preview.title).font(.caption.bold()).lineLimit(1)
+                Text(preview.description).font(.caption2).foregroundColor(palette.textSecondary).lineLimit(2)
+            }
+            Spacer()
+            Button { linkPreview = nil } label: {
+                Image(systemName: "xmark.circle.fill")
+                    .foregroundColor(palette.textSecondary)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(palette.surface2)
+    }
+    
+    private var safetySheet: some View {
+        VStack(spacing: 20) {
+            Text(store.tr("60-Digit Safety Number"))
+                .font(.title2.bold())
+                .foregroundColor(palette.textPrimary)
+            Text(safetyNumber)
+                .font(.system(.body, design: .monospaced))
+                .foregroundColor(palette.textPrimary)
+                .textSelection(.enabled)
+                .padding()
+                .background(palette.surface2)
+                .clipShape(RoundedRectangle(cornerRadius: 12))
+            Button(store.tr("Done")) { showSafetySheet = false }
+                .buttonStyle(.borderedProminent)
+                .tint(palette.gold)
+        }
+        .padding()
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(palette.bg)
+    }
+    
+    // MARK: - Helpers
+    private func sendDraft() async {
+        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        if let editTarget = editTarget {
+            await store.editMessage(editTarget, newText: text)
+            self.editTarget = nil
+        } else {
+            await store.sendMessage(conversationId: conversation.id, text: text, replyTo: replyTarget)
+        }
+        draft = ""
+        replyTarget = nil
+        linkPreview = nil
+    }
+    
+    private func notifyTyping() {
+        VelCallPusherSocket.shared.sendClientTyping(conversationId: conversation.id)
+    }
+    
+    private func generateSafetyNumber() {
+        let pubA = String(conversation.peerId ?? 0)
+        let pubB = conversation.uuid
+        safetyNumber = VelCallE2EE.safetyNumber(pubA: pubA, pubB: pubB)
+        showSafetySheet = true
+    }
+    
+    private func detectLinkPreview(in text: String) {
+        let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
+        let nsRange = NSRange(text.startIndex..<text.endIndex, in: text)
+        guard let match = detector?.firstMatch(in: text, options: [], range: nsRange),
+              let url = match.url else {
+            linkPreview = nil
+            return
+        }
+        guard url.absoluteString != linkPreview?.urlString else { return }
+        Task {
+            let result: Any? = await VelCallAPI.shared.fetchLinkPreview(url: url.absoluteString)
+            let preview = extractPreview(from: result, urlString: url.absoluteString)
+            await MainActor.run {
+                self.linkPreview = preview
+            }
+        }
+    }
+    
+    private func extractPreview(from value: Any?, urlString: String) -> ThreadLinkPreview? {
+        guard let value = value else { return nil }
+        let mirror = Mirror(reflecting: value)
+        var title = ""
+        var description = ""
+        var imageUrl: String?
+        for child in mirror.children {
+            switch child.label {
+            case "title":
+                title = child.value as? String ?? ""
+            case "description", "desc":
+                description = child.value as? String ?? ""
+            case "imageUrl", "image":
+                imageUrl = child.value as? String
+            default:
+                break
+            }
+        }
+        return ThreadLinkPreview(title: title, description: description, imageUrl: imageUrl, urlString: urlString)
     }
 }

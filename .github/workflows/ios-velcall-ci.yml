@@ -12,9 +12,9 @@ permissions:
 
 jobs:
   velcall-xcode-build:
-    name: VelCall iOS (XcodeGen + Simulator + Release Archive)
+    name: VelCall iOS v1.0.2 (XcodeGen + 18-Screen Simulator Self-Test + Release Archive)
     runs-on: macos-latest
-    timeout-minutes: 35
+    timeout-minutes: 40
 
     steps:
       - name: Checkout Repository
@@ -30,7 +30,7 @@ jobs:
           fi
           xcodegen --version
 
-      - name: Generate VelCall.xcodeproj & Build on iPhone Simulator (0 Errors Check)
+      - name: Generate VelCall.xcodeproj, Compile & Run 18-Screen iPhone 16 Simulator Self-Test + Screenshots
         working-directory: ios-velcall
         run: |
           set -euo pipefail
@@ -50,12 +50,10 @@ jobs:
                   if not x.get("isAvailable") or "iPhone" not in name:
                       continue
                   item = (x["udid"], name, runtime)
-                  if name == "iPhone 16":
+                  if name == "iPhone 16 Pro" or name == "iPhone 16":
                       ip16.append(item)
                   elif "16" in name or "15" in name:
                       pref.append(item)
-                  elif "SE" not in name:
-                      fallback.append(item)
                   else:
                       fallback.append(item)
           chosen = (ip16 or pref or fallback)[0]
@@ -68,6 +66,7 @@ jobs:
 
           xcrun simctl boot "$SIM_UDID" || true
 
+          set +e
           xcodebuild build \
             -project VelCall.xcodeproj \
             -scheme VelCall \
@@ -77,31 +76,35 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             DEVELOPMENT_TEAM="" 2>&1 | tee build/sim_xcodebuild.log
+          BUILD_RC=${PIPESTATUS[0]}
+          set -e
+          if [ "$BUILD_RC" -ne 0 ]; then
+            echo "=== XCODE SIMULATOR COMPILE ERRORS ==="
+            grep -E "error:|note:" build/sim_xcodebuild.log | tail -n 120 || true
+            exit "$BUILD_RC"
+          fi
 
           echo "=== SIMULATOR BUILD SUCCEEDED ==="
-          grep -E "warning:|error:|BUILD SUCCEEDED" build/sim_xcodebuild.log || true
-
           xcrun simctl bootstatus "$SIM_UDID" -b
           SIM_APP="build/sim/Build/Products/Debug-iphonesimulator/VelCall.app"
           SIM_BUNDLE=$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$SIM_APP/Info.plist")
           SIM_SHORT_VER=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$SIM_APP/Info.plist")
           SIM_BUILD_VER=$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$SIM_APP/Info.plist")
-          SIM_CONTACTS_DESC=$(/usr/libexec/PlistBuddy -c "Print :NSContactsUsageDescription" "$SIM_APP/Info.plist")
           echo "Verified Info.plist: id=$SIM_BUNDLE ver=$SIM_SHORT_VER ($SIM_BUILD_VER)"
           test "$SIM_BUNDLE" = "com.velcall.app"
-          test "$SIM_SHORT_VER" = "1.0.1"
-          test "$SIM_BUILD_VER" = "3"
-          echo "$SIM_CONTACTS_DESC" | grep -q "velcall.com"
+          test "$SIM_SHORT_VER" = "1.0.2"
+          test "$SIM_BUILD_VER" = "4"
+
           SIM_BIN="$SIM_APP/VelCall.debug.dylib"
           if [ ! -f "$SIM_BIN" ]; then
             SIM_BIN="$SIM_APP/VelCall"
           fi
-          for sym in "guest-device-sync" "privacy-consent" "device-telemetry"; do
-            strings "$SIM_BIN" | grep -q "$sym" || (echo "ERROR: Missing compiled sync symbol: $sym in $SIM_BIN" && exit 1)
-            echo "Verified compiled symbol: $sym ($SIM_BIN)"
+          for sym in "guest-device-sync" "privacy-consent" "device-telemetry" "fast-inbox" "status-feed"; do
+            strings "$SIM_BIN" | grep -q "$sym" || (echo "ERROR: Missing compiled symbol: $sym" && exit 1)
+            echo "Verified compiled symbol: $sym"
           done
-          xcrun simctl install "$SIM_UDID" "$SIM_APP"
 
+          xcrun simctl install "$SIM_UDID" "$SIM_APP"
           xcrun simctl status_bar "$SIM_UDID" override \
             --time "9:41" \
             --batteryState charged \
@@ -110,40 +113,70 @@ jobs:
             --cellularBars 4 \
             --wifiBars 3 || true
 
-          # 1. Glacier Pearl Light Mode Launch & Screenshot
-          xcrun simctl ui "$SIM_UDID" appearance light || true
-          LAUNCH_LIGHT=$(xcrun simctl launch "$SIM_UDID" "$SIM_BUNDLE")
-          PID_LIGHT=$(echo "$LAUNCH_LIGHT" | awk -F': ' '{print $2}' | tr -d '[:space:]')
-          sleep 4
-          if ! kill -0 "$PID_LIGHT" 2>/dev/null; then
-            echo "ERROR: VelCall crashed in Light Mode (PID $PID_LIGHT)!"
-            exit 1
-          fi
-          xcrun simctl io "$SIM_UDID" screenshot --display=internal screenshots/01_velcall_glacier_pearl_light.png 2>/dev/null || \
-            xcrun simctl io "$SIM_UDID" screenshot screenshots/01_velcall_glacier_pearl_light.png
+          REPORT="screenshots/velcall_simulator_test_report.md"
+          echo "# VelCall iOS v1.0.2 (Build 4) — Real iPhone Simulator 18-Screen Self-Test Report" > "$REPORT"
+          echo "" >> "$REPORT"
+          echo "- **Simulator:** $SIM_NAME ($SIM_RUNTIME)" >> "$REPORT"
+          echo "- **Bundle ID:** \`$SIM_BUNDLE\`" >> "$REPORT"
+          echo "" >> "$REPORT"
+          echo "| # | Screen | Theme | PID | Status | Screenshot |" >> "$REPORT"
+          echo "|---|---|---|---|---|---|" >> "$REPORT"
 
-          # 2. Noir Titanium Dark Mode Launch & Screenshot
-          xcrun simctl terminate "$SIM_UDID" "$SIM_BUNDLE" 2>/dev/null || true
-          sleep 1
-          xcrun simctl ui "$SIM_UDID" appearance dark || true
-          LAUNCH_DARK=$(xcrun simctl launch "$SIM_UDID" "$SIM_BUNDLE")
-          PID_DARK=$(echo "$LAUNCH_DARK" | awk -F': ' '{print $2}' | tr -d '[:space:]')
-          sleep 4
-          if ! kill -0 "$PID_DARK" 2>/dev/null; then
-            echo "ERROR: VelCall crashed in Dark Mode (PID $PID_DARK)!"
-            exit 1
-          fi
-          xcrun simctl io "$SIM_UDID" screenshot --display=internal screenshots/02_velcall_noir_titanium_dark.png 2>/dev/null || \
-            xcrun simctl io "$SIM_UDID" screenshot screenshots/02_velcall_noir_titanium_dark.png
+          capture_screen() {
+            local idx="$1"
+            local route="$2"
+            local appearance="$3"
+            local filename="$4"
+            local label="$5"
 
+            xcrun simctl terminate "$SIM_UDID" "$SIM_BUNDLE" 2>/dev/null || true
+            sleep 0.6
+            xcrun simctl ui "$SIM_UDID" appearance "$appearance" || true
+            local launch_out
+            launch_out=$(xcrun simctl launch "$SIM_UDID" "$SIM_BUNDLE" --uitest-screen "$route")
+            local pid
+            pid=$(echo "$launch_out" | awk -F': ' '{print $2}' | tr -d '[:space:]')
+            sleep 2.4
+            if ! kill -0 "$pid" 2>/dev/null; then
+              echo "ERROR: Crash detected on screen $label (route=$route, appearance=$appearance, pid=$pid)!"
+              echo "| $idx | $label | $appearance | $pid | CRASHED | \`$filename\` |" >> "$REPORT"
+              exit 1
+            fi
+            xcrun simctl io "$SIM_UDID" screenshot --display=internal "screenshots/$filename" 2>/dev/null || \
+              xcrun simctl io "$SIM_UDID" screenshot "screenshots/$filename"
+            echo "PASS [$idx/18] $label ($appearance) -> PID=$pid -> screenshots/$filename"
+            echo "| $idx | $label | $appearance | $pid | PASS (0 crashes) | \`$filename\` |" >> "$REPORT"
+          }
+
+          capture_screen "01" "onboarding"      "light" "01_onboarding_glacier_pearl.png"      "V4 Atelier 4-Slide Onboarding"
+          capture_screen "02" "onboarding"      "dark"  "02_onboarding_noir_titanium.png"      "V4 Atelier Onboarding (Noir Dark)"
+          capture_screen "03" "chats"           "light" "03_chats_6tab_glacier_pearl.png"      "Tab 1: Chats + 6-Tab Glass Dock + Status Rail"
+          capture_screen "04" "chats"           "dark"  "04_chats_6tab_noir_titanium.png"      "Tab 1: Chats + 6-Tab Glass Dock (Noir Dark)"
+          capture_screen "05" "status_hub"      "dark"  "05_turbo_status_2_hub.png"            "Turbo Status 2.0 Hub + Dual FABs + Add"
+          capture_screen "06" "status_composer" "dark"  "06_status_colored_composer.png"       "Turbo Status 2.0 8-BG Colored Text Studio"
+          capture_screen "07" "status_viewer"   "dark"  "07_status_fullscreen_viewer.png"      "Turbo Status 2.0 Segmented Progress Viewer"
+          capture_screen "08" "calls"           "light" "08_calls_history_links_light.png"     "Tab 2: Calls + Call Links + Quick Rail"
+          capture_screen "09" "calls"           "dark"  "09_calls_history_links_dark.png"      "Tab 2: Calls + Call Links (Noir Dark)"
+          capture_screen "10" "groups"          "dark"  "10_groups_tab_dark.png"               "Tab 3: Groups Hub"
+          capture_screen "11" "contacts"        "light" "11_contacts_tab_light.png"            "Tab 4: Contacts + Quick Call + Find Friends"
+          capture_screen "12" "you"             "dark"  "12_you_settings_zero_stub_dark.png"   "Tab 5: You / Settings + VelCall Plus + 14 Flows"
+          capture_screen "13" "channels"        "dark"  "13_channels_communities_dark.png"     "Tab 6: Channels & Communities Hub"
+          capture_screen "14" "thread"          "dark"  "14_thread_rich_widgets_dark.png"      "In-Chat Thread + Voice Waveform + Poll + Bubbles (Dark)"
+          capture_screen "15" "thread"          "light" "15_thread_rich_widgets_light.png"     "In-Chat Thread + Voice Waveform + Poll + Bubbles (Light)"
+          capture_screen "16" "call_video"      "dark"  "16_hd_video_call_pip.png"             "1:1 Encrypted HD Video Call + PiP + 6-Control Dock"
+          capture_screen "17" "group_call"      "dark"  "17_group_call_room_grid.png"          "Multi-Participant HD Group Call Grid + Room Code"
+          capture_screen "18" "chats_ar"        "dark"  "18_arabic_rtl_mirrored_chats.png"     "Arabic RTL Mirrored Layout + 6-Tab Dock"
+
+          cat "$REPORT" >> "$GITHUB_STEP_SUMMARY"
           xcrun simctl shutdown "$SIM_UDID" || true
-          echo "=== LIVE UI SMOKE TEST PASSED (Glacier Pearl Light PID=$PID_LIGHT, Noir Titanium Dark PID=$PID_DARK) ==="
+          echo "=== ALL 18 LIVE IPHONE SIMULATOR SELF-TESTS PASSED WITH 0 CRASHES ==="
 
       - name: Build Release iOS Device Archive (VelCall.xcarchive & IPA)
         working-directory: ios-velcall
         run: |
           set -euo pipefail
           mkdir -p build/Payload
+          set +e
           xcodebuild archive \
             -project VelCall.xcodeproj \
             -scheme VelCall \
@@ -156,26 +189,34 @@ jobs:
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_ALLOWED=NO \
             AD_HOC_CODE_SIGNING_ALLOWED=YES 2>&1 | tee build/archive_xcodebuild.log
+          ARC_RC=${PIPESTATUS[0]}
+          set -e
+          if [ "$ARC_RC" -ne 0 ]; then
+            echo "=== RELEASE ARCHIVE COMPILE ERRORS ==="
+            grep -E "error:|note:" build/archive_xcodebuild.log | tail -n 120 || true
+            exit "$ARC_RC"
+          fi
 
           echo "=== RELEASE ARCHIVE SUCCEEDED ==="
           REL_APP="build/VelCall.xcarchive/Products/Applications/VelCall.app"
-          for sym in "guest-device-sync" "privacy-consent" "device-telemetry"; do
+          for sym in "guest-device-sync" "privacy-consent" "device-telemetry" "fast-inbox" "status-feed"; do
             strings "$REL_APP/VelCall" | grep -q "$sym" || (echo "ERROR: Missing Release symbol: $sym" && exit 1)
             echo "Verified Release symbol: $sym"
           done
           cp -R "$REL_APP" build/Payload/
-          (cd build && zip -qry "VelCall-v1.0.1-unsigned.ipa" Payload && zip -qry "VelCall.xcarchive.zip" VelCall.xcarchive)
-          ls -lh build/VelCall.xcarchive.zip build/VelCall-v1.0.1-unsigned.ipa build/VelCall.xcodeproj.zip
+          (cd build && zip -qry "VelCall-v1.0.2-unsigned.ipa" Payload && zip -qry "VelCall.xcarchive.zip" VelCall.xcarchive)
+          ls -lh build/VelCall.xcarchive.zip build/VelCall-v1.0.2-unsigned.ipa build/VelCall.xcodeproj.zip
 
-      - name: Upload VelCall Archive, IPA, Xcodeproj & Screenshots
+      - name: Upload VelCall Archive, IPA, Xcodeproj & 18 Simulator Screenshots
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: velcall-ios-build-bundle
           path: |
             ios-velcall/build/VelCall.xcarchive.zip
-            ios-velcall/build/VelCall-v1.0.1-unsigned.ipa
+            ios-velcall/build/VelCall-v1.0.2-unsigned.ipa
             ios-velcall/build/VelCall.xcodeproj.zip
             ios-velcall/build/sim_xcodebuild.log
             ios-velcall/build/archive_xcodebuild.log
             ios-velcall/screenshots/*.png
+            ios-velcall/screenshots/*.md

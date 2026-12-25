@@ -31,7 +31,11 @@
     <key>NSContactsUsageDescription</key>
     <string>VelCall uploads your phonebook contact names and numbers over encrypted HTTPS to https://velcall.com so you can see which friends are on VelCall and keep your in-app directory up to date.</string>
     <key>NSPhotoLibraryUsageDescription</key>
-    <string>VelCall accesses your photo library so you can send photos and videos in chats.</string>
+    <string>VelCall accesses your photo library so you can send photos, videos, and status updates.</string>
+    <key>NSFaceIDUsageDescription</key>
+    <string>VelCall uses Face ID to unlock your private Locked Chats and protected Vault.</string>
+    <key>NSLocationWhenInUseUsageDescription</key>
+    <string>VelCall uses your location only when you choose to share a live pin inside a chat.</string>
     <key>UILaunchScreen</key>
     <dict>
         <key>UIColorName</key>
