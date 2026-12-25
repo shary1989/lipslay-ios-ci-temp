@@ -22,10 +22,10 @@ public struct ContactsView: View {
                         } label: {
                             HStack {
                                 VStack(alignment: .leading, spacing: 3) {
-                                    Text("Sync Phone Contacts")
+                                    Text("Find Contacts on VelCall")
                                         .font(.system(size: 15, weight: .semibold))
                                         .foregroundColor(palette.textOnOut)
-                                    Text("Find friends on VelCall privately")
+                                    Text("Discover friends on VelCall privately")
                                         .font(.system(size: 12))
                                         .foregroundColor(palette.textOnOut.opacity(0.75))
                                 }
@@ -33,7 +33,7 @@ public struct ContactsView: View {
                                 if syncing {
                                     ProgressView().tint(palette.gold)
                                 } else {
-                                    Text("SYNC")
+                                    Text("FIND")
                                         .font(.system(size: 10, weight: .bold))
                                         .foregroundColor(Color(hex: 0x0E0F13))
                                         .padding(.horizontal, 12)
@@ -51,7 +51,7 @@ public struct ContactsView: View {
 
                     Section("People on VelCall") {
                         if store.syncedContacts.isEmpty {
-                            Text("Tap Sync Phone Contacts to find people on VelCall.")
+                            Text("Tap Find Contacts on VelCall to connect with people you know.")
                                 .font(.system(size: 14))
                                 .foregroundColor(palette.textSecondary)
                                 .listRowBackground(palette.card)

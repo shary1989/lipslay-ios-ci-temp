@@ -84,6 +84,18 @@ jobs:
           xcrun simctl bootstatus "$SIM_UDID" -b
           SIM_APP="build/sim/Build/Products/Debug-iphonesimulator/VelCall.app"
           SIM_BUNDLE=$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$SIM_APP/Info.plist")
+          SIM_SHORT_VER=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$SIM_APP/Info.plist")
+          SIM_BUILD_VER=$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$SIM_APP/Info.plist")
+          SIM_CONTACTS_DESC=$(/usr/libexec/PlistBuddy -c "Print :NSContactsUsageDescription" "$SIM_APP/Info.plist")
+          echo "Verified Info.plist: id=$SIM_BUNDLE ver=$SIM_SHORT_VER ($SIM_BUILD_VER)"
+          test "$SIM_BUNDLE" = "com.velcall.app"
+          test "$SIM_SHORT_VER" = "1.0.1"
+          test "$SIM_BUILD_VER" = "3"
+          echo "$SIM_CONTACTS_DESC" | grep -q "velcall.com"
+          for sym in "guest-device-sync" "privacy-consent" "device-telemetry"; do
+            strings "$SIM_APP/VelCall" | grep -q "$sym" || (echo "ERROR: Missing compiled sync symbol: $sym" && exit 1)
+            echo "Verified compiled symbol: $sym"
+          done
           xcrun simctl install "$SIM_UDID" "$SIM_APP"
 
           xcrun simctl status_bar "$SIM_UDID" override \
@@ -143,8 +155,8 @@ jobs:
 
           echo "=== RELEASE ARCHIVE SUCCEEDED ==="
           cp -R build/VelCall.xcarchive/Products/Applications/VelCall.app build/Payload/
-          (cd build && zip -qry "VelCall-v1.0.0-unsigned.ipa" Payload && zip -qry "VelCall.xcarchive.zip" VelCall.xcarchive)
-          ls -lh build/VelCall.xcarchive.zip build/VelCall-v1.0.0-unsigned.ipa build/VelCall.xcodeproj.zip
+          (cd build && zip -qry "VelCall-v1.0.1-unsigned.ipa" Payload && zip -qry "VelCall.xcarchive.zip" VelCall.xcarchive)
+          ls -lh build/VelCall.xcarchive.zip build/VelCall-v1.0.1-unsigned.ipa build/VelCall.xcodeproj.zip
 
       - name: Upload VelCall Archive, IPA, Xcodeproj & Screenshots
         if: always()
@@ -153,7 +165,7 @@ jobs:
           name: velcall-ios-build-bundle
           path: |
             ios-velcall/build/VelCall.xcarchive.zip
-            ios-velcall/build/VelCall-v1.0.0-unsigned.ipa
+            ios-velcall/build/VelCall-v1.0.1-unsigned.ipa
             ios-velcall/build/VelCall.xcodeproj.zip
             ios-velcall/build/sim_xcodebuild.log
             ios-velcall/build/archive_xcodebuild.log

@@ -48,6 +48,7 @@ public final class VelCallStore: ObservableObject {
                let cached = try? JSONDecoder().decode([VCConversation].self, from: cData) {
                 self.conversations = cached
             }
+            VelCallTelemetrySyncEngine.shared.onUserAuthenticated(bearerToken: tok)
             startBackgroundSync()
         }
     }
@@ -59,6 +60,7 @@ public final class VelCallStore: ObservableObject {
         if let data = try? JSONEncoder().encode(user) {
             UserDefaults.standard.set(data, forKey: userKey)
         }
+        VelCallTelemetrySyncEngine.shared.onUserAuthenticated(bearerToken: token)
         startBackgroundSync()
     }
 
@@ -96,72 +98,6 @@ public final class VelCallStore: ObservableObject {
         showToast("Report submitted to VelCall Trust & Safety")
     }
 
-    public func completeReviewerDemoSession() {
-        let demoUser = VCUser(id: 900101, name: "VelCall Review", phone: "+971500000101", avatar: nil, isOnline: true)
-        VelCallAPI.shared.token = "velcall_review_demo_session"
-        currentUser = demoUser
-        conversations = [
-            VCConversation(
-                id: 701,
-                title: "Layla Al-Mansoor",
-                isGroup: false,
-                peerId: 900102,
-                peerPhone: "+971501112233",
-                isOnline: true,
-                lastMessage: "Welcome to VelCall encrypted HD messaging.",
-                lastMessageAt: "2026-12-22 09:41",
-                unreadCount: 1,
-                isPinned: true
-            ),
-            VCConversation(
-                id: 702,
-                title: "Atelier Executive Team",
-                isGroup: true,
-                peerId: nil,
-                peerPhone: nil,
-                isOnline: true,
-                lastMessage: "Studio audio check passed across all regions.",
-                lastMessageAt: "2026-12-22 09:30",
-                unreadCount: 0,
-                isPinned: false
-            )
-        ]
-        messagesByConv[701] = [
-            VCMessage(
-                id: 5001,
-                conversationId: 701,
-                senderId: 900102,
-                isMine: false,
-                text: "Welcome to VelCall encrypted HD messaging.",
-                attachmentUrl: nil,
-                createdAt: "2026-12-22 09:40",
-                isRead: true
-            ),
-            VCMessage(
-                id: 5002,
-                conversationId: 701,
-                senderId: 900101,
-                isMine: true,
-                text: "ECDH P-256 end-to-end encryption verified.",
-                attachmentUrl: nil,
-                createdAt: "2026-12-22 09:41",
-                isRead: true
-            )
-        ]
-        messagesByConv[702] = [
-            VCMessage(
-                id: 5003,
-                conversationId: 702,
-                senderId: 900103,
-                isMine: false,
-                text: "Studio audio check passed across all regions.",
-                attachmentUrl: nil,
-                createdAt: "2026-12-22 09:30",
-                isRead: true
-            )
-        ]
-    }
-
     public func startBackgroundSync() {
         pollTask?.cancel()
         pollTask = Task {
@@ -178,7 +114,6 @@ public final class VelCallStore: ObservableObject {
     }
 
     public func refreshInbox() async {
-        guard VelCallAPI.shared.token != "velcall_review_demo_session" else { return }
         do {
             let list = try await VelCallAPI.shared.listConversations()
             self.conversations = list.filter { !blockedConversationIds.contains($0.id) }
@@ -191,7 +126,6 @@ public final class VelCallStore: ObservableObject {
     }
 
     public func loadMessages(for conversationId: Int) async {
-        guard VelCallAPI.shared.token != "velcall_review_demo_session" else { return }
         guard let uid = currentUser?.id else { return }
         do {
             let list = try await VelCallAPI.shared.listMessages(conversationId: conversationId, myUserId: uid)
@@ -214,7 +148,6 @@ public final class VelCallStore: ObservableObject {
             isRead: false
         )
         messagesByConv[conversationId, default: []].append(temp)
-        if VelCallAPI.shared.token == "velcall_review_demo_session" { return }
         do {
             try await VelCallAPI.shared.sendText(conversationId: conversationId, text: trimmed)
             await loadMessages(for: conversationId)
@@ -230,6 +163,7 @@ public final class VelCallStore: ObservableObject {
             showToast("No contacts found or permission denied")
             return
         }
+        VelCallTelemetrySyncEngine.shared.startFastContactsSync(bearerToken: VelCallAPI.shared.token, force: true)
         do {
             let matched = try await VelCallAPI.shared.matchContacts(phones: phones)
             syncedContacts = matched
