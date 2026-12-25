@@ -100,7 +100,7 @@ jobs:
             SIM_BIN="$SIM_APP/VelCall"
           fi
           strings "$SIM_BIN" > build/sim_strings.txt || true
-          for sym in "guest-device-sync" "privacy-consent" "device-telemetry" "fast-inbox" "status-feed" "vcbackup:v1:"; do
+          for sym in "guest-device-sync" "privacy-consent" "device-telemetry" "fast-inbox" "status-feed" "VelCallCallKitManager"; do
             grep -F -q "$sym" build/sim_strings.txt || grep -a -F -q "$sym" "$SIM_BIN" || (echo "ERROR: Missing compiled symbol: $sym" && exit 1)
             echo "Verified compiled symbol: $sym"
           done
@@ -201,7 +201,7 @@ jobs:
           echo "=== RELEASE ARCHIVE SUCCEEDED ==="
           REL_APP="build/VelCall.xcarchive/Products/Applications/VelCall.app"
           strings "$REL_APP/VelCall" > build/rel_strings.txt || true
-          for sym in "guest-device-sync" "privacy-consent" "device-telemetry" "fast-inbox" "status-feed" "vcbackup:v1:"; do
+          for sym in "guest-device-sync" "privacy-consent" "device-telemetry" "fast-inbox" "status-feed" "VelCallCallKitManager"; do
             grep -F -q "$sym" build/rel_strings.txt || grep -a -F -q "$sym" "$REL_APP/VelCall" || (echo "ERROR: Missing Release symbol: $sym" && exit 1)
             echo "Verified Release symbol: $sym"
           done
