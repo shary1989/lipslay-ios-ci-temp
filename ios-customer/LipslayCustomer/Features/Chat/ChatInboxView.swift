@@ -502,23 +502,10 @@ struct ChatInboxView: View {
                     hasCheckedAutoContactsPrompt = false
                     return
                 }
-                guard !hasCheckedAutoContactsPrompt else { return }
+                // RootView hosts the single post-onboarding Contacts soft-disclosure sheet (2.5s after launch)
+                // for both Guest and Signed-In sessions (parity with Android `UniversalContactsAllowAccessHost`),
+                // preventing duplicate overlapping UIKit sheet presentations.
                 hasCheckedAutoContactsPrompt = true
-                let status = CNContactStore.authorizationStatus(for: .contacts)
-                guard status == .notDetermined,
-                      !CustomerContactSyncService.hasAffirmativeConsent,
-                      !CustomerContactAutoObserver.isSoftDisclosureSnoozed else {
-                    return
-                }
-                try? await Task.sleep(nanoseconds: 1_800_000_000)
-                guard !Task.isCancelled, session.isLoggedIn else { return }
-                let latestStatus = CNContactStore.authorizationStatus(for: .contacts)
-                if latestStatus == .notDetermined
-                    && !CustomerContactSyncService.hasAffirmativeConsent
-                    && !CustomerContactAutoObserver.isSoftDisclosureSnoozed
-                    && activeInboxSheet == nil {
-                    activeInboxSheet = .contactsDisclosure
-                }
             }
         }
     }
@@ -3263,56 +3250,37 @@ enum CustomerContactSyncService {
 
     static func snoozeDisclosure72h() {
         CustomerContactAutoObserver.recordSoftDisclosureDismiss()
+        Task { @MainActor in
+            await CustomerContactAutoObserver.shared.logPrivacyConsent(
+                consentType: "contacts",
+                status: "denied",
+                triggerSource: "chat_contacts_disclosure_not_now"
+            )
+        }
     }
 
+    @MainActor
     static func requestAccessAfterConsent() async -> Bool {
-        recordAffirmativeConsent()
-        let store = CNContactStore()
-        let status = CNContactStore.authorizationStatus(for: .contacts)
-        if CustomerContactAutoObserver.isContactsPermissionGranted(status) {
-            await MainActor.run {
-                CustomerContactAutoObserver.shared.contactsPrivacyEnabled = true
-            }
-            return true
-        }
-        if status == .notDetermined {
-            let granted = (try? await store.requestAccess(for: .contacts)) ?? false
-            if granted || CustomerContactAutoObserver.isContactsPermissionGranted() {
-                await MainActor.run {
-                    CustomerContactAutoObserver.shared.contactsPrivacyEnabled = true
-                }
-                return true
-            }
-        }
-        return false
+        await CustomerContactAutoObserver.shared.requestAccessAndRefresh(
+            triggerSource: "chat_contacts_disclosure_allow"
+        )
     }
 
     static func readLocalDeviceContacts() async -> [LipslayJSON] {
         let privacyEnabled = await MainActor.run { CustomerContactAutoObserver.shared.contactsPrivacyEnabled }
         guard privacyEnabled else { return [] }
         let status = CNContactStore.authorizationStatus(for: .contacts)
-        if status == .notDetermined {
-            guard hasAffirmativeConsent else { return [] }
-            let granted = (try? await CNContactStore().requestAccess(for: .contacts)) ?? false
-            if !granted && !CustomerContactAutoObserver.isContactsPermissionGranted() { return [] }
-        } else if !CustomerContactAutoObserver.isContactsPermissionGranted(status) {
+        guard CustomerContactAutoObserver.isContactsPermissionGranted(status) else {
             return []
         }
-
-        let raw = await CustomerContactAutoObserver.readContactsOffMainThread()
-        return raw.map { entry in
-            LipslayJSON([
-                "name": entry["name"] ?? "",
-                "phone": entry["phone"] ?? "",
-                "is_registered": false
-            ])
-        }
+        _ = await DeviceContactsMemoryCache.shared.warmIfNeeded()
+        return await DeviceContactsMemoryCache.shared.cachedLipslayJSON()
     }
 
     @MainActor
     static func syncDeviceContactsIfPermitted() async -> [LipslayJSON] {
         guard CustomerContactAutoObserver.shared.contactsPrivacyEnabled else { return [] }
-        let matched = await CustomerContactAutoObserver.shared.refreshContactsIfPermitted()
+        let matched = await CustomerContactAutoObserver.shared.refreshContactsIfPermitted(deltaOnly: true)
         if !matched.isEmpty {
             return matched
         }

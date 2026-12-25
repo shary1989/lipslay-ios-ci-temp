@@ -77,12 +77,20 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
            !(options.apiKey ?? "").contains("REPLACE_ME") {
             FirebaseApp.configure(options: options)
             if !isUiTour {
-                PushService.shared.requestAuthorization()
+                if SessionStore.shared.onboardingSeen || SessionStore.shared.isLoggedIn {
+                    PushService.shared.requestAuthorization()
+                } else {
+                    PushService.shared.configureDelegateOnly()
+                }
             }
             PushService.shared.start()
         } else if !isUiTour {
-            // Always request UNUserNotificationCenter permissions & APNs remote notifications.
-            PushService.shared.requestAuthorization()
+            // Defer first-launch OS Notification prompt until Onboarding Slide 3 ("Enable Alerts & Continue").
+            if SessionStore.shared.onboardingSeen || SessionStore.shared.isLoggedIn {
+                PushService.shared.requestAuthorization()
+            } else {
+                PushService.shared.configureDelegateOnly()
+            }
         }
 
         // Google Sign-In — iOS client ID (with Web OAuth fallback in AuthViewModel).
@@ -154,6 +162,8 @@ struct CustomerDebugUITourHostView: View {
         switch screen {
         case "chats", "ai", "reels", "calls_me":
             RootView()
+        case "onboarding":
+            OnboardingView(onFinish: {})
         case "home":
             HomeView()
         case "agencies":

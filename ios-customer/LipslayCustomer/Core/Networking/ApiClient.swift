@@ -73,7 +73,8 @@ class ApiClient {
     private static let nonFatal401PathFragments: [String] = [
         "/messenger", "/chat", "/broadcasting", "/notifications",
         "/presence", "/rewards", "/reels", "/stories", "/logout",
-        "/calls", "/rtc-config", "/voip-token", "/push/voip-token"
+        "/calls", "/rtc-config", "/voip-token", "/push/voip-token",
+        "/privacy", "/contacts/", "/cloud-space"
     ]
 
     // MARK: - URL building (parity with `CustomerApi.url(path:)`)
@@ -222,6 +223,33 @@ class ApiClient {
 
     func delete(_ path: String, _ body: [String: Any] = [:]) async throws -> LipslayJSON {
         try await request("DELETE", path: path, body: body)
+    }
+
+    /// Probes `/account/me-summary` (fallback `/getprofile`) using an explicit saved-account Bearer token
+    /// without mutating the active `SessionStore` token or firing `AuthEvents.loggedOut` on HTTP 401.
+    func probeProfile(withBearerToken candidateToken: String) async -> LipslayJSON? {
+        let clean = candidateToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return nil }
+        for path in ["/account/me-summary", "/getprofile"] {
+            var req = URLRequest(url: url(path))
+            req.httpMethod = "GET"
+            req.timeoutInterval = 8
+            req.setValue("application/json", forHTTPHeaderField: "Accept")
+            req.setValue("ios", forHTTPHeaderField: "X-App-Platform")
+            req.setValue("customer", forHTTPHeaderField: "X-Lipslay-App")
+            req.setValue(Self.isAppInForeground ? "1" : "0", forHTTPHeaderField: "X-App-Foreground")
+            req.setValue("Bearer \(clean)", forHTTPHeaderField: "Authorization")
+            if let (data, response) = try? await httpSession.data(for: req),
+               let status = (response as? HTTPURLResponse)?.statusCode,
+               (200..<300).contains(status) {
+                let parsed = Self.parse(data)
+                let u = parsed.json("user").raw != nil ? parsed.json("user") : (parsed.json("data").raw != nil ? parsed.json("data") : parsed)
+                if u.int("id") > 0 {
+                    return u
+                }
+            }
+        }
+        return nil
     }
 
     struct MultipartFile {

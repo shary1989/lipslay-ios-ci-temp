@@ -1,5 +1,6 @@
 import SwiftUI
 import PhotosUI
+import Contacts
 import CoreImage.CIFilterBuiltins
 import SafariServices
 
@@ -14,6 +15,7 @@ struct ProfileView: View {
     @ObservedObject private var session = SessionStore.shared
     @ObservedObject private var biometric = BiometricService.shared
     @ObservedObject private var theme = ThemeManager.shared
+    @ObservedObject private var contactObserver = CustomerContactAutoObserver.shared
 
     @State private var walletBalance: String = ""
     @State private var postsCount: Int = 0
@@ -21,6 +23,8 @@ struct ProfileView: View {
     @State private var followingCount: Int = 0
     @State private var likesCount: Int = 0
     @State private var affiliateCode: String = ""
+    @State private var cloudSpaceUsedBytes: Int64? = nil
+    @State private var cloudSpaceQuotaBytes: Int64? = nil
 
     // 3-Tab Profile Media Grid State (`0 = 🎬 My Reels`, `1 = 📸 Photos`, `2 = 🔖 Saved`)
     @State private var mediaGridTab: Int = 0
@@ -44,6 +48,9 @@ struct ProfileView: View {
     @State private var showShop = false
     @State private var showPostTask = false
     @State private var showChangePasswordSheet = false
+    @State private var showContactsPrivacySheet = false
+    @State private var showAddAccountLoginSheet = false
+    @State private var switchingSavedAccountId: Int? = nil
     @State private var profileStatusMessage: String?
 
     // Chat Notification Toggle State (logged-in only)
@@ -286,6 +293,132 @@ struct ProfileView: View {
                         .padding(.horizontal, 20)
                     }
 
+                    // 1 GB Personal Cloud Space Card (`LOCK-220` — strictly real API bytes, zero fake values)
+                    if session.isLoggedIn,
+                       let usedBytes = cloudSpaceUsedBytes,
+                       let quotaBytes = cloudSpaceQuotaBytes,
+                       quotaBytes > 0 {
+                        let usedStr = ByteCountFormatter.string(fromByteCount: max(0, usedBytes), countStyle: .file)
+                        let quotaStr = ByteCountFormatter.string(fromByteCount: quotaBytes, countStyle: .file)
+                        let ratio = min(1.0, max(0.0, Double(usedBytes) / Double(quotaBytes)))
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack(spacing: 10) {
+                                Image(systemName: "icloud.fill")
+                                    .font(.system(size: 18, weight: .semibold))
+                                    .foregroundColor(LipslayPalette.navBlue)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("Personal Cloud Space")
+                                        .font(.titleSmall)
+                                        .foregroundColor(LipslayPalette.ink)
+                                    Text("Chat media, voice notes & encrypted Vault storage")
+                                        .font(.caption2)
+                                        .foregroundColor(LipslayPalette.mute)
+                                }
+                                Spacer()
+                                Text("\(usedStr) / \(quotaStr)")
+                                    .font(.caption.weight(.bold))
+                                    .foregroundColor(ratio > 0.85 ? LipslayPalette.danger : LipslayPalette.emerald)
+                            }
+                            ProgressView(value: ratio)
+                                .tint(ratio > 0.85 ? LipslayPalette.danger : LipslayPalette.emerald)
+                        }
+                        .padding(14)
+                        .background(LipslayPalette.surface2)
+                        .clipShape(RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
+                        .padding(.horizontal, 20)
+                    }
+
+                    // Multi-Account Switcher Card (`LOCK-202` — Keychain-backed, non-driver guarded)
+                    if session.isLoggedIn || !session.switchableAccounts.isEmpty {
+                        VStack(alignment: .leading, spacing: 10) {
+                            HStack {
+                                Label("Accounts on This iPhone", systemImage: "person.2.circle.fill")
+                                    .font(.titleSmall)
+                                    .foregroundColor(LipslayPalette.ink)
+                                Spacer()
+                                Button {
+                                    AppEnvironment.shared.auth.prepareForAddingAnotherAccount()
+                                    showAddAccountLoginSheet = true
+                                } label: {
+                                    Label("Add Account", systemImage: "plus.circle.fill")
+                                        .font(.caption.weight(.bold))
+                                        .foregroundColor(LipslayPalette.coral)
+                                }
+                                .buttonStyle(.plain)
+                            }
+
+                            ForEach(session.switchableAccounts) { acct in
+                                let isCurrent = session.isLoggedIn && acct.userId == session.userId
+                                HStack(spacing: 10) {
+                                    ZStack {
+                                        Circle()
+                                            .fill((isCurrent ? LipslayPalette.emerald : LipslayPalette.coral).opacity(0.14))
+                                            .frame(width: 36, height: 36)
+                                        Text(String((acct.name.isEmpty ? "L" : acct.name).prefix(1)).uppercased())
+                                            .font(.system(size: 14, weight: .heavy))
+                                            .foregroundColor(isCurrent ? LipslayPalette.emerald : LipslayPalette.coral)
+                                    }
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(acct.name)
+                                            .font(.bodySmall.weight(.bold))
+                                            .foregroundColor(LipslayPalette.ink)
+                                            .lineLimit(1)
+                                        Text(acct.displaySubtitle)
+                                            .font(.caption2)
+                                            .foregroundColor(LipslayPalette.mute)
+                                            .lineLimit(1)
+                                    }
+                                    Spacer()
+                                    if isCurrent {
+                                        Text("ACTIVE")
+                                            .font(.system(size: 9.5, weight: .heavy))
+                                            .foregroundColor(LipslayPalette.emerald)
+                                            .padding(.horizontal, 8)
+                                            .padding(.vertical, 3)
+                                            .background(LipslayPalette.emerald.opacity(0.14))
+                                            .clipShape(Capsule())
+                                    } else {
+                                        Button {
+                                            Task { await switchProfileAccount(acct) }
+                                        } label: {
+                                            if switchingSavedAccountId == acct.userId {
+                                                ProgressView().scaleEffect(0.75)
+                                            } else {
+                                                Text("Switch")
+                                                    .font(.caption.weight(.bold))
+                                                    .foregroundColor(.white)
+                                                    .padding(.horizontal, 11)
+                                                    .padding(.vertical, 5)
+                                                    .background(LipslayPalette.coral)
+                                                    .clipShape(Capsule())
+                                            }
+                                        }
+                                        .buttonStyle(.plain)
+                                        .disabled(switchingSavedAccountId != nil)
+
+                                        Button {
+                                            session.removeSavedAccount(userId: acct.userId)
+                                        } label: {
+                                            Image(systemName: "trash")
+                                                .font(.caption)
+                                                .foregroundColor(LipslayPalette.mute)
+                                                .frame(width: 28, height: 28)
+                                        }
+                                        .buttonStyle(.plain)
+                                        .accessibilityLabel("Remove saved account \(acct.name)")
+                                    }
+                                }
+                                .padding(8)
+                                .background(LipslayPalette.pageBg)
+                                .clipShape(RoundedRectangle(cornerRadius: Radius.xs, style: .continuous))
+                            }
+                        }
+                        .padding(14)
+                        .background(LipslayPalette.surface2)
+                        .clipShape(RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
+                        .padding(.horizontal, 20)
+                    }
+
                     // Affiliate Share & QR Card
                     if session.isLoggedIn {
                         HStack(spacing: 12) {
@@ -392,6 +525,17 @@ struct ProfileView: View {
 
                         NavigationLink { CustomerComplaintsView() } label: {
                             MenuRow(icon: "exclamationmark.bubble.fill", title: "My Complaints & Support", trailing: "HELP", color: LipslayPalette.coral)
+                        }.buttonStyle(.plain)
+
+                        Button {
+                            showContactsPrivacySheet = true
+                        } label: {
+                            MenuRow(
+                                icon: "person.2.badge.gearshape.fill",
+                                title: "Contacts & Privacy",
+                                trailing: contactsPrivacyBadgeText,
+                                color: LipslayPalette.emerald
+                            )
                         }.buttonStyle(.plain)
 
                         if session.isLoggedIn {
@@ -647,9 +791,21 @@ struct ProfileView: View {
                     profileStatusMessage = message
                 }
             }
+            .sheet(isPresented: $showContactsPrivacySheet) {
+                CustomerContactsPrivacySettingsSheet()
+            }
+            .sheet(isPresented: $showAddAccountLoginSheet) {
+                LoginView(vm: AppEnvironment.shared.auth) {
+                    showAddAccountLoginSheet = false
+                    Task { await loadBalanceAndCreatorStats() }
+                }
+            }
             .sheet(item: $activeLegalTarget) { target in
                 LegalSafariSheet(url: target.url)
                     .ignoresSafeArea()
+            }
+            .onChange(of: session.userId) { _, _ in
+                Task { await loadBalanceAndCreatorStats() }
             }
             .task {
                 async let legalTask: Void = loadLegalPages()
@@ -698,8 +854,75 @@ struct ProfileView: View {
         }
     }
 
+    private var contactsPrivacyBadgeText: String {
+        let status = CNContactStore.authorizationStatus(for: .contacts)
+        if CustomerContactAutoObserver.isContactsPermissionGranted(status) {
+            return contactObserver.contactsPrivacyEnabled ? "CONNECTED" : "PAUSED"
+        }
+        return "MANAGE"
+    }
+
+    @MainActor
+    private func switchProfileAccount(_ acct: SavedAccountProfile) async {
+        switchingSavedAccountId = acct.userId
+        let ok = await session.switchToSavedAccount(acct, api: api)
+        switchingSavedAccountId = nil
+        if ok {
+            profileStatusMessage = "Switched to \(session.name)"
+            await loadBalanceAndCreatorStats()
+        } else {
+            AppEnvironment.shared.auth.prepareForAddingAnotherAccount()
+            showAddAccountLoginSheet = true
+        }
+    }
+
+    private func loadCloudSpaceUsage() async {
+        guard session.isLoggedIn else {
+            cloudSpaceUsedBytes = nil
+            cloudSpaceQuotaBytes = nil
+            return
+        }
+        for path in ["/v1/cloud-space", "/v1/messenger/cloud-space"] {
+            if let res = try? await api.get(path) {
+                let d = res.json("data").object != nil ? res.json("data") : res
+                var parsedUsed: Int64?
+                var parsedQuota: Int64?
+
+                if d.value("used_bytes").raw != nil {
+                    parsedUsed = Int64(d.double("used_bytes"))
+                } else if d.value("storage_used_bytes").raw != nil {
+                    parsedUsed = Int64(d.double("storage_used_bytes"))
+                } else if d.value("used_mb").raw != nil {
+                    parsedUsed = Int64(d.double("used_mb") * 1_048_576.0)
+                }
+
+                if d.value("quota_bytes").raw != nil {
+                    parsedQuota = Int64(d.double("quota_bytes"))
+                } else if d.value("limit_bytes").raw != nil {
+                    parsedQuota = Int64(d.double("limit_bytes"))
+                } else if d.value("max_bytes").raw != nil {
+                    parsedQuota = Int64(d.double("max_bytes"))
+                } else if d.value("quota_mb").raw != nil {
+                    parsedQuota = Int64(d.double("quota_mb") * 1_048_576.0)
+                }
+
+                if let u = parsedUsed, let q = parsedQuota, q > 0 {
+                    cloudSpaceUsedBytes = max(0, u)
+                    cloudSpaceQuotaBytes = q
+                    return
+                }
+            }
+        }
+    }
+
     private func loadBalanceAndCreatorStats() async {
-        guard session.isLoggedIn else { return }
+        guard session.isLoggedIn else {
+            cloudSpaceUsedBytes = nil
+            cloudSpaceQuotaBytes = nil
+            return
+        }
+        async let cloudTask: Void = loadCloudSpaceUsage()
+        _ = await cloudTask
         if let obj = try? await api.get("/account/wallet") {
             let data = obj.json("data").object != nil ? obj.json("data") : obj
             let balance = WalletBalance.fromBalanceObject(data)

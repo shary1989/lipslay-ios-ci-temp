@@ -62,10 +62,10 @@ jobs:
           echo "Verified Archive Info.plist: id=$BID version=$SVER ($BVER)"
           test "$BID" = "com.lipslay.Customerapp"
           test "$SVER" = "1.5.11"
-          test "$BVER" = "1534"
+          test "$BVER" = "1535"
 
-          # Verify key Section 1-4 symbols exist in Release binary
-          for sym in "DeviceContactsMemoryCache" "offerPriceGold" "source_group_id" "View Included Services"; do
+          # Verify key Android-parity symbols exist in Release binary
+          for sym in "DeviceContactsMemoryCache" "ContactDeltaHashStore" "SavedAccountProfile" "startInAppWebOAuthSession" "logPrivacyConsent"; do
             if strings "$REL_APP/LipslayCustomer" | grep -q "$sym"; then
               echo "Verified Release symbol: $sym"
             else

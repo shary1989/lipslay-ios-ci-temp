@@ -2,17 +2,20 @@ import SwiftUI
 import AuthenticationServices
 import UIKit
 
-/// Login / register screen (`LoginScreen.kt` + Apple Guideline 4.8 Parity):
-///  - Email / Mobile Password / **Phone OTP** (`/auth/otp/send` & `/auth/otp/verify`)
-///  - **Sign in with Apple** (`SignInWithAppleButton`)
-///  - **Continue with Google** (`GoogleSignInService` + Web OAuth fallback)
-///  - **Referral / Invite Code** input on Sign Up & Phone OTP
-///  - `.onOpenURL` deep-link token handling (`lipslay://auth?token=...`)
+/// Login / register screen (`LOCK-216` & `LOCK-202` parity with Android `UniversalLoginScreen.kt` + Apple Guideline 4.8):
+///  - Default `Mobile OTP (+971)` with iOS SIM QuickType autofill, smart country-code sanitizer,
+///    `<1s` saved-account instant phone auto-login, WhatsApp 1-tap verify, 45s countdown, and 6-digit auto-verify
+///  - Unified `Mobile OTP | Email OTP | Password` tabs on BOTH `Sign In` and `Sign Up` (passwordless Sign Up supported!)
+///  - Adaptive Light/Dark `SignInWithAppleButton` (`.white` on dark `#07090F`, `.black` on light)
+///  - In-app `Continue with Google` (`GIDSignIn` + `ASWebAuthenticationSession` + `/auth/google/mobile-poll`)
+///  - 1-Tap Saved Account Switcher chips (`SavedAccountProfile`, Keychain-backed, non-driver guarded)
 struct LoginView: View {
     @ObservedObject private var vm: AuthViewModel
+    @ObservedObject private var session = SessionStore.shared
     let onGuest: () -> Void
 
     @State private var identifier = ""
+    @State private var fallbackEmail = ""
     @State private var password = ""
     @State private var name = ""
     @State private var number = ""
@@ -22,11 +25,30 @@ struct LoginView: View {
     @State private var selectedCountry = CountryCode.ae
     @State private var awaitingWhatsAppVerify = false
     @State private var waPollCount = 0
+    @State private var switchingAccountId: Int?
+
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.colorScheme) private var colorScheme
 
     init(vm: AuthViewModel, onGuest: @escaping () -> Void) {
         self.vm = vm
         self.onGuest = onGuest
+    }
+
+    private var eligibleSavedAccounts: [SavedAccountProfile] {
+        session.switchableAccounts.filter { $0.userId != session.userId || !session.isLoggedIn }
+    }
+
+    private var isMobileOtpActive: Bool {
+        vm.signInMethod == .phoneOtp
+    }
+
+    private var isEmailOtpActive: Bool {
+        vm.signInMethod == .email && vm.useEmailOtp
+    }
+
+    private var isPasswordActive: Bool {
+        vm.signInMethod == .email && !vm.useEmailOtp
     }
 
     var body: some View {
@@ -38,7 +60,7 @@ struct LoginView: View {
                     Button {
                         onGuest()
                     } label: {
-                        Text("Browse as Guest")
+                        Text(session.isLoggedIn ? "Cancel" : "Browse as Guest")
                             .font(.system(size: 12.5, weight: .semibold))
                             .foregroundColor(LipslayPalette.mute)
                             .padding(.horizontal, 10)
@@ -47,7 +69,7 @@ struct LoginView: View {
                     }
                     .buttonStyle(.plain)
                     .disabled(vm.isBusy)
-                    .accessibilityLabel("Browse as Guest")
+                    .accessibilityLabel(session.isLoggedIn ? "Cancel" : "Browse as Guest")
                 }
 
                 // Compact Crest
@@ -70,7 +92,12 @@ struct LoginView: View {
                         .multilineTextAlignment(.center)
                 }
 
-                // 1-Tap Social Sign-In (Google + Sign in with Apple)
+                // Saved Accounts 1-Tap Switcher (`LOCK-202`)
+                if !vm.forgot && !eligibleSavedAccounts.isEmpty {
+                    savedAccountsStrip
+                }
+
+                // 1-Tap Social Sign-In (Google + Adaptive Sign in with Apple)
                 if !vm.forgot {
                     VStack(spacing: 8) {
                         Button {
@@ -101,7 +128,8 @@ struct LoginView: View {
                         } onCompletion: { result in
                             handleAppleSignInResult(result)
                         }
-                        .signInWithAppleButtonStyle(.black)
+                        .signInWithAppleButtonStyle(colorScheme == .dark ? .white : .black)
+                        .id("apple_btn_\(colorScheme == .dark ? "dark" : "light")")
                         .frame(height: 44)
                         .clipShape(RoundedRectangle(cornerRadius: Radius.sm, style: .continuous))
                     }
@@ -114,26 +142,26 @@ struct LoginView: View {
                     .padding(3)
                     .background(LipslayPalette.surface2)
                     .clipShape(RoundedRectangle(cornerRadius: Radius.sm, style: .continuous))
-                }
 
-                // Auth Method Switcher: Mobile OTP (+971) | Email OTP | Password
-                if !vm.forgot && !vm.isRegister {
+                    // Unified Auth Method Switcher on BOTH Sign In & Sign Up: Mobile OTP | Email OTP | Password
                     HStack(spacing: 0) {
-                        compactMethodTab("Mobile OTP", isSelected: vm.signInMethod == .phoneOtp) {
+                        compactMethodTab("Mobile OTP", isSelected: isMobileOtpActive) {
                             vm.signInMethod = .phoneOtp
                             vm.useEmailOtp = false
                             vm.otpSent = false
+                            otpCode = ""
                             vm.errorMessage = nil
                             vm.resetMessage = nil
                         }
-                        compactMethodTab("Email OTP", isSelected: vm.signInMethod == .email && vm.useEmailOtp) {
+                        compactMethodTab("Email OTP", isSelected: isEmailOtpActive) {
                             vm.signInMethod = .email
                             vm.useEmailOtp = true
                             vm.emailOtpSent = false
+                            otpCode = ""
                             vm.errorMessage = nil
                             vm.resetMessage = nil
                         }
-                        compactMethodTab("Password", isSelected: vm.signInMethod == .email && !vm.useEmailOtp) {
+                        compactMethodTab("Password", isSelected: isPasswordActive) {
                             vm.signInMethod = .email
                             vm.useEmailOtp = false
                             vm.errorMessage = nil
@@ -146,19 +174,19 @@ struct LoginView: View {
                 }
 
                 if !vm.forgot {
-                    if vm.isRegister {
-                        field("Full name", text: $name)
-                        field("Email address", text: $identifier, keyboard: .emailAddress)
+                    if isMobileOtpActive {
+                        if vm.isRegister {
+                            field("Full name", text: $name, contentType: .name)
+                        }
                         phoneInputRow
-                        passwordInputRow
-                        field("Referral / Invite Code (Optional)", text: $referralCode)
-                    } else if vm.signInMethod == .phoneOtp {
-                        phoneInputRow
+                        if vm.needsEmailFallback {
+                            field("Email for backup OTP delivery", text: $fallbackEmail, keyboard: .emailAddress, contentType: .emailAddress)
+                        }
                         if let exists = vm.accountExists, vm.otpSent {
                             Text(
                                 exists
-                                    ? (vm.accountFirstName.isEmpty ? "Welcome back! Enter your code or verify via WhatsApp." : "Welcome back, \(vm.accountFirstName)!")
-                                    : "New account will be created automatically — no password needed."
+                                    ? (vm.accountFirstName.isEmpty ? "Welcome back! Enter your 6-digit code below." : "Welcome back, \(vm.accountFirstName)!")
+                                    : "Your Lipslay account will be created automatically — no password required."
                             )
                             .font(.caption.weight(.semibold))
                             .foregroundColor(LipslayPalette.emerald)
@@ -185,49 +213,87 @@ struct LoginView: View {
                                 }
                                 .buttonStyle(.plain)
                             }
-                            TextField("6-digit OTP verification code", text: $otpCode)
-                                .textFieldStyle(.plain)
-                                .keyboardType(.numberPad)
-                                .textContentType(.oneTimeCode)
-                                .autocapitalization(.none)
-                                .disableAutocorrection(true)
-                                .padding(.horizontal, 14)
-                                .frame(height: 46)
-                                .background(LipslayPalette.surface2)
-                                .clipShape(RoundedRectangle(cornerRadius: Radius.xs))
-                            Button {
-                                Task { _ = await vm.sendPhoneOtp(numberE164: resolvedE164(), preferSms: true) }
-                            } label: {
-                                Text("Resend via SMS instead")
+                            otpInputField(placeholder: "6-digit OTP verification code")
+                            HStack {
+                                if !vm.otpChannelLabel.isEmpty {
+                                    Text("Sent via \(vm.otpChannelLabel)")
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundColor(LipslayPalette.mute)
+                                }
+                                Spacer()
+                                Button {
+                                    guard vm.resendCountdownSec == 0, !vm.isBusy else { return }
+                                    Task {
+                                        _ = await vm.sendPhoneOtp(
+                                            numberE164: resolvedE164(),
+                                            preferSms: true,
+                                            name: name,
+                                            emailFallback: fallbackEmail,
+                                            referralCode: referralCode
+                                        )
+                                    }
+                                } label: {
+                                    Text(
+                                        vm.resendCountdownSec > 0
+                                            ? "Resend via SMS (\(vm.resendCountdownSec)s)"
+                                            : "Resend via SMS instead"
+                                    )
                                     .font(.caption.weight(.semibold))
-                                    .foregroundColor(LipslayPalette.navBlue)
+                                    .foregroundColor(vm.resendCountdownSec > 0 ? LipslayPalette.mute : LipslayPalette.navBlue)
+                                }
+                                .disabled(vm.resendCountdownSec > 0 || vm.isBusy)
                             }
-                            .frame(maxWidth: .infinity, alignment: .trailing)
                         }
-                        field("Referral Code (Optional)", text: $referralCode)
-                    } else if vm.signInMethod == .email && vm.useEmailOtp {
-                        field("Email address", text: $identifier, keyboard: .emailAddress)
+                        if vm.isRegister || !referralCode.isEmpty {
+                            field("Referral / Invite Code (Optional)", text: $referralCode)
+                        }
+                    } else if isEmailOtpActive {
+                        if vm.isRegister {
+                            field("Full name", text: $name, contentType: .name)
+                        }
+                        field("Email address", text: $identifier, keyboard: .emailAddress, contentType: .emailAddress)
                         if vm.emailOtpSent {
-                            TextField("6-digit email verification code", text: $otpCode)
-                                .textFieldStyle(.plain)
-                                .keyboardType(.numberPad)
-                                .textContentType(.oneTimeCode)
-                                .autocapitalization(.none)
-                                .disableAutocorrection(true)
-                                .padding(.horizontal, 14)
-                                .frame(height: 46)
-                                .background(LipslayPalette.surface2)
-                                .clipShape(RoundedRectangle(cornerRadius: Radius.xs))
+                            otpInputField(placeholder: "6-digit email verification code")
+                            HStack {
+                                Spacer()
+                                Button {
+                                    guard vm.resendCountdownSec == 0, !vm.isBusy else { return }
+                                    Task {
+                                        _ = await vm.sendEmailOtp(email: identifier, name: name, referralCode: referralCode)
+                                    }
+                                } label: {
+                                    Text(
+                                        vm.resendCountdownSec > 0
+                                            ? "Resend Email Code (\(vm.resendCountdownSec)s)"
+                                            : "Resend Email Code"
+                                    )
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundColor(vm.resendCountdownSec > 0 ? LipslayPalette.mute : LipslayPalette.navBlue)
+                                }
+                                .disabled(vm.resendCountdownSec > 0 || vm.isBusy)
+                            }
+                        }
+                        if vm.isRegister || !referralCode.isEmpty {
+                            field("Referral / Invite Code (Optional)", text: $referralCode)
                         }
                     } else {
-                        field("Email or mobile number", text: $identifier, keyboard: .emailAddress)
-                        passwordInputRow
+                        // Password Tab
+                        if vm.isRegister {
+                            field("Full name", text: $name, contentType: .name)
+                            field("Email address", text: $identifier, keyboard: .emailAddress, contentType: .emailAddress)
+                            phoneInputRow
+                            passwordInputRow
+                            field("Referral / Invite Code (Optional)", text: $referralCode)
+                        } else {
+                            field("Email or mobile number", text: $identifier, keyboard: .emailAddress, contentType: .username)
+                            passwordInputRow
+                        }
                     }
                 } else {
                     if vm.resetStep == 1 {
-                        field("Enter your account email", text: $identifier, keyboard: .emailAddress)
+                        field("Enter your account email", text: $identifier, keyboard: .emailAddress, contentType: .emailAddress)
                     } else {
-                        field("6-digit verification code", text: $number, keyboard: .numberPad)
+                        field("6-digit verification code", text: $number, keyboard: .numberPad, contentType: .oneTimeCode)
                         SecureField("New password", text: $password)
                             .padding(.horizontal, 14)
                             .frame(height: 46)
@@ -273,7 +339,7 @@ struct LoginView: View {
                 }
 
                 if !vm.forgot {
-                    if !vm.isRegister && vm.signInMethod == .email && !vm.useEmailOtp {
+                    if !vm.isRegister && isPasswordActive {
                         Button(action: {
                             vm.forgot = true
                             vm.resetStep = 1
@@ -330,7 +396,13 @@ struct LoginView: View {
             if phase == .active && awaitingWhatsAppVerify && !vm.simVerifyToken.isEmpty && waPollCount < 8 {
                 waPollCount += 1
                 Task {
-                    let ok = await vm.verifyPhoneOtp(numberE164: resolvedE164(), simVerifyToken: vm.simVerifyToken, referralCode: referralCode)
+                    let ok = await vm.verifyPhoneOtp(
+                        numberE164: resolvedE164(),
+                        simVerifyToken: vm.simVerifyToken,
+                        name: name,
+                        email: fallbackEmail,
+                        referralCode: referralCode
+                    )
                     if ok {
                         awaitingWhatsAppVerify = false
                         onGuest()
@@ -338,6 +410,122 @@ struct LoginView: View {
                 }
             }
         }
+    }
+
+    // MARK: - Saved Accounts Quick Switcher Strip (`LOCK-202`)
+
+    private var savedAccountsStrip: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Saved Accounts — Tap to Sign In")
+                .font(.system(size: 11.5, weight: .bold))
+                .foregroundColor(LipslayPalette.mute)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(eligibleSavedAccounts) { acct in
+                        HStack(spacing: 8) {
+                            Button {
+                                Task { await quickSignInSavedAccount(acct) }
+                            } label: {
+                                HStack(spacing: 8) {
+                                    ZStack {
+                                        Circle()
+                                            .fill(LipslayPalette.coral.opacity(0.16))
+                                            .frame(width: 30, height: 30)
+                                        if switchingAccountId == acct.userId {
+                                            ProgressView().scaleEffect(0.65)
+                                        } else {
+                                            Text(String((acct.name.isEmpty ? "L" : acct.name).prefix(1)).uppercased())
+                                                .font(.system(size: 13, weight: .heavy))
+                                                .foregroundColor(LipslayPalette.coral)
+                                        }
+                                    }
+                                    VStack(alignment: .leading, spacing: 1) {
+                                        Text(acct.name)
+                                            .font(.system(size: 12.5, weight: .bold))
+                                            .foregroundColor(LipslayPalette.ink)
+                                            .lineLimit(1)
+                                        Text(acct.displaySubtitle)
+                                            .font(.system(size: 10.5))
+                                            .foregroundColor(LipslayPalette.mute)
+                                            .lineLimit(1)
+                                    }
+                                }
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(vm.isBusy || switchingAccountId != nil)
+
+                            Button {
+                                session.removeSavedAccount(userId: acct.userId)
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 9.5, weight: .bold))
+                                    .foregroundColor(LipslayPalette.mute)
+                                    .frame(width: 22, height: 22)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Remove saved account \(acct.name)")
+                        }
+                        .padding(.leading, 8)
+                        .padding(.trailing, 4)
+                        .padding(.vertical, 6)
+                        .background(LipslayPalette.surface2)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: Radius.sm, style: .continuous)
+                                .stroke(LipslayPalette.luxeGold.opacity(0.35), lineWidth: 1)
+                        )
+                        .clipShape(RoundedRectangle(cornerRadius: Radius.sm, style: .continuous))
+                    }
+                }
+            }
+        }
+    }
+
+    @MainActor
+    private func quickSignInSavedAccount(_ acct: SavedAccountProfile) async {
+        switchingAccountId = acct.userId
+        vm.errorMessage = nil
+        let ok = await session.switchToSavedAccount(acct, api: AppEnvironment.shared.api)
+        switchingAccountId = nil
+        if ok {
+            vm.authenticated = true
+            onGuest()
+            return
+        }
+        // Saved token expired — pre-fill their phone or email for 1-tap OTP re-verify
+        if !acct.phone.isEmpty {
+            vm.signInMethod = .phoneOtp
+            vm.useEmailOtp = false
+            applySanitizedPhoneInput(acct.phone)
+            vm.resetMessage = "Session expired for \(acct.name). Tap Send OTP Code to reconnect."
+        } else if !acct.email.isEmpty {
+            vm.signInMethod = .email
+            vm.useEmailOtp = true
+            identifier = acct.email
+            vm.resetMessage = "Session expired for \(acct.name). Tap Send Email OTP to reconnect."
+        }
+    }
+
+    private func otpInputField(placeholder: String) -> some View {
+        TextField(placeholder, text: $otpCode)
+            .textFieldStyle(.plain)
+            .keyboardType(.numberPad)
+            .textContentType(.oneTimeCode)
+            .autocapitalization(.none)
+            .disableAutocorrection(true)
+            .padding(.horizontal, 14)
+            .frame(height: 46)
+            .background(LipslayPalette.surface2)
+            .clipShape(RoundedRectangle(cornerRadius: Radius.xs))
+            .onChange(of: otpCode) { _, rawVal in
+                let digits = String(rawVal.filter(\.isNumber).prefix(6))
+                if digits != rawVal {
+                    otpCode = digits
+                }
+                if digits.count == 6 && !vm.isBusy {
+                    submit()
+                }
+            }
     }
 
     private var passwordInputRow: some View {
@@ -348,6 +536,7 @@ struct LoginView: View {
                 } else {
                     SecureField("Password", text: $password)
                         .textFieldStyle(.plain)
+                        .textContentType(vm.isRegister ? .newPassword : .password)
                         .padding(.horizontal, 14)
                         .frame(height: 46)
                         .background(LipslayPalette.surface2)
@@ -400,7 +589,10 @@ struct LoginView: View {
         HStack(spacing: 8) {
             Menu {
                 ForEach(CountryCode.all, id: \.dial) { c in
-                    Button("\(c.flag) \(c.name) (\(c.dial))") { selectedCountry = c }
+                    Button("\(c.flag) \(c.name) (\(c.dial))") {
+                        selectedCountry = c
+                        number = AuthViewModel.sanitizeLocalPhoneDigits(number, dialCode: c.dial)
+                    }
                 }
             } label: {
                 HStack(spacing: 4) {
@@ -415,15 +607,53 @@ struct LoginView: View {
                 .clipShape(RoundedRectangle(cornerRadius: Radius.xs))
             }
             .accessibilityLabel("Country code \(selectedCountry.name) \(selectedCountry.dial)")
-            field("Mobile number", text: $number, keyboard: .phonePad)
+
+            TextField("Mobile number (e.g. 50 123 4567)", text: $number)
+                .textFieldStyle(.plain)
+                .keyboardType(.phonePad)
+                .textContentType(.telephoneNumber)
+                .autocapitalization(.none)
+                .disableAutocorrection(true)
+                .padding(.horizontal, 14)
+                .frame(height: 46)
+                .background(LipslayPalette.surface2)
+                .clipShape(RoundedRectangle(cornerRadius: Radius.xs))
+                .onChange(of: number) { _, newValue in
+                    applySanitizedPhoneInput(newValue)
+                }
         }
     }
 
-    private func field(_ placeholder: String, text: Binding<String>, keyboard: UIKeyboardType = .default) -> some View {
+    private func applySanitizedPhoneInput(_ raw: String) {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Auto-switch country picker if user pasted/autofilled an explicit `+CC...` or `00CC...` number
+        if trimmed.hasPrefix("+") || trimmed.hasPrefix("00") {
+            let plusForm = trimmed.hasPrefix("+") ? trimmed : "+" + String(trimmed.dropFirst(2))
+            if let matchedCountry = CountryCode.all
+                .sorted(by: { $0.dial.count > $1.dial.count })
+                .first(where: { plusForm.hasPrefix($0.dial) && (plusForm.filter(\.isNumber).count - $0.dial.filter(\.isNumber).count) >= 7 }) {
+                if selectedCountry.dial != matchedCountry.dial {
+                    selectedCountry = matchedCountry
+                }
+            }
+        }
+        let cleaned = AuthViewModel.sanitizeLocalPhoneDigits(trimmed, dialCode: selectedCountry.dial)
+        if cleaned != number {
+            number = cleaned
+        }
+    }
+
+    private func field(
+        _ placeholder: String,
+        text: Binding<String>,
+        keyboard: UIKeyboardType = .default,
+        contentType: UITextContentType? = nil
+    ) -> some View {
         TextField(placeholder, text: text)
             .textFieldStyle(.plain)
             .keyboardType(keyboard)
-            .autocapitalization(.none)
+            .textContentType(contentType)
+            .autocapitalization(contentType == .name ? .words : .none)
             .disableAutocorrection(true)
             .padding(.horizontal, 14)
             .frame(height: 46)
@@ -435,20 +665,24 @@ struct LoginView: View {
         if vm.isBusy { return "Please wait…" }
         if vm.forgot && vm.resetStep == 2 { return "Reset password" }
         if vm.forgot { return "Send code" }
-        if vm.isRegister { return "Create Account" }
-        if vm.signInMethod == .phoneOtp {
-            return vm.otpSent ? "Verify OTP & Sign In" : "Send OTP Code"
+        if isMobileOtpActive {
+            if vm.otpSent {
+                return vm.isRegister ? "Verify OTP & Create Account" : "Verify OTP & Sign In"
+            }
+            return vm.isRegister ? "Send OTP to Create Account" : "Send OTP Code"
         }
-        if vm.signInMethod == .email && vm.useEmailOtp {
-            return vm.emailOtpSent ? "Verify Email Code & Sign In" : "Send Email OTP"
+        if isEmailOtpActive {
+            if vm.emailOtpSent {
+                return vm.isRegister ? "Verify Email & Create Account" : "Verify Email Code & Sign In"
+            }
+            return vm.isRegister ? "Send Email OTP to Sign Up" : "Send Email OTP"
         }
-        return "Sign In"
+        return vm.isRegister ? "Create Account" : "Sign In"
     }
 
     private func resolvedE164() -> String {
-        let clean = number.trimmingCharacters(in: .whitespacesAndNewlines)
-        let localNum = String(clean.drop(while: { $0 == "0" }))
-        return clean.hasPrefix("+") ? clean : (selectedCountry.dial + localNum)
+        let sanitized = AuthViewModel.sanitizeLocalPhoneDigits(number, dialCode: selectedCountry.dial)
+        return selectedCountry.dial + sanitized
     }
 
     private func submit() {
@@ -458,6 +692,56 @@ struct LoginView: View {
                 else { await vm.resetPassword(email: identifier, code: number, newPassword: password) }
                 return
             }
+
+            if isMobileOtpActive {
+                if vm.isRegister && name.trimmingCharacters(in: .whitespacesAndNewlines).count < 2 {
+                    vm.errorMessage = "Please enter your full name."
+                    return
+                }
+                let e164 = resolvedE164()
+                if !vm.otpSent {
+                    let sentOrAutoLoggedIn = await vm.sendPhoneOtp(
+                        numberE164: e164,
+                        name: name,
+                        emailFallback: fallbackEmail,
+                        referralCode: referralCode
+                    )
+                    if sentOrAutoLoggedIn && vm.authenticated {
+                        onGuest()
+                    }
+                } else {
+                    let ok = await vm.verifyPhoneOtp(
+                        numberE164: e164,
+                        code: otpCode,
+                        name: name,
+                        email: fallbackEmail,
+                        referralCode: referralCode
+                    )
+                    if ok { onGuest() }
+                }
+                return
+            }
+
+            if isEmailOtpActive {
+                if vm.isRegister && name.trimmingCharacters(in: .whitespacesAndNewlines).count < 2 {
+                    vm.errorMessage = "Please enter your full name."
+                    return
+                }
+                if !vm.emailOtpSent {
+                    _ = await vm.sendEmailOtp(email: identifier, name: name, referralCode: referralCode)
+                } else {
+                    let ok = await vm.verifyEmailOtp(
+                        email: identifier,
+                        code: otpCode,
+                        name: name,
+                        referralCode: referralCode
+                    )
+                    if ok { onGuest() }
+                }
+                return
+            }
+
+            // Password mode (Sign Up or Sign In)
             if vm.isRegister {
                 let e164 = resolvedE164()
                 let ok = await vm.signup(
@@ -471,27 +755,12 @@ struct LoginView: View {
                     BiometricService.shared.saveCredentials(username: identifier, password: password)
                     onGuest()
                 }
-            } else if vm.signInMethod == .phoneOtp {
-                let e164 = resolvedE164()
-                if !vm.otpSent {
-                    _ = await vm.sendPhoneOtp(numberE164: e164)
-                } else {
-                    let ok = await vm.verifyPhoneOtp(numberE164: e164, code: otpCode, referralCode: referralCode)
-                    if ok { onGuest() }
-                }
             } else if vm.signInMethod == .phone {
                 let e164 = resolvedE164()
                 let ok = await vm.login(username: e164, password: password, numberE164: e164)
                 if ok {
                     BiometricService.shared.saveCredentials(username: e164, password: password)
                     onGuest()
-                }
-            } else if vm.signInMethod == .email && vm.useEmailOtp {
-                if !vm.emailOtpSent {
-                    _ = await vm.sendEmailOtp(email: identifier)
-                } else {
-                    let ok = await vm.verifyEmailOtp(email: identifier, code: otpCode, referralCode: referralCode)
-                    if ok { onGuest() }
                 }
             } else {
                 let ok = await vm.login(username: identifier, password: password)
@@ -552,7 +821,6 @@ struct LoginView: View {
 
     @MainActor
     private func signInWithGoogle() async {
-        // v1.4.96 parity: strictly native in-app Google Sign-In for Customer App (no external browser redirect).
         if GoogleSignInService.hasValidIOSClientID,
            let presenter = StripeService.topViewController() {
             do {
@@ -564,11 +832,19 @@ struct LoginView: View {
                 }
                 return
             } catch {
-                vm.errorMessage = "Google Sign-In cancelled or unavailable. Try Email/Phone OTP above."
-                return
+                let nsErr = error as NSError
+                // GIDSignInErrorCode.canceled == -5
+                if nsErr.code == -5 {
+                    return
+                }
             }
         }
-        vm.errorMessage = "Native Google Sign-In is unavailable on this build. Use Sign in with Apple or Phone/Email OTP above."
+        // In-app ASWebAuthenticationSession + /auth/google/mobile-poll (zero external browser bounce)
+        let ok = await vm.startWebGoogleFallback(referralCode: referralCode)
+        if ok {
+            BiometricService.shared.recordLoginOrActivity()
+            onGuest()
+        }
     }
 }
 

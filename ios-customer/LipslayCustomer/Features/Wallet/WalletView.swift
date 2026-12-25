@@ -37,6 +37,60 @@ struct WalletView: View {
         ScrollView {
             VStack(spacing: 16) {
                 LipslayBackBar(title: "Lipslay Wallet")
+                if let giftEntry = vm.unseenGiftBannerEntry {
+                    HStack(spacing: 12) {
+                        ZStack {
+                            Circle()
+                                .fill(LipslayPalette.luxeGold.opacity(0.22))
+                                .frame(width: 40, height: 40)
+                            Image(systemName: "gift.fill")
+                                .font(.system(size: 18, weight: .bold))
+                                .foregroundColor(LipslayPalette.offerPriceGold)
+                        }
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("New Gift Credit Added!")
+                                .font(.system(size: 13.5, weight: .bold))
+                                .foregroundColor(LipslayPalette.ink)
+                            Text("+\(giftEntry.currency) \(Money.format(giftEntry.amount)) • \(giftEntry.reference ?? "Lipslay Gift Wallet")")
+                                .font(.caption)
+                                .foregroundColor(LipslayPalette.mute)
+                                .lineLimit(1)
+                        }
+                        Spacer()
+                        Button {
+                            selectedReceiptEntry = giftEntry
+                            vm.dismissUnseenGiftBanner()
+                        } label: {
+                            Text("Receipt")
+                                .font(.caption.weight(.bold))
+                                .foregroundColor(LipslayPalette.atelierOnGold)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(LipslayGradients.champagneGold)
+                                .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            vm.dismissUnseenGiftBanner()
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.caption2.weight(.bold))
+                                .foregroundColor(LipslayPalette.mute)
+                                .frame(width: 26, height: 26)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Dismiss gift credit banner")
+                    }
+                    .padding(12)
+                    .background(LipslayPalette.surface2)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: Radius.md, style: .continuous)
+                            .stroke(LipslayPalette.luxeGold.opacity(0.45), lineWidth: 1)
+                    )
+                    .clipShape(RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
+                    .padding(.horizontal, 20)
+                }
                 balanceCard
                 loyaltyGemBar
                 savedCardsSection

@@ -31,6 +31,10 @@ final class PushService: NSObject, UNUserNotificationCenterDelegate, MessagingDe
             }
     }
 
+    func configureDelegateOnly() {
+        UNUserNotificationCenter.current().delegate = self
+    }
+
     func requestAuthorization() {
         UNUserNotificationCenter.current().delegate = self
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .badge, .sound]) { _, _ in
@@ -41,6 +45,19 @@ final class PushService: NSObject, UNUserNotificationCenterDelegate, MessagingDe
         DispatchQueue.main.async {
             UIApplication.shared.registerForRemoteNotifications()
         }
+    }
+
+    @MainActor
+    func requestAuthorizationAsync() async -> Bool {
+        UNUserNotificationCenter.current().delegate = self
+        let settings = await UNUserNotificationCenter.current().notificationSettings()
+        if settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional {
+            UIApplication.shared.registerForRemoteNotifications()
+            return true
+        }
+        let granted = (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .badge, .sound])) ?? false
+        UIApplication.shared.registerForRemoteNotifications()
+        return granted
     }
 
     func requestAuthorizationOnly() {

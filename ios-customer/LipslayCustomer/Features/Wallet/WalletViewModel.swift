@@ -68,6 +68,7 @@ final class WalletViewModel: ObservableObject {
     @Published var isLoading = false
     @Published var error: String?
     @Published var successMessage: String?
+    @Published var unseenGiftBannerEntry: WalletLedgerEntry? = nil
 
     var hasMoreStatement: Bool {
         statementPage < statementLastPage
@@ -113,6 +114,7 @@ final class WalletViewModel: ObservableObject {
             pendingEscrowBalance = 0
             loyaltyPoints = 0
             savedCards = []
+            unseenGiftBannerEntry = nil
             error = nil
             return
         }
@@ -299,6 +301,7 @@ final class WalletViewModel: ObservableObject {
                     statementPage = parsed.page
                     statementLastPage = max(1, parsed.lastPage)
                     statementTotal = parsed.total
+                    evaluateUnseenGiftLedgerBanner(entries: parsed.entries)
                 }
                 if !parsed.entries.isEmpty {
                     break
@@ -373,6 +376,57 @@ final class WalletViewModel: ObservableObject {
             lastPage: max(page, lastPage),
             total: total
         )
+    }
+
+    // MARK: - 1-Time Gift Credit Ledger Dedup (`last_seen_gift_ledger_id` — `LOCK-202`)
+
+    private var lastSeenGiftKey: String {
+        let uid = max(0, SessionStore.shared.userId)
+        return "wallet_last_seen_gift_ledger_id_u_\(uid)"
+    }
+
+    private func evaluateUnseenGiftLedgerBanner(entries: [WalletLedgerEntry]) {
+        guard SessionStore.shared.isLoggedIn, SessionStore.shared.userId > 0 else {
+            unseenGiftBannerEntry = nil
+            return
+        }
+        guard let newestGift = entries.first(where: { entry in
+            guard entry.isCredit, entry.amount > 0 else { return false }
+            let haystack = "\(entry.reference ?? "") \(entry.descriptionText)".lowercased()
+            return haystack.contains("gift")
+                || haystack.contains("promo")
+                || haystack.contains("bonus")
+                || haystack.contains("reward")
+                || haystack.contains("complimentary")
+        }) else {
+            return
+        }
+
+        let ud = UserDefaults.standard
+        let savedId = ud.string(forKey: lastSeenGiftKey) ?? ""
+        let candidateId = newestGift.transactionId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !candidateId.isEmpty else { return }
+
+        if savedId == candidateId {
+            return
+        }
+        if let savedInt = Int64(savedId), let candInt = Int64(candidateId), candInt <= savedInt {
+            return
+        }
+
+        // Persist immediately so this gift ledger entry is surfaced at most once (`LOCK-202` dedup)
+        ud.set(candidateId, forKey: lastSeenGiftKey)
+        unseenGiftBannerEntry = newestGift
+    }
+
+    func dismissUnseenGiftBanner() {
+        if let entry = unseenGiftBannerEntry {
+            let candidateId = entry.transactionId.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !candidateId.isEmpty {
+                UserDefaults.standard.set(candidateId, forKey: lastSeenGiftKey)
+            }
+        }
+        unseenGiftBannerEntry = nil
     }
 
     // MARK: - Top-Up Creation (`/account/wallet/topup` -> `/wallet/topup` -> `/v1/universal/rewards/recharge`)

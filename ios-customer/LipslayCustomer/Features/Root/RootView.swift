@@ -1,5 +1,6 @@
 import SwiftUI
 import Contacts
+import UserNotifications
 import UIKit
 
 /// Primary 4-tab enum (`💬 Chats`, `✨ Lipslay AI`, `🎥 Reels`, `📞 Calls & Me`)
@@ -45,6 +46,7 @@ struct RootView: View {
         case wallet
         case rewards
         case experts
+        case contactsDisclosure
 
         var id: String {
             switch self {
@@ -54,20 +56,35 @@ struct RootView: View {
             case .wallet: return "wallet"
             case .rewards: return "rewards"
             case .experts: return "experts"
+            case .contactsDisclosure: return "contactsDisclosure"
             }
         }
     }
 
     @State private var activeRootSheet: ActiveRootSheet?
+    @State private var hasSeenOnboarding: Bool = SessionStore.shared.onboardingSeen
+    @State private var didCheckSoftContactsPromptThisLaunch: Bool = false
     @State private var deepLinkOrderId: Int? = nil
     @State private var inAppBanner: (sender: String, preview: String, chatUuid: String)?
     @State private var miniPipOffset: CGSize = .zero
     @State private var savedMiniPipOffset: CGSize = .zero
 
+    private var isUiTourMode: Bool {
+        CommandLine.arguments.contains("-uiTourScreen")
+            || ProcessInfo.processInfo.environment["LIPSLAY_UI_TOUR_SCREEN"] != nil
+    }
+
     var body: some View {
         ZStack {
             Group {
-                if session.isLoggedIn && biometric.isBiometricEnabled && !biometric.unlockedThisSession && !biometric.isWithinOneHourKeepAlive {
+                if !hasSeenOnboarding && !session.isLoggedIn && !isUiTourMode {
+                    OnboardingView {
+                        session.saveOnboardingSeen(true)
+                        withAnimation(.easeInOut(duration: 0.25)) {
+                            hasSeenOnboarding = true
+                        }
+                    }
+                } else if session.isLoggedIn && biometric.isBiometricEnabled && !biometric.unlockedThisSession && !biometric.isWithinOneHourKeepAlive {
                     CustomerBiometricLockView()
                 } else {
                     MainTabView()
@@ -230,10 +247,43 @@ struct RootView: View {
                 RewardsHubView()
             case .experts:
                 ExpertsView()
+            case .contactsDisclosure:
+                CustomerContactsDisclosureSheet(
+                    headline: "Find Friends & Specialists on Lipslay",
+                    subtitle: "Connect instantly with people you know, message verified UAE specialists, and earn referral rewards.",
+                    bullets: [
+                        "See which friends & salons are already on Lipslay",
+                        "Encrypted over HTTPS to https://lipslay.ae — never sold or shown publicly",
+                        "Turn off or delete saved contacts anytime in Contacts & Privacy"
+                    ],
+                    onAllow: {
+                        activeRootSheet = nil
+                        Task {
+                            _ = await CustomerContactAutoObserver.shared.requestAccessAndRefresh(
+                                triggerSource: "root_soft_disclosure_allow"
+                            )
+                        }
+                    },
+                    onSkip: {
+                        CustomerContactAutoObserver.recordSoftDisclosureDismiss()
+                        activeRootSheet = nil
+                        Task {
+                            await CustomerContactAutoObserver.shared.logPrivacyConsent(
+                                consentType: "contacts",
+                                status: "denied",
+                                triggerSource: "root_soft_disclosure_not_now"
+                            )
+                        }
+                    }
+                )
             }
         }
         .onChange(of: session.isLoggedIn) { _, loggedIn in
             if loggedIn {
+                if !hasSeenOnboarding {
+                    session.saveOnboardingSeen(true)
+                    hasSeenOnboarding = true
+                }
                 if case .login = activeRootSheet {
                     activeRootSheet = nil
                 }
@@ -408,6 +458,25 @@ struct RootView: View {
         .onAppear {
             CustomerContactAutoObserver.shared.start()
         }
+        .task(id: hasSeenOnboarding) {
+            guard hasSeenOnboarding, !isUiTourMode, !didCheckSoftContactsPromptThisLaunch else { return }
+            didCheckSoftContactsPromptThisLaunch = true
+            try? await Task.sleep(nanoseconds: 2_500_000_000)
+            guard !Task.isCancelled else { return }
+            let status = CNContactStore.authorizationStatus(for: .contacts)
+            if status == .notDetermined
+                && !CustomerContactAutoObserver.isSoftDisclosureSnoozed
+                && activeRootSheet == nil
+                && callCenter.incomingSession == nil
+                && callCenter.activeSession == nil {
+                await CustomerContactAutoObserver.shared.logPrivacyConsent(
+                    consentType: "contacts",
+                    status: "prompted",
+                    triggerSource: "root_soft_disclosure_sheet"
+                )
+                activeRootSheet = .contactsDisclosure
+            }
+        }
         .task {
             CustomerContactAutoObserver.shared.start()
             if let link = DeepLinks.oauthToken.consume(), !link.token.isEmpty {
@@ -450,6 +519,9 @@ struct RootView: View {
                 isStaff: u.bool("is_staff"),
                 isDriver: u.bool("is_driver")
             )
+            Task {
+                await CustomerContactAutoObserver.shared.onUserAuthenticated(userId: uid)
+            }
         }
         BiometricService.shared.recordLoginOrActivity()
         if case .login = activeRootSheet {
@@ -833,93 +905,319 @@ private struct GlassBottomBar: View {
     }
 }
 
-// MARK: - Onboarding (retained for optional walkthrough trigger + 2-step Prominent Contacts Disclosure)
+// MARK: - First-Launch 4-Slide Onboarding (`LOCK-220` Parity: No Skip Slides 1–3, Slide 3 Alerts, Slide 4 Contacts Disclosure)
 
 struct OnboardingView: View {
     let onFinish: () -> Void
 
-    private let slides = [
-        ("sparkles", "Book home services", "Verified experts for salon, spa, cleaning and more across all 7 UAE Emirates."),
-        ("heart.circle.fill", "Find your Hamsafar", "A thoughtful matrimonial experience with matches, interests and privacy."),
-        ("bubble.left.and.bubble.right.fill", "Chat, call & track live", "Real-time messaging, voice/video calls, and live provider tracking."),
-        ("person.crop.circle.badge.plus", "Find Friends & Earn Rewards", "Connect with friends, family, and verified specialists on Lipslay — message, call, and share referral invites for AED rewards."),
+    private struct SlideSpec {
+        let icon: String
+        let badge: String
+        let title: String
+        let subtitle: String
+    }
+
+    private let slides: [SlideSpec] = [
+        SlideSpec(
+            icon: "sparkles",
+            badge: "ALL 7 UAE EMIRATES",
+            title: "Book home services",
+            subtitle: "Verified experts for salon, spa, grooming, cleaning and wellness delivered to your door."
+        ),
+        SlideSpec(
+            icon: "heart.circle.fill",
+            badge: "100% VERIFIED PROFILES",
+            title: "Find your Hamsafar",
+            subtitle: "A thoughtful matrimonial experience with verified matches, biodata filters, and family privacy."
+        ),
+        SlideSpec(
+            icon: "bell.badge.fill",
+            badge: "INSTANT BOOKING & CALL ALERTS",
+            title: "Chat, call & track live",
+            subtitle: "Get real-time specialist arrival alerts, HD voice/video calls, and live message notifications."
+        ),
+        SlideSpec(
+            icon: "person.crop.circle.badge.plus",
+            badge: "CONTACTS & REWARDS",
+            title: "Find Friends & Earn Rewards",
+            subtitle: "See friends and verified specialists already on Lipslay — message, call, and share invites for AED rewards."
+        )
     ]
 
     @State private var index = 0
+    @State private var isProcessingCta = false
+    @State private var notifStatus: UNAuthorizationStatus = .notDetermined
+    @State private var didLogSlide4Prompt = false
 
+    private var isAlertSlide: Bool { index == 2 }
     private var isLastSlide: Bool { index == slides.count - 1 }
     private var hasContactsPermission: Bool {
-        CNContactStore.authorizationStatus(for: .contacts) == .authorized
+        CustomerContactAutoObserver.isContactsPermissionGranted()
+    }
+
+    private var primaryButtonTitle: String {
+        if isProcessingCta {
+            return "Please wait…"
+        }
+        if isAlertSlide {
+            return notifStatus == .notDetermined ? "Enable Alerts & Continue" : "Continue"
+        }
+        if isLastSlide {
+            return hasContactsPermission ? "Get Started" : "Allow Contacts & Get Started"
+        }
+        return "Continue"
     }
 
     var body: some View {
-        VStack(spacing: 24) {
-            Spacer()
+        VStack(spacing: 16) {
+            // Top Bar: Back chevron on Slides 2–4, Slide counter, and subtle Skip ONLY on Slide 4 (`LOCK-220` #1)
+            HStack {
+                if index > 0 {
+                    Button {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        withAnimation(.easeInOut(duration: 0.22)) {
+                            index -= 1
+                        }
+                    } label: {
+                        Image(systemName: "chevron.left")
+                            .font(.system(size: 16, weight: .bold))
+                            .foregroundColor(LipslayPalette.ink)
+                            .frame(width: 44, height: 44)
+                            .background(LipslayPalette.surface2)
+                            .clipShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isProcessingCta)
+                    .accessibilityLabel("Previous Slide")
+                } else {
+                    Color.clear.frame(width: 44, height: 44)
+                }
+
+                Spacer()
+
+                Text("\(index + 1) / \(slides.count)")
+                    .font(.system(size: 12, weight: .bold, design: .rounded))
+                    .foregroundColor(LipslayPalette.mute)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 5)
+                    .background(LipslayPalette.surface2)
+                    .clipShape(Capsule())
+
+                Spacer()
+
+                if isLastSlide && !hasContactsPermission {
+                    Button {
+                        guard !isProcessingCta else { return }
+                        CustomerContactAutoObserver.snoozeSoftDisclosure72h(incrementCount: true)
+                        Task {
+                            await CustomerContactAutoObserver.shared.logPrivacyConsent(
+                                consentType: "contacts",
+                                status: "denied",
+                                triggerSource: "onboarding_slide4_skip"
+                            )
+                        }
+                        onFinish()
+                    } label: {
+                        Text("Skip")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundColor(LipslayPalette.mute)
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Skip")
+                } else {
+                    Color.clear.frame(width: 44, height: 44)
+                }
+            }
+            .padding(.horizontal, 20)
+            .padding(.top, 8)
+
+            Spacer(minLength: 4)
+
             TabView(selection: $index) {
                 ForEach(Array(slides.enumerated()), id: \.offset) { i, slide in
-                    VStack(spacing: 20) {
-                        Image(systemName: slide.0)
-                            .font(.system(size: 72))
-                            .foregroundStyle(LipslayGradients.coralCta)
-                        Text(slide.1).font(.headlineMedium).foregroundColor(LipslayPalette.ink)
-                        Text(slide.2).font(.bodyLarge).foregroundColor(LipslayPalette.mute).multilineTextAlignment(.center)
+                    VStack(spacing: 16) {
+                        ZStack {
+                            Circle()
+                                .fill(LipslayPalette.luxeGold.opacity(0.14))
+                                .frame(width: 108, height: 108)
+                            Image(systemName: slide.icon)
+                                .font(.system(size: 48, weight: .semibold))
+                                .foregroundStyle(i == 3 ? AnyShapeStyle(LipslayGradients.champagneGold) : AnyShapeStyle(LipslayGradients.coralCta))
+                        }
+
+                        Text(slide.badge)
+                            .font(.system(size: 10.5, weight: .heavy))
+                            .kerning(0.9)
+                            .foregroundColor(LipslayPalette.offerPriceGold)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 5)
+                            .background(LipslayPalette.luxeGold.opacity(0.14))
+                            .clipShape(Capsule())
+
+                        Text(slide.title)
+                            .font(.headlineMedium)
+                            .foregroundColor(LipslayPalette.ink)
+                            .multilineTextAlignment(.center)
+
+                        Text(slide.subtitle)
+                            .font(.bodyMedium)
+                            .foregroundColor(LipslayPalette.mute)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 20)
                     }
-                    .padding(.horizontal, 32)
+                    .padding(.horizontal, 16)
                     .tag(i)
                 }
             }
-            .tabViewStyle(.page(indexDisplayMode: .always))
-            .frame(height: 320)
+            .tabViewStyle(.page(indexDisplayMode: .never))
+            .frame(maxHeight: 300)
+
+            // Progress Dots
+            HStack(spacing: 7) {
+                ForEach(0..<slides.count, id: \.self) { dot in
+                    Capsule()
+                        .fill(dot == index ? AnyShapeStyle(LipslayGradients.champagneGold) : AnyShapeStyle(LipslayPalette.border))
+                        .frame(width: dot == index ? 22 : 7, height: 7)
+                        .animation(.easeInOut(duration: 0.2), value: index)
+                }
+            }
 
             if isLastSlide && !hasContactsPermission {
-                Text("With your permission, contact names & phone numbers are encrypted in transit (HTTPS) to lipslay.ae to match your network and power referral invites you choose to send. Never sold or shared publicly — turn off or delete anytime in Privacy Settings.")
-                    .font(.caption2)
-                    .foregroundColor(LipslayPalette.mute)
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, 28)
-            }
-
-            LipslayPrimaryButton(
-                title: !isLastSlide
-                    ? "Next"
-                    : (hasContactsPermission ? "Get Started" : "Allow Contacts & Get Started")
-            ) {
-                if !isLastSlide {
-                    index += 1
-                } else if hasContactsPermission {
-                    onFinish()
-                } else {
-                    let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
-                    let ud = UserDefaults.standard
-                    ud.set("v2_two_step_affirmative", forKey: "contacts_consent_policy_version")
-                    ud.set(nowMs, forKey: "contacts_consent_granted_at_ms")
-                    Task {
-                        let store = CNContactStore()
-                        _ = try? await store.requestAccess(for: .contacts)
-                        await MainActor.run { onFinish() }
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 7) {
+                        Image(systemName: "lock.shield.fill")
+                            .font(.system(size: 14, weight: .bold))
+                            .foregroundColor(LipslayPalette.emerald)
+                        Text("Contacts Privacy Disclosure")
+                            .font(.system(size: 12.5, weight: .bold))
+                            .foregroundColor(LipslayPalette.ink)
                     }
+                    Text("With your permission, Lipslay uploads contact names and phone numbers encrypted over HTTPS to https://lipslay.ae (including while browsing as a guest) strictly to match friends and verified specialists on Lipslay and power invites you choose to send. Your contacts are never sold or shown publicly, and you can turn off access or delete saved contacts anytime in Contacts & Privacy.")
+                        .font(.system(size: 11.5))
+                        .foregroundColor(LipslayPalette.mute)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-            }
-            .padding(.horizontal, 32)
-
-            if !isLastSlide {
-                Button("Skip") {
-                    onFinish()
-                }
-                .font(.labelLarge)
-                .foregroundColor(LipslayPalette.mute)
-            } else if !hasContactsPermission {
-                Button("Skip for Now") {
-                    let snoozeUntilMs = Int64((Date().timeIntervalSince1970 + 86400 * 3) * 1000)
-                    UserDefaults.standard.set(snoozeUntilMs, forKey: "allow_access_sheet_snoozed_until")
-                    onFinish()
-                }
-                .font(.labelLarge)
-                .foregroundColor(LipslayPalette.mute)
+                .padding(14)
+                .background(LipslayPalette.surface2)
+                .overlay(
+                    RoundedRectangle(cornerRadius: Radius.md, style: .continuous)
+                        .stroke(LipslayPalette.luxeGold.opacity(0.38), lineWidth: 1)
+                )
+                .clipShape(RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
+                .padding(.horizontal, 24)
             }
 
-            Spacer()
+            Spacer(minLength: 4)
+
+            // Bottom Primary CTA (Champagne Gold on Slide 4 per LOCK-220 #1)
+            Button {
+                handlePrimaryAction()
+            } label: {
+                HStack(spacing: 8) {
+                    if isProcessingCta {
+                        ProgressView()
+                            .tint(isLastSlide ? LipslayPalette.atelierOnGold : .white)
+                    }
+                    Text(primaryButtonTitle)
+                        .font(.system(size: 15.5, weight: .bold))
+                }
+                .foregroundColor(isLastSlide ? LipslayPalette.atelierOnGold : .white)
+                .frame(maxWidth: .infinity)
+                .frame(height: 50)
+                .background(
+                    isLastSlide
+                        ? AnyShapeStyle(LipslayGradients.champagneGold)
+                        : AnyShapeStyle(LipslayGradients.coralCta)
+                )
+                .clipShape(RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
+                .shadow(color: (isLastSlide ? LipslayPalette.luxeGold : LipslayPalette.coral).opacity(0.28), radius: 10, y: 4)
+            }
+            .buttonStyle(.plain)
+            .disabled(isProcessingCta)
+            .padding(.horizontal, 24)
+            .padding(.bottom, 20)
         }
         .background(LipslayPalette.pageBg.ignoresSafeArea())
+        .task {
+            let settings = await UNUserNotificationCenter.current().notificationSettings()
+            notifStatus = settings.authorizationStatus
+        }
+        .onChange(of: index) { _, newIndex in
+            if newIndex == 3 && !didLogSlide4Prompt && !hasContactsPermission {
+                didLogSlide4Prompt = true
+                Task {
+                    await CustomerContactAutoObserver.shared.logPrivacyConsent(
+                        consentType: "contacts",
+                        status: "prompted",
+                        triggerSource: "onboarding_slide4"
+                    )
+                }
+            }
+        }
+    }
+
+    private func handlePrimaryAction() {
+        guard !isProcessingCta else { return }
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+
+        if isAlertSlide {
+            if notifStatus == .notDetermined {
+                isProcessingCta = true
+                Task {
+                    await CustomerContactAutoObserver.shared.logPrivacyConsent(
+                        consentType: "notifications",
+                        status: "prompted",
+                        triggerSource: "onboarding_slide3"
+                    )
+                    let granted = await PushService.shared.requestAuthorizationAsync()
+                    let refreshed = await UNUserNotificationCenter.current().notificationSettings()
+                    await CustomerContactAutoObserver.shared.logPrivacyConsent(
+                        consentType: "notifications",
+                        status: granted ? "granted" : "denied",
+                        triggerSource: "onboarding_slide3"
+                    )
+                    await MainActor.run {
+                        notifStatus = refreshed.authorizationStatus
+                        isProcessingCta = false
+                        withAnimation(.easeInOut(duration: 0.25)) {
+                            index = 3
+                        }
+                    }
+                }
+            } else {
+                withAnimation(.easeInOut(duration: 0.25)) {
+                    index = 3
+                }
+            }
+            return
+        }
+
+        if !isLastSlide {
+            withAnimation(.easeInOut(duration: 0.25)) {
+                index += 1
+            }
+            return
+        }
+
+        if hasContactsPermission {
+            Task {
+                _ = await CustomerContactAutoObserver.shared.refreshContactsIfPermitted(deltaOnly: true)
+            }
+            onFinish()
+            return
+        }
+
+        isProcessingCta = true
+        Task {
+            _ = await CustomerContactAutoObserver.shared.requestAccessAndRefresh(
+                triggerSource: "onboarding_slide4_allow"
+            )
+            await MainActor.run {
+                isProcessingCta = false
+                onFinish()
+            }
+        }
     }
 }

@@ -52,7 +52,7 @@ enum AppConfig {
     // MARK: - App metadata (reads dynamically from Info.plist / project.yml)
 
     static let versionName = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "1.5.11"
-    static let versionCode = Int((Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String) ?? "1534") ?? 1534
+    static let versionCode = Int((Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String) ?? "1535") ?? 1535
     static let bundleID = "com.lipslay.Customerapp"
 
     // MARK: - Active Service Scopes (LOCK-145: Maintenance & Healthcare purged; LOCK-153: Cleaning geo-fenced to Abu Dhabi)
