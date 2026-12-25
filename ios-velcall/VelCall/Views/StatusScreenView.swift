@@ -708,7 +708,7 @@ public struct StatusFullscreenViewer: View {
                 if let url = slide.mediaUrl {
                     TurboCachedImage(
                         urlString: url,
-                        placeholder: Image(systemName: "photo")
+                        placeholder: { Image(systemName: "photo").foregroundColor(.white.opacity(0.5)) }
                     )
                     .scaledToFit()
                 }

@@ -140,12 +140,7 @@ private struct ThreadInlineRichContentView: View {
         if searchHighlight.isEmpty {
             Text(text)
         } else {
-            let parts = highlightParts(text: text, query: searchHighlight)
-            if parts.isEmpty {
-                Text(text)
-            } else {
-                Text(parts)
-            }
+            highlightParts(text: text, query: searchHighlight)
         }
     }
     

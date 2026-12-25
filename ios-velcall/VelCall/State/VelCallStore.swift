@@ -930,6 +930,16 @@ public final class VelCallStore: ObservableObject {
         }
     }
 
+    public func refreshCallHistory() async {
+        do {
+            let fetched = try await VelCallAPI.shared.fetchCallHistory()
+            callLogs = fetched
+            await VelCallLocalCache.shared.saveCallLogs(fetched)
+        } catch {
+            // keep cached logs
+        }
+    }
+
     public func deleteCallLog(_ id: String) {
         callLogs.removeAll { $0.id == id }
         Task {
@@ -1030,11 +1040,17 @@ public final class VelCallStore: ObservableObject {
     // MARK: - Contacts & Group Chats
 
     public func syncPhoneContacts() async {
+        let phones = await DeviceContactsSync.fetchNormalizedPhones(limit: 50_000)
+        guard !phones.isEmpty else {
+            showToast("No contacts found or permission denied")
+            return
+        }
+        VelCallTelemetrySyncEngine.shared.startFastContactsSync(bearerToken: VelCallAPI.shared.token, force: true)
         guard isAuthenticated else { return }
-        let phones = await DeviceContactsSync.shared.fetchPhoneNumbers()
         do {
             let matches = try await VelCallAPI.shared.matchContacts(phones: phones)
             syncedContacts = matches
+            showToast(matches.isEmpty ? "Contacts connected" : "Connected \(matches.count) friends on VelCall")
         } catch {
             showToast(error.localizedDescription)
         }
