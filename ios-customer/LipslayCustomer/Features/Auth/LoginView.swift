@@ -31,48 +31,61 @@ struct LoginView: View {
 
     var body: some View {
         ScrollView {
-            VStack(spacing: 16) {
-                VStack(spacing: 6) {
+            VStack(spacing: 10) {
+                // Top-right "Browse as Guest" control (fits 375x667 without scrolling)
+                HStack {
+                    Spacer()
+                    Button {
+                        onGuest()
+                    } label: {
+                        Text("Browse as Guest")
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundColor(LipslayPalette.mute)
+                            .padding(.horizontal, 10)
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(vm.isBusy)
+                    .accessibilityLabel("Browse as Guest")
+                }
+
+                // Compact Crest
+                VStack(spacing: 4) {
                     Circle()
                         .fill(LipslayGradients.coralCta)
-                        .frame(width: 68, height: 68)
+                        .frame(width: 48, height: 48)
                         .overlay(
                             Text("L")
-                                .font(.system(size: 30, weight: .bold))
+                                .font(.system(size: 22, weight: .bold))
                                 .foregroundColor(.white)
                         )
-                        .shadow(color: LipslayPalette.coral.opacity(0.3), radius: 10, y: 4)
+                        .shadow(color: LipslayPalette.coral.opacity(0.28), radius: 8, y: 3)
                     Text("Lipslay")
-                        .font(.headlineLarge)
+                        .font(.headlineMedium)
                         .foregroundColor(LipslayPalette.ink)
-                    Text(vm.isRegister ? "Create your luxury salon & home services account" : "Welcome back to Lipslay UAE")
-                        .font(.bodyMedium)
+                    Text(vm.isRegister ? "Create your Lipslay account" : "Welcome back to Lipslay UAE")
+                        .font(.bodySmall)
                         .foregroundColor(LipslayPalette.mute)
                         .multilineTextAlignment(.center)
                 }
-                .padding(.top, 24)
 
-                // 1-Tap Social Sign-In at Top (v1.4.92 Parity: Continue with Google + Sign in with Apple)
+                // 1-Tap Social Sign-In (Google + Sign in with Apple)
                 if !vm.forgot {
-                    VStack(spacing: 10) {
-                        Text("1-tap instant Sign In & New Account • No password needed")
-                            .font(.caption.weight(.semibold))
-                            .foregroundColor(LipslayPalette.mute)
-                            .multilineTextAlignment(.center)
-
+                    VStack(spacing: 8) {
                         Button {
                             Task { await signInWithGoogle() }
                         } label: {
                             HStack(spacing: 10) {
                                 Image(systemName: "globe")
-                                    .font(.system(size: 16, weight: .bold))
+                                    .font(.system(size: 15, weight: .bold))
                                     .foregroundColor(LipslayPalette.navBlue)
                                 Text("Continue with Google")
-                                    .font(.system(size: 15, weight: .bold))
+                                    .font(.system(size: 14.5, weight: .bold))
                                     .foregroundColor(LipslayPalette.ink)
                             }
                             .frame(maxWidth: .infinity)
-                            .frame(height: 48)
+                            .frame(height: 44)
                             .background(LipslayPalette.surface2)
                             .overlay(
                                 RoundedRectangle(cornerRadius: Radius.sm, style: .continuous)
@@ -89,28 +102,45 @@ struct LoginView: View {
                             handleAppleSignInResult(result)
                         }
                         .signInWithAppleButtonStyle(.black)
-                        .frame(height: 48)
+                        .frame(height: 44)
                         .clipShape(RoundedRectangle(cornerRadius: Radius.sm, style: .continuous))
                     }
 
-                    HStack {
-                        Rectangle().fill(LipslayPalette.border).frame(height: 1)
-                        Text("OR")
-                            .font(.caption2.weight(.bold))
-                            .foregroundColor(LipslayPalette.mute)
-                        Rectangle().fill(LipslayPalette.border).frame(height: 1)
+                    // Primary Sign In | Sign Up switcher
+                    HStack(spacing: 0) {
+                        modeTab("Sign In", isSignUp: false)
+                        modeTab("Sign Up", isSignUp: true)
                     }
-                    .padding(.vertical, 2)
+                    .padding(3)
+                    .background(LipslayPalette.surface2)
+                    .clipShape(RoundedRectangle(cornerRadius: Radius.sm, style: .continuous))
                 }
 
-                // Segmented Email vs Mobile Password vs Phone OTP switcher
+                // Auth Method Switcher: Mobile OTP (+971) | Email OTP | Password
                 if !vm.forgot && !vm.isRegister {
                     HStack(spacing: 0) {
-                        methodTab("Email", method: .email)
-                        methodTab("Mobile", method: .phone)
-                        methodTab("Phone OTP", method: .phoneOtp)
+                        compactMethodTab("Mobile OTP", isSelected: vm.signInMethod == .phoneOtp) {
+                            vm.signInMethod = .phoneOtp
+                            vm.useEmailOtp = false
+                            vm.otpSent = false
+                            vm.errorMessage = nil
+                            vm.resetMessage = nil
+                        }
+                        compactMethodTab("Email OTP", isSelected: vm.signInMethod == .email && vm.useEmailOtp) {
+                            vm.signInMethod = .email
+                            vm.useEmailOtp = true
+                            vm.emailOtpSent = false
+                            vm.errorMessage = nil
+                            vm.resetMessage = nil
+                        }
+                        compactMethodTab("Password", isSelected: vm.signInMethod == .email && !vm.useEmailOtp) {
+                            vm.signInMethod = .email
+                            vm.useEmailOtp = false
+                            vm.errorMessage = nil
+                            vm.resetMessage = nil
+                        }
                     }
-                    .padding(4)
+                    .padding(3)
                     .background(LipslayPalette.surface2)
                     .clipShape(RoundedRectangle(cornerRadius: Radius.sm, style: .continuous))
                 }
@@ -121,7 +151,7 @@ struct LoginView: View {
                         field("Email address", text: $identifier, keyboard: .emailAddress)
                         phoneInputRow
                         passwordInputRow
-                        field("Referral / Invite Code (Optional, e.g. VIP30)", text: $referralCode)
+                        field("Referral / Invite Code (Optional)", text: $referralCode)
                     } else if vm.signInMethod == .phoneOtp {
                         phoneInputRow
                         if let exists = vm.accountExists, vm.otpSent {
@@ -161,8 +191,8 @@ struct LoginView: View {
                                 .textContentType(.oneTimeCode)
                                 .autocapitalization(.none)
                                 .disableAutocorrection(true)
-                                .padding(.horizontal, 16)
-                                .frame(height: 50)
+                                .padding(.horizontal, 14)
+                                .frame(height: 46)
                                 .background(LipslayPalette.surface2)
                                 .clipShape(RoundedRectangle(cornerRadius: Radius.xs))
                             Button {
@@ -174,49 +204,23 @@ struct LoginView: View {
                             }
                             .frame(maxWidth: .infinity, alignment: .trailing)
                         }
-                        field("Referral Code (Optional for new accounts)", text: $referralCode)
-                    } else if vm.signInMethod == .email {
-                        field("Email or mobile number", text: $identifier, keyboard: .emailAddress)
-                        if vm.useEmailOtp {
-                            if vm.emailOtpSent {
-                                TextField("6-digit email verification code", text: $otpCode)
-                                    .textFieldStyle(.plain)
-                                    .keyboardType(.numberPad)
-                                    .textContentType(.oneTimeCode)
-                                    .autocapitalization(.none)
-                                    .disableAutocorrection(true)
-                                    .padding(.horizontal, 16)
-                                    .frame(height: 50)
-                                    .background(LipslayPalette.surface2)
-                                    .clipShape(RoundedRectangle(cornerRadius: Radius.xs))
-                            }
-                            Button {
-                                vm.useEmailOtp = false
-                                vm.emailOtpSent = false
-                                vm.errorMessage = nil
-                                vm.resetMessage = nil
-                            } label: {
-                                Text("Use password instead")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundColor(LipslayPalette.navBlue)
-                            }
-                            .frame(maxWidth: .infinity, alignment: .trailing)
-                        } else {
-                            passwordInputRow
-                            Button {
-                                vm.useEmailOtp = true
-                                vm.emailOtpSent = false
-                                vm.errorMessage = nil
-                                vm.resetMessage = nil
-                            } label: {
-                                Text("Sign in with Email OTP (No Password)")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundColor(LipslayPalette.emerald)
-                            }
-                            .frame(maxWidth: .infinity, alignment: .trailing)
+                        field("Referral Code (Optional)", text: $referralCode)
+                    } else if vm.signInMethod == .email && vm.useEmailOtp {
+                        field("Email address", text: $identifier, keyboard: .emailAddress)
+                        if vm.emailOtpSent {
+                            TextField("6-digit email verification code", text: $otpCode)
+                                .textFieldStyle(.plain)
+                                .keyboardType(.numberPad)
+                                .textContentType(.oneTimeCode)
+                                .autocapitalization(.none)
+                                .disableAutocorrection(true)
+                                .padding(.horizontal, 14)
+                                .frame(height: 46)
+                                .background(LipslayPalette.surface2)
+                                .clipShape(RoundedRectangle(cornerRadius: Radius.xs))
                         }
                     } else {
-                        phoneInputRow
+                        field("Email or mobile number", text: $identifier, keyboard: .emailAddress)
                         passwordInputRow
                     }
                 } else {
@@ -225,8 +229,8 @@ struct LoginView: View {
                     } else {
                         field("6-digit verification code", text: $number, keyboard: .numberPad)
                         SecureField("New password", text: $password)
-                            .padding(.horizontal, 16)
-                            .frame(height: 50)
+                            .padding(.horizontal, 14)
+                            .frame(height: 46)
                             .background(LipslayPalette.surface2)
                             .clipShape(RoundedRectangle(cornerRadius: Radius.xs))
                     }
@@ -243,6 +247,7 @@ struct LoginView: View {
                     Text(resetMsg)
                         .font(.bodySmall)
                         .foregroundColor(LipslayPalette.emerald)
+                        .multilineTextAlignment(.center)
                 }
 
                 LipslayPrimaryButton(title: primaryTitle, enabled: !vm.isBusy, busy: vm.isBusy, action: submit)
@@ -253,13 +258,13 @@ struct LoginView: View {
                     } label: {
                         HStack(spacing: 8) {
                             Image(systemName: BiometricService.shared.biometricIcon)
-                                .font(.system(size: 16, weight: .bold))
+                                .font(.system(size: 15, weight: .bold))
                             Text("Quick Sign In with \(BiometricService.shared.biometricLabel)")
                                 .font(.titleSmall)
                         }
                         .foregroundColor(LipslayPalette.coral)
                         .frame(maxWidth: .infinity)
-                        .frame(height: 46)
+                        .frame(height: 44)
                         .background(LipslayPalette.coral.opacity(0.1))
                         .clipShape(RoundedRectangle(cornerRadius: Radius.sm, style: .continuous))
                     }
@@ -268,22 +273,17 @@ struct LoginView: View {
                 }
 
                 if !vm.forgot {
-                    LipslayOutlineButton(title: "Continue Browsing as Guest", enabled: !vm.isBusy) {
-                        onGuest()
-                    }
-
-                    Button(action: {
-                        vm.isRegister.toggle()
-                        vm.errorMessage = nil
-                        vm.resetMessage = nil
-                    }) {
-                        Text(vm.isRegister ? "Have an account? Sign in" : "New here? Create account")
-                            .font(.bodyMedium).foregroundColor(LipslayPalette.navBlue)
-                    }
-
-                    if !vm.isRegister && vm.signInMethod != .phoneOtp {
-                        Button(action: { vm.forgot = true; vm.resetStep = 1; vm.errorMessage = nil; vm.resetMessage = nil }) {
-                            Text("Forgot password?").font(.bodyMedium).foregroundColor(LipslayPalette.navBlue)
+                    if !vm.isRegister && vm.signInMethod == .email && !vm.useEmailOtp {
+                        Button(action: {
+                            vm.forgot = true
+                            vm.resetStep = 1
+                            vm.errorMessage = nil
+                            vm.resetMessage = nil
+                        }) {
+                            Text("Forgot password?")
+                                .font(.bodySmall.weight(.semibold))
+                                .foregroundColor(LipslayPalette.navBlue)
+                                .frame(minHeight: 36)
                         }
                     }
                 } else {
@@ -296,9 +296,10 @@ struct LoginView: View {
                     }
                 }
             }
-            .padding(.horizontal, 20)
-            .padding(.bottom, 40)
+            .padding(.horizontal, 18)
+            .padding(.bottom, 16)
         }
+        .scrollBounceBehavior(.basedOnSize)
         .scrollDismissesKeyboard(.interactively)
         .background(LipslayPalette.pageBg.ignoresSafeArea())
         .onAppear {
@@ -347,8 +348,8 @@ struct LoginView: View {
                 } else {
                     SecureField("Password", text: $password)
                         .textFieldStyle(.plain)
-                        .padding(.horizontal, 16)
-                        .frame(height: 50)
+                        .padding(.horizontal, 14)
+                        .frame(height: 46)
                         .background(LipslayPalette.surface2)
                         .clipShape(RoundedRectangle(cornerRadius: Radius.xs))
                 }
@@ -356,28 +357,43 @@ struct LoginView: View {
             Button(action: { showPassword.toggle() }) {
                 Image(systemName: showPassword ? "eye.slash" : "eye")
                     .foregroundColor(LipslayPalette.mute)
+                    .frame(width: 44, height: 44)
             }
-            .padding(.trailing, 12)
+            .accessibilityLabel(showPassword ? "Hide password" : "Show password")
         }
     }
 
-    private func methodTab(_ title: String, method: AuthViewModel.SignInMethod) -> some View {
-        let selected = vm.signInMethod == method
+    private func modeTab(_ title: String, isSignUp: Bool) -> some View {
+        let selected = vm.isRegister == isSignUp
         return Button {
-            vm.signInMethod = method
-            vm.otpSent = false
+            vm.isRegister = isSignUp
             vm.errorMessage = nil
             vm.resetMessage = nil
         } label: {
             Text(title)
-                .font(.labelLarge)
+                .font(.system(size: 13, weight: .bold))
                 .foregroundColor(selected ? LipslayPalette.ink : LipslayPalette.mute)
                 .frame(maxWidth: .infinity)
-                .frame(height: 38)
+                .frame(height: 36)
                 .background(selected ? LipslayPalette.pageBg : Color.clear)
                 .clipShape(RoundedRectangle(cornerRadius: Radius.xs, style: .continuous))
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? [.isSelected] : [])
+    }
+
+    private func compactMethodTab(_ title: String, isSelected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundColor(isSelected ? LipslayPalette.ink : LipslayPalette.mute)
+                .frame(maxWidth: .infinity)
+                .frame(height: 34)
+                .background(isSelected ? LipslayPalette.pageBg : Color.clear)
+                .clipShape(RoundedRectangle(cornerRadius: Radius.xs, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(isSelected ? [.isSelected] : [])
     }
 
     private var phoneInputRow: some View {
@@ -393,11 +409,12 @@ struct LoginView: View {
                     Image(systemName: "chevron.down").font(.caption)
                 }
                 .foregroundColor(LipslayPalette.ink)
-                .padding(.horizontal, 12)
-                .frame(height: 50)
+                .padding(.horizontal, 10)
+                .frame(height: 46)
                 .background(LipslayPalette.surface2)
                 .clipShape(RoundedRectangle(cornerRadius: Radius.xs))
             }
+            .accessibilityLabel("Country code \(selectedCountry.name) \(selectedCountry.dial)")
             field("Mobile number", text: $number, keyboard: .phonePad)
         }
     }
@@ -408,8 +425,8 @@ struct LoginView: View {
             .keyboardType(keyboard)
             .autocapitalization(.none)
             .disableAutocorrection(true)
-            .padding(.horizontal, 16)
-            .frame(height: 50)
+            .padding(.horizontal, 14)
+            .frame(height: 46)
             .background(LipslayPalette.surface2)
             .clipShape(RoundedRectangle(cornerRadius: Radius.xs))
     }

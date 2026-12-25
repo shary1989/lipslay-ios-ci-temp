@@ -57,7 +57,6 @@ struct HomeView: View {
     private let columns = [
         GridItem(.flexible(), spacing: 12),
         GridItem(.flexible(), spacing: 12),
-        GridItem(.flexible(), spacing: 12),
     ]
 
     var body: some View {
@@ -535,7 +534,14 @@ struct HomeView: View {
                 }
                 .padding(.horizontal, 20)
             } else if vm.isLoading {
-                ProgressView().frame(maxWidth: .infinity).padding()
+                LazyVGrid(columns: columns, spacing: 12) {
+                    ForEach(0..<6, id: \.self) { _ in
+                        LipslaySkeletonRect(cornerRadius: Radius.md)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 126)
+                    }
+                }
+                .padding(.horizontal, 20)
             }
         }
     }
@@ -913,9 +919,15 @@ struct CategoryCard: View {
     var body: some View {
         VStack(spacing: 8) {
             ZStack(alignment: .topTrailing) {
-                LipslayAsyncImage(path: category.image)
-                    .frame(width: 58, height: 58)
-                    .clipShape(Circle())
+                DownsampledThumbnailImage(
+                    path: category.image,
+                    targetWidth: 320,
+                    targetHeight: 220,
+                    contentMode: .fill
+                )
+                .frame(maxWidth: .infinity)
+                .frame(height: 68)
+                .clipShape(RoundedRectangle(cornerRadius: Radius.sm, style: .continuous))
                 if category.comingSoon {
                     Text("Soon")
                         .font(.system(size: 8, weight: .bold))
@@ -923,17 +935,19 @@ struct CategoryCard: View {
                         .padding(.horizontal, 5).padding(.vertical, 2)
                         .background(LipslayPalette.amber)
                         .clipShape(Capsule())
+                        .padding(4)
                 }
             }
             Text(category.name)
-                .font(.labelMedium)
+                .font(.labelMedium.weight(.semibold))
                 .foregroundColor(category.comingSoon ? LipslayPalette.subtle : LipslayPalette.ink)
                 .multilineTextAlignment(.center)
-                .lineLimit(2)
+                .lineLimit(2, reservesSpace: true)
+                .fixedSize(horizontal: false, vertical: true)
         }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 12)
-        .padding(.horizontal, 4)
+        .frame(maxWidth: .infinity, minHeight: 126, maxHeight: .infinity, alignment: .top)
+        .padding(.vertical, 10)
+        .padding(.horizontal, 10)
         .background(LipslayPalette.surface2)
         .overlay(
             RoundedRectangle(cornerRadius: Radius.md, style: .continuous)

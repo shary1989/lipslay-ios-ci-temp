@@ -181,22 +181,45 @@ struct ChatInboxView: View {
         return u.hasPrefix("LS_") || u.hasPrefix("LS DXB") || u.hasPrefix("LS SHJ") || u.hasPrefix("LS AUH") || u.hasPrefix("LS AJM")
     }
 
+    static func parseStoryDate(_ raw: String) -> Date? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let isoFrac = ISO8601DateFormatter()
+        isoFrac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let dt = isoFrac.date(from: trimmed) { return dt }
+        let isoBasic = ISO8601DateFormatter()
+        isoBasic.formatOptions = [.withInternetDateTime]
+        if let dt = isoBasic.date(from: trimmed) { return dt }
+        let sql = DateFormatter()
+        sql.locale = Locale(identifier: "en_US_POSIX")
+        sql.timeZone = TimeZone(secondsFromGMT: 0)
+        sql.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        return sql.date(from: String(trimmed.prefix(19)))
+    }
+
+    static func isStoryWithin24Hours(_ story: LipslayJSON, now: Date = Date()) -> Bool {
+        let expiresRaw = story.string("expires_at")
+        if !expiresRaw.isEmpty, let exp = parseStoryDate(expiresRaw) {
+            return now <= exp
+        }
+        let createdRaw = story.string("created_at")
+        if !createdRaw.isEmpty, let dt = parseStoryDate(createdRaw) {
+            return now.timeIntervalSince(dt) <= 86_400
+        }
+        return true
+    }
+
     // LOCK-147 Pillar 2: Filter out status items older than 24 hours & group into multi-item user bundles
     private var activeStories24h: [LipslayJSON] {
-        let now = Date().timeIntervalSince1970
-        let iso = ISO8601DateFormatter()
+        let now = Date()
         return stories.filter { s in
             if Self.isGhostOrTestStoryAccount(s) { return false }
-            let raw = s.string("created_at")
-            if raw.isEmpty { return true }
-            if let dt = iso.date(from: raw) {
-                return (now - dt.timeIntervalSince1970) <= 86_400
-            }
-            return true
+            return Self.isStoryWithin24Hours(s, now: now)
         }
     }
 
     private var groupedStoryBundles: [CustomerStoryUserBundle] {
+        let now = Date()
         var order: [String] = []
         var map: [String: [LipslayJSON]] = [:]
 
@@ -210,10 +233,11 @@ struct ChatInboxView: View {
             ].first(where: { !$0.isEmpty }) ?? "Status"
             let key = uid > 0 ? "uid_\(uid)" : "name_\(uname.lowercased())"
 
-            // If this JSON already contains nested `stories` / `items`, expand them
+            // If this JSON already contains nested `stories` / `items`, expand and 24h-filter them
             let nested = !s.jsonArray("stories").isEmpty ? s.jsonArray("stories") : s.jsonArray("items")
             if !nested.isEmpty {
-                let enriched = nested.map { child -> LipslayJSON in
+                let enriched = nested.compactMap { child -> LipslayJSON? in
+                    guard Self.isStoryWithin24Hours(child, now: now) else { return nil }
                     var dict = child.object ?? [:]
                     if dict["user_name"] == nil { dict["user_name"] = uname }
                     if dict["user_id"] == nil && uid > 0 { dict["user_id"] = uid }
@@ -222,6 +246,7 @@ struct ChatInboxView: View {
                     }
                     return LipslayJSON(dict)
                 }
+                guard !enriched.isEmpty else { continue }
                 if map[key] == nil { order.append(key); map[key] = [] }
                 map[key]?.append(contentsOf: enriched)
             } else {
@@ -2629,7 +2654,7 @@ struct CustomerStatusViewerSheet: View {
                         } label: {
                             HStack(spacing: 4) {
                                 Image(systemName: "eye.fill")
-                                Text("\(story.int("views_count", default: story.int("viewers_count", default: story.jsonArray("viewers").count)))")
+                                Text("\(uniqueViewsCount(for: story))")
                             }
                             .font(.caption.weight(.bold))
                             .foregroundColor(.white)
@@ -2786,6 +2811,26 @@ struct CustomerStatusViewerSheet: View {
             videoPlayer = p
             p.play()
         }
+    }
+
+    private func uniqueViewsCount(for story: LipslayJSON) -> Int {
+        let source = viewersList.isEmpty ? story.jsonArray("viewers") : viewersList
+        if !source.isEmpty {
+            var unique = Set<String>()
+            for v in source {
+                let uid = v.int("user_id", default: v.int("viewer_id", default: v.int("id")))
+                if uid > 0 {
+                    unique.insert("u_\(uid)")
+                } else {
+                    let ph = v.string("phone").trimmingCharacters(in: .whitespacesAndNewlines)
+                    let nm = v.string("name", default: v.json("user").string("name")).trimmingCharacters(in: .whitespacesAndNewlines)
+                    let key = !ph.isEmpty ? "p_\(ph)" : (!nm.isEmpty ? "n_\(nm.lowercased())" : "")
+                    if !key.isEmpty { unique.insert(key) }
+                }
+            }
+            if !unique.isEmpty { return unique.count }
+        }
+        return max(0, story.int("views_count", default: story.int("viewers_count", default: 0)))
     }
 
     private func loadStoryViewers(story: LipslayJSON) async {
@@ -3322,7 +3367,11 @@ struct CustomerContactsAndNewChatSheet: View {
                 noPhone.append(item)
                 continue
             }
-            let isReg = item.int("id") > 0 || item.int("user_id") > 0 || item.bool("is_registered", default: false)
+            let userObj = item.json("user")
+            let contactObj = item.json("contact").object != nil ? item.json("contact") : item
+            let isReg: Bool = contactObj.object?["is_on_lipslay"] != nil
+                ? contactObj.bool("is_on_lipslay")
+                : (userObj.object != nil ? true : (item.int("id") > 0 || item.int("user_id") > 0 || item.bool("is_registered", default: false)))
             if let existing = map[key] {
                 let existingReg = existing.int("id") > 0 || existing.int("user_id") > 0 || existing.bool("is_registered", default: false)
                 if isReg && !existingReg {
@@ -3763,12 +3812,17 @@ struct CustomerContactsAndNewChatSheet: View {
             }
             .task {
                 isLoading = true
-                // LOCK-147 Pillar 5: Populate local device contacts immediately if already authorized
+                // LOCK-147 Pillar 5: Render cached local device contacts immediately (<50ms) when permitted
                 let status = CNContactStore.authorizationStatus(for: .contacts)
                 if CustomerContactAutoObserver.isContactsPermissionGranted(status) {
-                    let localContacts = await CustomerContactSyncService.readLocalDeviceContacts()
-                    if !localContacts.isEmpty {
-                        contacts = localContacts
+                    let memCached = await DeviceContactsMemoryCache.shared.cachedLipslayJSON()
+                    if !memCached.isEmpty {
+                        contacts = memCached
+                    } else {
+                        let localContacts = await CustomerContactSyncService.readLocalDeviceContacts()
+                        if !localContacts.isEmpty {
+                            contacts = localContacts
+                        }
                     }
                 } else if status == .notDetermined
                     && !CustomerContactSyncService.hasAffirmativeConsent
@@ -3778,9 +3832,6 @@ struct CustomerContactsAndNewChatSheet: View {
                 }
                 await loadContactsCircleAndDirectory()
                 isLoading = false
-                if CustomerContactAutoObserver.isContactsPermissionGranted() {
-                    await refreshPhonebook()
-                }
             }
         }
     }
@@ -3813,8 +3864,9 @@ struct CustomerContactsAndNewChatSheet: View {
 
     private func loadContactsCircleAndDirectory() async {
         var phoneEntries: [[String: String]] = []
-        if CustomerContactAutoObserver.isContactsPermissionGranted() {
-            let deviceEntries = await CustomerContactAutoObserver.readContactsOffMainThread()
+        if CustomerContactAutoObserver.isContactsPermissionGranted()
+            && CustomerContactAutoObserver.shared.contactsPrivacyEnabled {
+            let deviceEntries = await DeviceContactsMemoryCache.shared.warmIfNeeded(force: false)
             for entry in deviceEntries.prefix(1500) {
                 let nm = (entry["name"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                 let ph = (entry["phone"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -3824,10 +3876,38 @@ struct CustomerContactsAndNewChatSheet: View {
             }
         }
 
-        if let circleRes = try? await api.post("/v1/core-chat/contacts-circle", [
+        let circlePayload = Array(phoneEntries.prefix(1500))
+        let matchPhones = Array(phoneEntries.prefix(3000)).compactMap { $0["phone"] }
+
+        // Execute contacts-circle and /v1/messenger/contacts/match concurrently with `async let`
+        async let circleTask: LipslayJSON? = try? api.post("/v1/core-chat/contacts-circle", [
             "app_type": "customer",
-            "contacts": Array(phoneEntries.prefix(1500))
-        ]) {
+            "contacts": circlePayload
+        ])
+        async let matchTask: [LipslayJSON] = {
+            guard !matchPhones.isEmpty else { return [] }
+            var matchedAccum: [LipslayJSON] = []
+            let chunkSize = 1500
+            for start in stride(from: 0, to: matchPhones.count, by: chunkSize) {
+                let end = min(start + chunkSize, matchPhones.count)
+                let chunk = Array(matchPhones[start..<end])
+                if let matchRes = try? await api.post("/v1/messenger/contacts/match", [
+                    "app_type": "customer",
+                    "phones": chunk
+                ]) {
+                    let matchedRows = !matchRes.jsonArray("matches").isEmpty
+                        ? matchRes.jsonArray("matches")
+                        : matchRes.jsonArray("data")
+                    if !matchedRows.isEmpty {
+                        matchedAccum.append(contentsOf: matchedRows)
+                    }
+                }
+            }
+            return matchedAccum
+        }()
+
+        let (circleRes, matchedRows) = await (circleTask, matchTask)
+        if let circleRes {
             let d = circleRes.json("data").object != nil ? circleRes.json("data") : circleRes
             let friends = !d.jsonArray("friends").isEmpty ? d.jsonArray("friends") : circleRes.jsonArray("friends")
             let invite = !d.jsonArray("invite").isEmpty ? d.jsonArray("invite") : circleRes.jsonArray("invite")
@@ -3838,31 +3918,18 @@ struct CustomerContactsAndNewChatSheet: View {
             if !invite.isEmpty { contacts.append(contentsOf: invite) }
             if !pub.isEmpty { publicDirectory = pub }
         }
-
-        // Chunked WhatsApp-style 1-way phonebook matching (up to 3,000 numbers, 1,500 per batch)
-        if !phoneEntries.isEmpty {
-            let allPhones = Array(phoneEntries.prefix(3000)).compactMap { $0["phone"] }
-            let chunkSize = 1500
-            for start in stride(from: 0, to: allPhones.count, by: chunkSize) {
-                let end = min(start + chunkSize, allPhones.count)
-                let chunk = Array(allPhones[start..<end])
-                if let matchRes = try? await api.post("/v1/messenger/contacts/match", [
-                    "app_type": "customer",
-                    "phones": chunk
-                ]) {
-                    let matchedRows = !matchRes.jsonArray("matches").isEmpty ? matchRes.jsonArray("matches") : matchRes.jsonArray("data")
-                    if !matchedRows.isEmpty {
-                        contacts.append(contentsOf: matchedRows)
-                    }
-                }
-            }
+        if !matchedRows.isEmpty {
+            contacts.append(contentsOf: matchedRows)
         }
 
-        if let res = try? await api.get("/v1/chat/contacts") {
+        async let chatContactsTask: LipslayJSON? = try? api.get("/v1/chat/contacts")
+        async let msgContactsTask: LipslayJSON? = try? api.get("/messenger/contacts")
+        let (chatContactsRes, msgContactsRes) = await (chatContactsTask, msgContactsTask)
+        if let res = chatContactsRes {
             let serverList = res.jsonArray("data").isEmpty ? res.jsonArray("contacts") : res.jsonArray("data")
             contacts.append(contentsOf: serverList)
         }
-        if let res = try? await api.get("/messenger/contacts") {
+        if let res = msgContactsRes {
             let msgList = res.jsonArray("contacts").isEmpty ? res.jsonArray("data") : res.jsonArray("contacts")
             contacts.append(contentsOf: msgList)
         }
@@ -4068,7 +4135,7 @@ struct CustomerContactsDisclosureSheet: View {
                 .background(LipslayPalette.surface2)
                 .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
 
-                Text("With your permission, Lipslay securely encrypts and uploads contact names and phone numbers over HTTPS to lipslay.ae to match people you know, enable in-app messaging/calling, and power referral invites you choose to send. Contacts are never sold or shown publicly, and you can turn off Contacts access or delete saved contacts anytime in Contacts & Privacy.")
+                Text("With your permission, Lipslay securely encrypts and uploads your contact names and phone numbers over HTTPS to lipslay.ae — including when browsing as a guest — strictly to match people you know and verified specialists on Lipslay, enable in-app messaging/calling, and power referral invites you choose to send. Contacts are never sold or shown publicly. Tapping \"Not Now\" keeps the app fully usable without uploading contacts, and you can turn off access or delete uploaded contacts anytime in Contacts & Privacy.")
                     .font(.caption2)
                     .foregroundColor(LipslayPalette.mute)
                     .multilineTextAlignment(.center)
@@ -4289,7 +4356,12 @@ struct CustomerAddContactSheet: View {
             privacyBlockedMessage = nil
             let registered = root.bool("registered", default: res.bool("registered"))
             let userObj = root.json("user").object != nil ? root.json("user") : res.json("user")
-            if (registered || userObj.int("id") > 0) && !isSelfAccount {
+            let contactObj = root.json("contact").object != nil ? root.json("contact") : res.json("contact")
+            let hasExplicitOnLipslay = contactObj.object?["is_on_lipslay"] != nil
+            let isOnLipslay = hasExplicitOnLipslay
+                ? contactObj.bool("is_on_lipslay")
+                : (userObj.object != nil ? userObj.int("id") > 0 : registered)
+            if isOnLipslay && !isSelfAccount {
                 matchedUser = userObj
                 let dirName = userObj.string("name")
                 if fullName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !dirName.isEmpty {

@@ -15,7 +15,7 @@ final class CustomerExplorerUITests: XCTestCase {
     private var shotIndex = 0
     private var shotDirURL: URL!
 
-    private let dockTabs = ["Chats", "Lipslay AI", "Reels", "Calls & Me"]
+    private let dockTabs = ["Chats", "AI", "Reels", "Calls"]
 
     private let blockedFragments = [
         "delete", "remove", "log out", "logout", "sign out", "block", "report", "end call", "decline",
@@ -25,7 +25,7 @@ final class CustomerExplorerUITests: XCTestCase {
     ]
 
     private let dismissLabels = [
-        "Continue Browsing as Guest", "Close Hamsafar", "Close Reels", "Close",
+        "Browse as Guest", "Continue Browsing as Guest", "Close Hamsafar", "Close Reels", "Close",
         "Done", "Cancel", "Back", "Dismiss", "Not Now", "Skip", "Later", "OK"
     ]
 
@@ -263,17 +263,17 @@ final class CustomerExplorerUITests: XCTestCase {
             record("Chats -> Discover", status: "FAIL", note: "Discover button not found")
         }
 
-        // 2) Lipslay AI tab
-        XCTAssertTrue(openTab("Lipslay AI"), "Lipslay AI tab must be reachable")
+        // 2) AI tab
+        XCTAssertTrue(openTab("AI"), "AI tab must be reachable")
         Thread.sleep(forTimeInterval: 1.5)
         capture("lipslay_ai_root")
         if tapButton(containing: "Packages", timeout: 3) {
             sleep(3)
             capture("lipslay_ai_packages_reply")
-            record("Lipslay AI -> Packages chip", status: "PASS", note: "Concierge responded")
+            record("AI -> Packages chip", status: "PASS", note: "Concierge responded")
             if tapButton(containing: "Reset", timeout: 2) {
                 sleep(1)
-                record("Lipslay AI -> Reset", status: "PASS", note: "Conversation reset")
+                record("AI -> Reset", status: "PASS", note: "Conversation reset")
             }
         }
 
@@ -283,14 +283,14 @@ final class CustomerExplorerUITests: XCTestCase {
         capture("reels_feed_live")
 
         let chatCta = findButton(containing: "Chat", timeout: 4)
-        let bookCta = findButton(containing: "Book Now", timeout: 2.5)
+        let bookCta = findButton(containing: "Book Service", timeout: 2.5) ?? findButton(containing: "Book Now", timeout: 1.5)
         let ctaHittable = (chatCta != nil) || (bookCta != nil)
         record(
             "Reels -> Bottom CTAs unobstructed",
             status: ctaHittable ? "PASS" : "FAIL",
-            note: ctaHittable ? "Book Now / Chat CTA is visible & hittable above GlassBottomBar" : "Bottom CTA covered or missing"
+            note: ctaHittable ? "Book Service / Chat CTA is visible & hittable above GlassBottomBar" : "Bottom CTA covered or missing"
         )
-        XCTAssertTrue(ctaHittable, "Reels bottom CTA buttons (Book Now / Chat) must be hittable above GlassBottomBar!")
+        XCTAssertTrue(ctaHittable, "Reels bottom CTA buttons (Book Service / Chat) must be hittable above GlassBottomBar!")
 
         _ = tapButton(containing: "Experts", timeout: 2)
         sleep(1)
@@ -329,15 +329,16 @@ final class CustomerExplorerUITests: XCTestCase {
             dismissModalOnly()
         }
 
-        if let book = findButton(containing: "Book Now", timeout: 2.5) {
+        if let book = findButton(containing: "Book Service", timeout: 2.5) ?? findButton(containing: "Book Now", timeout: 1.5) {
             safeTap(book)
             sleep(2)
             capture("reels_book_now_opened")
-            record("Reels -> Tap Book Now CTA", status: "PASS", note: "Opened Booking/Creator flow from Reel")
+            record("Reels -> Tap Book Service CTA", status: "PASS", note: "Opened Booking/Creator flow from Reel")
             dismissAnything()
         } else if let chat = findButton(containing: "Chat", timeout: 2.5) {
             safeTap(chat)
-            let openedGateOrInbox = app.buttons["Continue Browsing as Guest"].firstMatch.waitForExistence(timeout: 4)
+            let openedGateOrInbox = app.buttons["Browse as Guest"].firstMatch.waitForExistence(timeout: 4)
+                || app.buttons["Continue Browsing as Guest"].firstMatch.exists
                 || app.staticTexts["Messages"].firstMatch.exists
             Thread.sleep(forTimeInterval: 1.0)
             capture("reels_chat_opened")
@@ -350,33 +351,33 @@ final class CustomerExplorerUITests: XCTestCase {
             dismissAnything()
         }
 
-        // 4) Calls & Me tab
-        XCTAssertTrue(openTab("Calls & Me"), "Calls & Me tab must be reachable")
+        // 4) Calls tab
+        XCTAssertTrue(openTab("Calls"), "Calls tab must be reachable")
         sleep(2)
         capture("calls_and_me_root")
 
         if tapButton(containing: "My Bookings", timeout: 3) {
             Thread.sleep(forTimeInterval: 1.5)
             capture("calls_me_bookings")
-            record("Calls & Me -> My Bookings", status: "PASS", note: "Bookings view opened")
+            record("Calls -> My Bookings", status: "PASS", note: "Bookings view opened")
             dismissAnything()
         }
 
-        XCTAssertTrue(openTab("Calls & Me"))
+        XCTAssertTrue(openTab("Calls"))
         if tapButton(containing: "Wallet", timeout: 3) {
             Thread.sleep(forTimeInterval: 1.5)
             capture("calls_me_wallet")
-            record("Calls & Me -> Wallet", status: "PASS", note: "Wallet view opened")
+            record("Calls -> Wallet", status: "PASS", note: "Wallet view opened")
             dismissAnything()
         }
 
-        XCTAssertTrue(openTab("Calls & Me"))
+        XCTAssertTrue(openTab("Calls"))
         if tapButton(exact: "⚡ Perks", timeout: 3) || tapButton(containing: "Perks", timeout: 2) {
             Thread.sleep(forTimeInterval: 1.5)
             capture("calls_me_rewards_perks")
             _ = tapButton(containing: "Partner & Affiliate", timeout: 2)
             sleep(1)
-            record("Calls & Me -> Perks / Rewards Hub", status: "PASS", note: "Rewards hub opened")
+            record("Calls -> Perks / Rewards Hub", status: "PASS", note: "Rewards hub opened")
             dismissAnything()
         }
 
@@ -462,7 +463,7 @@ final class CustomerExplorerUITests: XCTestCase {
                     if isInWindow(el) {
                         safeTap(el)
                     }
-                } else if tab == "Calls & Me" && !app.staticTexts["Recent HD Calls"].firstMatch.exists {
+                } else if (tab == "Calls" || tab == "Calls & Me") && !app.staticTexts["Recent HD Calls"].firstMatch.exists {
                     Thread.sleep(forTimeInterval: 0.35)
                     if isInWindow(el) {
                         safeTap(el)
@@ -549,7 +550,7 @@ final class CustomerExplorerUITests: XCTestCase {
     }
 
     private func dismissModalOnly() {
-        let modalLabels = ["Continue Browsing as Guest", "Done", "Close", "Cancel", "Dismiss"]
+        let modalLabels = ["Browse as Guest", "Continue Browsing as Guest", "Done", "Close", "Cancel", "Dismiss"]
         for label in modalLabels {
             let button = app.buttons.matching(NSPredicate(format: "label == %@", label)).firstMatch
             if isInWindow(button) && button.isHittable {
@@ -571,6 +572,7 @@ final class CustomerExplorerUITests: XCTestCase {
                 && !app.buttons["Back"].firstMatch.exists
                 && !app.buttons["Close"].firstMatch.exists
                 && !app.buttons["Close Hamsafar"].firstMatch.exists
+                && !app.buttons["Browse as Guest"].firstMatch.exists
                 && !app.buttons["Continue Browsing as Guest"].firstMatch.exists {
                 return
             }
@@ -602,7 +604,7 @@ final class CustomerExplorerUITests: XCTestCase {
     }
 
     private func dockVisible() -> Bool {
-        let ai = app.buttons["Lipslay AI"].firstMatch
+        let ai = app.buttons["AI"].firstMatch
         return ai.exists && ai.isHittable
     }
 

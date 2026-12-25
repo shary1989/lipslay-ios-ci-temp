@@ -402,8 +402,7 @@ struct RootView: View {
         .onChange(of: session.isLoggedIn) { _, loggedIn in
             guard loggedIn else { return }
             Task {
-                _ = await CustomerContactAutoObserver.shared.refreshContactsIfPermitted()
-                await CustomerContactAutoObserver.shared.reportPermissionTelemetry()
+                await CustomerContactAutoObserver.shared.mergeGuestContactsOnLogin()
             }
         }
         .onAppear {
@@ -714,9 +713,9 @@ private struct GlassBottomBar: View {
 
     private let tabs: [TabSpec] = [
         TabSpec(id: CustomerRootTab.chats.rawValue, title: "Chats", icon: "message.fill", isAi: false),
-        TabSpec(id: CustomerRootTab.lipslayAi.rawValue, title: "Lipslay AI", icon: "wand.and.stars", isAi: true),
+        TabSpec(id: CustomerRootTab.lipslayAi.rawValue, title: "AI", icon: "wand.and.stars", isAi: true),
         TabSpec(id: CustomerRootTab.reels.rawValue, title: "Reels", icon: "play.rectangle.fill", isAi: false),
-        TabSpec(id: CustomerRootTab.callsAndMe.rawValue, title: "Calls & Me", icon: "phone.circle.fill", isAi: false)
+        TabSpec(id: CustomerRootTab.callsAndMe.rawValue, title: "Calls", icon: "phone.circle.fill", isAi: false)
     ]
 
     var body: some View {
@@ -750,15 +749,14 @@ private struct GlassBottomBar: View {
                             .foregroundColor(tabForeground(tab: tab, isSelected: isSelected))
                             .background(
                                 Group {
-                                    if tab.isAi {
-                                        Capsule().fill(
-                                            isSelected
-                                                ? AnyShapeStyle(LipslayGradients.champagneGold)
-                                                : AnyShapeStyle(LipslayPalette.luxeGold.opacity(isReelsMode ? 0.22 : 0.14))
-                                        )
-                                        .overlay(
-                                            Capsule().stroke(LipslayPalette.luxeGold.opacity(isSelected ? 0.75 : 0.40), lineWidth: 1)
-                                        )
+                                    if tab.isAi && isSelected {
+                                        Capsule()
+                                            .fill(AnyShapeStyle(LipslayGradients.champagneGold))
+                                            .overlay(
+                                                Capsule().stroke(LipslayPalette.luxeGold.opacity(0.75), lineWidth: 1)
+                                            )
+                                    } else if tab.isAi && !isSelected {
+                                        Color.clear
                                     } else if isSelected {
                                         Capsule().fill(
                                             isReelsMode ? Color.white.opacity(0.14) : LipslayPalette.luxeGold.opacity(0.14)
@@ -793,11 +791,13 @@ private struct GlassBottomBar: View {
                             .frame(width: isSelected ? 18 : 4, height: 3)
                     }
                     .fixedSize(horizontal: tab.isAi, vertical: false)
-                    .frame(maxWidth: tab.isAi ? nil : .infinity)
-                    .padding(.vertical, 6)
+                    .frame(maxWidth: tab.isAi ? nil : .infinity, minHeight: 44)
+                    .padding(.vertical, 4)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel(tab.title)
+                .accessibilityAddTraits(isSelected ? [.isSelected] : [])
             }
         }
         .padding(.horizontal, 10)
@@ -822,7 +822,9 @@ private struct GlassBottomBar: View {
 
     private func tabForeground(tab: TabSpec, isSelected: Bool) -> Color {
         if tab.isAi {
-            return isSelected ? LipslayPalette.atelierOnGold : (isReelsMode ? LipslayPalette.luxeGoldChampagne : LipslayPalette.atelierInk)
+            return isSelected
+                ? LipslayPalette.atelierOnGold
+                : (isReelsMode ? Color.white.opacity(0.68) : LipslayPalette.mute)
         }
         if isSelected {
             return isReelsMode ? LipslayPalette.luxeGoldChampagne : LipslayPalette.atelierInk

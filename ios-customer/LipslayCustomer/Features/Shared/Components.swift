@@ -1,5 +1,138 @@
 import SwiftUI
 import UIKit
+import ImageIO
+
+// MARK: - Off-Main ImageIO Thumbnail Downsampler
+
+final class ImageIODownsampler: @unchecked Sendable {
+    static let shared = ImageIODownsampler()
+
+    private let cache = NSCache<NSString, UIImage>()
+
+    private init() {
+        cache.countLimit = 120
+        cache.totalCostLimit = 32 * 1024 * 1024
+    }
+
+    func cachedImage(for key: String) -> UIImage? {
+        cache.object(forKey: key as NSString)
+    }
+
+    func load(urlString: String, maxPixelSize: CGFloat = 320) async -> UIImage? {
+        let resolved = MediaURL.resolve(urlString)
+        guard !resolved.isEmpty, let url = URL(string: resolved) else { return nil }
+        let cacheKey = "\(resolved)#\(Int(maxPixelSize))"
+        if let hit = cache.object(forKey: cacheKey as NSString) {
+            return hit
+        }
+
+        let image: UIImage? = await Task.detached(priority: .utility) {
+            guard let (data, response) = try? await URLSession.shared.data(from: url) else { return nil }
+            if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+                return nil
+            }
+            return Self.downsample(data: data, maxPixelSize: maxPixelSize)
+        }.value
+
+        if let image {
+            let cost = Int(image.size.width * image.size.height * 4)
+            cache.setObject(image, forKey: cacheKey as NSString, cost: max(1, cost))
+        }
+        return image
+    }
+
+    nonisolated static func downsample(data: Data, maxPixelSize: CGFloat) -> UIImage? {
+        let sourceOptions: [CFString: Any] = [kCGImageSourceShouldCache: false]
+        guard let source = CGImageSourceCreateWithData(data as CFData, sourceOptions as CFDictionary) else {
+            return nil
+        }
+        let downsampleOptions: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: max(1, Int(maxPixelSize))
+        ]
+        guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, downsampleOptions as CFDictionary) else {
+            return nil
+        }
+        return UIImage(cgImage: cgImage)
+    }
+}
+
+struct DownsampledThumbnailImage: View {
+    let path: String
+    var targetWidth: CGFloat = 320
+    var targetHeight: CGFloat = 220
+    var contentMode: ContentMode = .fill
+    var placeholder: Color = LipslayPalette.surface2
+
+    @State private var uiImage: UIImage?
+    @State private var didFail = false
+
+    private var maxPixelSize: CGFloat {
+        max(targetWidth, targetHeight)
+    }
+
+    var body: some View {
+        Group {
+            if let uiImage {
+                Image(uiImage: uiImage)
+                    .resizable()
+                    .aspectRatio(contentMode: contentMode)
+            } else if didFail {
+                fallback
+            } else {
+                LipslaySkeletonRect(cornerRadius: 0)
+            }
+        }
+        .task(id: "\(path)#\(Int(maxPixelSize))") {
+            didFail = false
+            let resolved = MediaURL.resolve(path)
+            if resolved.isEmpty {
+                didFail = true
+                return
+            }
+            let cacheKey = "\(resolved)#\(Int(maxPixelSize))"
+            if let cached = ImageIODownsampler.shared.cachedImage(for: cacheKey) {
+                uiImage = cached
+                return
+            }
+            let decoded = await ImageIODownsampler.shared.load(urlString: path, maxPixelSize: maxPixelSize)
+            if let decoded {
+                uiImage = decoded
+            } else {
+                didFail = true
+            }
+        }
+    }
+
+    private var fallback: some View {
+        ZStack {
+            placeholder
+            Image(systemName: "photo")
+                .font(.title3)
+                .foregroundColor(LipslayPalette.subtle)
+        }
+    }
+}
+
+struct LipslaySkeletonRect: View {
+    var cornerRadius: CGFloat = Radius.md
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var pulse = false
+
+    var body: some View {
+        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+            .fill(LipslayPalette.surface2)
+            .opacity(reduceMotion ? 0.85 : (pulse ? 0.55 : 0.95))
+            .onAppear {
+                guard !reduceMotion else { return }
+                withAnimation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true)) {
+                    pulse = true
+                }
+            }
+    }
+}
 
 // MARK: - Media image (always resolves via `MediaURL.resolve` → http upgraded to https)
 

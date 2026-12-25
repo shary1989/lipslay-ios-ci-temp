@@ -759,45 +759,84 @@ struct LipslayAiConciergeSheet: View {
     }
 
     private func aiServiceCardView(_ svc: AiServiceCardItem) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let thumbUrl = URL(string: MediaURL.resolve(svc.image.isEmpty ? "https://lipslay.ae/images/home-cats/ladies-salon.webp" : svc.image))
+        return VStack(alignment: .leading, spacing: 8) {
             ZStack(alignment: .bottomLeading) {
-                LipslayAsyncImage(path: svc.image.isEmpty ? "https://lipslay.ae/images/home-cats/ladies-salon.webp" : svc.image)
-                    .frame(width: 224, height: 116)
-                    .clipped()
+                AsyncImage(url: thumbUrl) { phase in
+                    switch phase {
+                    case .success(let image):
+                        ZStack(alignment: .topTrailing) {
+                            image
+                                .resizable()
+                                .aspectRatio(contentMode: .fill)
+                                .frame(width: 224, height: 116)
+                                .clipped()
+
+                            // Zoom badge appears ONLY after thumbnail finishes loading (.success)
+                            Image(systemName: "magnifyingglass.circle.fill")
+                                .font(.system(size: 18, weight: .bold))
+                                .foregroundColor(.white)
+                                .shadow(color: .black.opacity(0.45), radius: 3)
+                                .padding(8)
+                                .accessibilityHidden(true)
+                        }
+                    case .failure:
+                        ZStack {
+                            LipslayPalette.surface
+                            Image(systemName: "sparkles")
+                                .font(.title2)
+                                .foregroundColor(LipslayPalette.subtle)
+                        }
+                    case .empty:
+                        LipslaySkeletonRect(cornerRadius: 0)
+                    @unknown default:
+                        LipslayPalette.surface
+                    }
+                }
+                .frame(width: 224, height: 116)
+                .clipped()
 
                 LinearGradient(
-                    colors: [.clear, Color.black.opacity(0.68)],
+                    colors: [.clear, Color.black.opacity(0.55)],
                     startPoint: .top,
                     endPoint: .bottom
                 )
 
-                HStack(spacing: 6) {
-                    Text(svc.priceFormatted)
-                        .font(.system(size: 11.5, weight: .heavy))
-                        .foregroundColor(.white)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(LipslayPalette.coral)
-                        .clipShape(Capsule())
-
-                    Text("⏱ \(svc.durationLabel)")
-                        .font(.system(size: 10.5, weight: .bold))
-                        .foregroundColor(.white)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 4)
-                        .background(Color.black.opacity(0.5))
-                        .clipShape(Capsule())
-                }
-                .padding(8)
+                Text("⏱ \(svc.durationLabel)")
+                    .font(.system(size: 10.5, weight: .bold))
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 4)
+                    .background(Color.black.opacity(0.58))
+                    .clipShape(Capsule())
+                    .padding(8)
             }
             .frame(width: 224, height: 116)
             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .onTapGesture {
+                quickBookTarget = svc
+            }
 
             VStack(alignment: .leading, spacing: 3) {
                 Text(svc.title)
                     .font(.system(size: 13.5, weight: .bold))
                     .foregroundColor(LipslayPalette.ink)
-                    .lineLimit(2)
+                    .lineLimit(2, reservesSpace: true)
+
+                // Heritage dark gold #7A5510 on light surfaces (WCAG AAA >= 4.5:1)
+                Text(svc.priceFormatted)
+                    .font(.system(size: 13.5, weight: .heavy))
+                    .foregroundColor(LipslayPalette.offerPriceGold)
+
+                Button {
+                    quickBookTarget = svc
+                } label: {
+                    Text("View Included Services • Tap to view")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundColor(LipslayPalette.navBlue)
+                        .lineLimit(1)
+                }
+                .buttonStyle(.plain)
 
                 HStack(spacing: 4) {
                     Image(systemName: "person.badge.shield.checkmark.fill")
@@ -827,7 +866,7 @@ struct LipslayAiConciergeSheet: View {
             .padding(.bottom, 10)
         }
         .frame(width: 224)
-        .background(LipslayPalette.surface2)
+        .background(LipslayPalette.surface)
         .overlay(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .stroke(LipslayPalette.border, lineWidth: 1)
@@ -1205,7 +1244,7 @@ struct AiQuickSlotBookingSheet: View {
                                 .foregroundColor(LipslayPalette.mute)
                             Text("\(service.priceFormatted) + AED \(Int(transportFee)) doorstep visit")
                                 .font(.caption.weight(.bold))
-                                .foregroundColor(LipslayPalette.coral)
+                                .foregroundColor(LipslayPalette.offerPriceGold)
                         }
                         Spacer()
                     }

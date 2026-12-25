@@ -139,7 +139,7 @@
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>Lipslay uses your location to find services and experts near you.</string>
 	<key>NSContactsUsageDescription</key>
-	<string>With your permission, Lipslay accesses your contacts so you can find people you know, message verified specialists, and send invites.</string>
+	<string>With your permission, Lipslay uploads your contact names and phone numbers over HTTPS to match friends and verified specialists on Lipslay (including when browsing as a guest). Contacts are used only for matching and invites you send, and you can turn off access or delete uploaded contacts anytime in Contacts &amp; Privacy.</string>
 	<key>NSFaceIDUsageDescription</key>
 	<string>Lipslay uses Face ID to quickly and securely unlock your account and confirm wallet actions.</string>
 </dict>

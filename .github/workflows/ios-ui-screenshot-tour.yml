@@ -76,6 +76,60 @@ jobs:
           set -e
           mkdir -p build screenshots
           xcodegen generate
+          xcodebuild -list -project "${SCHEME}.xcodeproj"
+
+          # Verify on iPhone SE (when customer) in addition to current iPhone Simulator
+          if [ "$APP_ID" = "customer" ]; then
+            SE_INFO=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          d = json.load(sys.stdin).get("devices", {})
+          se, fallback = [], []
+          for runtime, devs in sorted(d.items(), reverse=True):
+              if "iOS" not in runtime:
+                  continue
+              for x in devs:
+                  name = x.get("name", "")
+                  if not x.get("isAvailable") or "iPhone" not in name:
+                      continue
+                  if "SE" in name:
+                      se.append((x["udid"], name, runtime))
+                  elif "Duo" not in name and "Fold" not in name:
+                      fallback.append((x["udid"], name, runtime))
+          chosen = (se or fallback)[0]
+          print(f"{chosen[0]}|{chosen[1]}|{chosen[2]}")
+          ')
+            SE_UDID=$(echo "$SE_INFO" | cut -d'|' -f1)
+            SE_NAME=$(echo "$SE_INFO" | cut -d'|' -f2)
+            SE_RT=$(echo "$SE_INFO" | cut -d'|' -f3)
+            echo "Selected iPhone SE Simulator: $SE_NAME ($SE_RT, $SE_UDID)"
+            xcrun simctl boot "$SE_UDID" || true
+            xcodebuild build \
+              -quiet \
+              -project "${SCHEME}.xcodeproj" \
+              -scheme "${SCHEME}" \
+              -configuration Debug \
+              -destination "id=$SE_UDID" \
+              -derivedDataPath build/sim \
+              -clonedSourcePackagesDirPath build/device/SourcePackages \
+              CODE_SIGNING_ALLOWED=NO
+            xcrun simctl bootstatus "$SE_UDID" -b
+            SE_APP="build/sim/Build/Products/Debug-iphonesimulator/${SCHEME}.app"
+            SE_BUNDLE=$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$SE_APP/Info.plist")
+            xcrun simctl install "$SE_UDID" "$SE_APP"
+            SE_LAUNCH=$(xcrun simctl launch "$SE_UDID" "$SE_BUNDLE" -uiTourScreen chats)
+            SE_PID=$(echo "$SE_LAUNCH" | awk -F': ' '{print $2}' | tr -d '[:space:]')
+            sleep 4
+            if ! kill -0 "$SE_PID" 2>/dev/null; then
+              echo "ERROR: ${SCHEME} crashed on ${SE_NAME}!"
+              exit 1
+            fi
+            xcrun simctl io "$SE_UDID" screenshot --display=internal "screenshots/00_se_chats_light.png" 2>/dev/null || \
+              xcrun simctl io "$SE_UDID" screenshot "screenshots/00_se_chats_light.png"
+            sips -Z 1280 "screenshots/00_se_chats_light.png" >/dev/null 2>&1 || true
+            echo "[PASS] iPhone SE smoke check: ${SE_NAME} (PID ${SE_PID})"
+            xcrun simctl terminate "$SE_UDID" "$SE_BUNDLE" 2>/dev/null || true
+            xcrun simctl shutdown "$SE_UDID" || true
+          fi
 
           SIM_INFO=$(xcrun simctl list devices available -j | python3 -c '
           import json, sys

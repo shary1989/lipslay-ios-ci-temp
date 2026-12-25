@@ -63,9 +63,21 @@ struct ChatThreadView: View {
     @State private var scheduledMessages: [ScheduledChatMessageItem] = []
     @State private var showMediaDocsLinksSheet = false
     @State private var showE2EESafetySheet = false
+    private struct DirectDmSheetItem: Identifiable {
+        let id: String
+        let conversation: LipslayJSON
+    }
+
     @State private var disappearingTimer: String = ""
     @State private var initialUnreadDividerMessageId: String = ""
     @State private var initialUnreadCountSnapshot: Int = 0
+    @State private var hideMemberContacts: Bool = false
+    @State private var isOpeningDirectChat = false
+    @State private var activeDirectDmItem: DirectDmSheetItem? = nil
+    @State private var activePeerName: String = ""
+    @State private var isSharingLiveLocation = false
+    @State private var liveLocationExpiresAt: Date? = nil
+    @State private var liveLocationTask: Task<Void, Never>? = nil
 
     // LOCK-151 Hands-Free + 1-Touch Hold/Slide Voice Recording
     @StateObject private var voiceRecorder = ChatVoiceRecorderController()
@@ -426,6 +438,14 @@ struct ChatThreadView: View {
                                         onDelete: { deleteMessage(entry.message) },
                                         onPollVoted: {
                                             Task { await load(deltaOnly: false) }
+                                        },
+                                        showGroupSenderDM: isGroupConversation && !hideMemberContacts,
+                                        isOpeningDirectChat: isOpeningDirectChat,
+                                        onTapSenderToDM: { sId, sPhone, sName in
+                                            Task { await openDirectMessage(senderId: sId, senderPhone: sPhone, senderName: sName) }
+                                        },
+                                        onRetryFailed: { failedMsg in
+                                            retryFailedMessage(failedMsg)
                                         }
                                     )
                                     .id(entry.id)
@@ -580,6 +600,35 @@ struct ChatThreadView: View {
                 .padding(.vertical, 7)
                 .background(LipslayPalette.surface2)
                 Divider()
+            }
+
+            // Active Live Location banner (survives Realtime disconnects — stops only on explicit user action or expiry)
+            if isSharingLiveLocation {
+                HStack(spacing: 8) {
+                    Image(systemName: "location.fill")
+                        .foregroundColor(.white)
+                    Text("Sharing Live Location")
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundColor(.white)
+                    if let exp = liveLocationExpiresAt {
+                        Text("until \(exp.formatted(date: .omitted, time: .shortened))")
+                            .font(.system(size: 11))
+                            .foregroundColor(.white.opacity(0.85))
+                    }
+                    Spacer()
+                    Button("Stop") {
+                        stopLiveLocationSharing()
+                    }
+                    .font(.system(size: 12, weight: .heavy))
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(Color.black.opacity(0.28))
+                    .clipShape(Capsule())
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(LipslayPalette.emerald)
             }
 
             // LOCK-151 Hands-Free Voice Recording Lock + Pause/Resume + 16-bar live waveform
@@ -910,6 +959,11 @@ struct ChatThreadView: View {
                 markViewOnceOpened(openedId)
             }
         }
+        .sheet(item: $activeDirectDmItem) { item in
+            NavigationStack {
+                ChatThreadView(conversation: item.conversation)
+            }
+        }
         .confirmationDialog(
             "Clear or Delete Chat?",
             isPresented: $showClearOrDeleteDialog,
@@ -961,6 +1015,14 @@ struct ChatThreadView: View {
         .task {
             if lockedPeerName.isEmpty {
                 lockedPeerName = peerDisplayName
+            }
+            hideMemberContacts = conversation.bool("hide_member_contacts")
+                || uuid.lowercased().hasPrefix("wa_lead_")
+            if isGroupConversation && hideMemberContacts == false && conversation.object?["hide_member_contacts"] == nil {
+                if let info = try? await api.get("/messenger/groups/\(uuid)") {
+                    let g = info.json("group").object != nil ? info.json("group") : info
+                    hideMemberContacts = g.bool("hide_member_contacts")
+                }
             }
             deletedForMeIds = Set(UserDefaults.standard.stringArray(forKey: deletedForMeStorageKey) ?? [])
             if text.isEmpty, let savedDraft = UserDefaults.standard.string(forKey: draftStorageKey), !savedDraft.isEmpty {
@@ -1482,7 +1544,7 @@ struct ChatThreadView: View {
         if convId > 0, let obj = try? await api.get("/v1/chat/conversations/\(convId)/messages?page=1") {
             let arr = obj.jsonArray("data").isEmpty ? obj.jsonArray("messages") : obj.jsonArray("data")
             if !arr.isEmpty {
-                messages = arr
+                messages = mergeServerMessages(arr)
                 assignInitialUnreadDividerIfNeeded(arr)
                 if pinnedMessagePreview.isEmpty, let pinned = arr.first(where: { $0.bool("is_pinned") || $0.bool("pinned") }) {
                     pinnedMessagePreview = pinned.string("message").isEmpty ? pinned.string("body") : pinned.string("message")
@@ -1493,10 +1555,81 @@ struct ChatThreadView: View {
         do {
             let obj = try await api.get("/messenger/conversations/\(uuid)/messages")
             let arr = obj.jsonArray("messages").isEmpty ? obj.jsonArray("data") : obj.jsonArray("messages")
-            messages = arr
+            messages = mergeServerMessages(arr)
             assignInitialUnreadDividerIfNeeded(arr)
         } catch {
             if messages.isEmpty { messages = [] }
+        }
+    }
+
+    /// Merges server messages with optimistic local bubbles by `client_id`,
+    /// preserving any in-flight `sending` or `failed` bubbles until acknowledged by the server.
+    private func mergeServerMessages(_ serverMessages: [LipslayJSON]) -> [LipslayJSON] {
+        var serverClientIds = Set<String>()
+        var serverKeys = Set<String>()
+        for m in serverMessages {
+            let cid = m.string("client_id", default: m.json("meta").string("client_id"))
+            if !cid.isEmpty { serverClientIds.insert(cid) }
+            let key = messageActionIdentifier(m)
+            if !key.isEmpty { serverKeys.insert(key) }
+        }
+        let retainedLocal = messages.filter { m in
+            let status = m.string("status").lowercased()
+            let isPending = status == "sending" || status == "failed" || m.bool("failed")
+            guard isPending else { return false }
+            let cid = m.string("client_id", default: m.json("meta").string("client_id"))
+            if !cid.isEmpty && serverClientIds.contains(cid) {
+                return false
+            }
+            let key = messageActionIdentifier(m)
+            if !key.isEmpty && serverKeys.contains(key) {
+                return false
+            }
+            return true
+        }
+        return serverMessages + retainedLocal
+    }
+
+    /// Opens a direct 1:1 conversation from a group message sender or member row.
+    /// Blocks double taps via `isOpeningDirectChat`.
+    private func openDirectMessage(senderId: Int, senderPhone: String, senderName: String) async {
+        guard !isOpeningDirectChat, !hideMemberContacts else { return }
+        guard senderId > 0 || !senderPhone.isEmpty else { return }
+        isOpeningDirectChat = true
+        defer { isOpeningDirectChat = false }
+        activePeerName = senderName
+
+        var resolvedPeerId = senderId
+        if resolvedPeerId <= 0 && !senderPhone.isEmpty {
+            if let lookup = try? await api.post("/v1/messenger/contacts/check-single", [
+                "phone": senderPhone,
+                "identifier": senderPhone
+            ]) {
+                let root = lookup.json("data").object != nil ? lookup.json("data") : lookup
+                let userObj = root.json("user")
+                let contactObj = root.json("contact")
+                resolvedPeerId = userObj.int("id", default: contactObj.int("user_id"))
+            }
+        }
+        guard resolvedPeerId > 0 else { return }
+
+        var payload: [String: Any] = [
+            "peer_id": resolvedPeerId,
+            "type": "direct"
+        ]
+        if convId > 0 {
+            payload["source_group_id"] = convId
+        }
+        if let res = try? await api.post("/v1/chat/conversations", payload) {
+            let root = res.json("data").object != nil ? res.json("data") : res
+            let convObj = root.json("conversation").object != nil ? root.json("conversation") : root
+            var dict = convObj.object ?? [:]
+            if ((dict["name"] as? String) ?? "").isEmpty { dict["name"] = senderName }
+            if ((dict["title"] as? String) ?? "").isEmpty { dict["title"] = senderName }
+            if dict["peer_id"] == nil { dict["peer_id"] = resolvedPeerId }
+            let dmJson = LipslayJSON(dict)
+            let dmKey = !dmJson.string("uuid").isEmpty ? dmJson.string("uuid") : "\(resolvedPeerId)-\(UUID().uuidString)"
+            activeDirectDmItem = DirectDmSheetItem(id: dmKey, conversation: dmJson)
         }
     }
 
@@ -1527,27 +1660,78 @@ struct ChatThreadView: View {
         text = ""
         UserDefaults.standard.removeObject(forKey: draftStorageKey)
 
+        let clientId = UUID().uuidString
+        var optimisticDict: [String: Any] = [
+            "client_id": clientId,
+            "uuid": "local_\(clientId)",
+            "sender_id": session.userId,
+            "message": rawBody,
+            "body": rawBody,
+            "type": "text",
+            "status": "sending",
+            "created_at_human": "Sending…"
+        ]
+        if let r = currentReply {
+            if r.id > 0 { optimisticDict["reply_to_id"] = r.id }
+            if !r.uuid.isEmpty { optimisticDict["reply_to_uuid"] = r.uuid }
+        }
+        messages.append(LipslayJSON(optimisticDict))
+
         Task {
-            var payload: [String: Any] = ["message": rawBody, "body": rawBody, "type": "text"]
-            if let r = currentReply {
-                if r.id > 0 { payload["reply_to_id"] = r.id }
-                if !r.uuid.isEmpty { payload["reply_to_uuid"] = r.uuid }
-            }
+            await dispatchOutgoingText(clientId: clientId, rawBody: rawBody, reply: currentReply)
+        }
+    }
 
-            if isBroadcastConversation {
-                _ = try? await api.post("/messenger/broadcasts/\(uuid)/send", payload)
-            }
+    private func retryFailedMessage(_ msg: LipslayJSON) {
+        let clientId = msg.string("client_id", default: UUID().uuidString)
+        let body = msg.string("message").isEmpty ? msg.string("body") : msg.string("message")
+        guard !body.isEmpty else { return }
+        updateLocalBubble(clientId: clientId, status: "sending", failed: false)
+        Task {
+            await dispatchOutgoingText(clientId: clientId, rawBody: body, reply: nil)
+        }
+    }
 
-            var sent = false
-            if convId > 0 {
-                if let _ = try? await api.post("/v1/chat/conversations/\(convId)/messages", payload) {
-                    sent = true
-                }
+    private func updateLocalBubble(clientId: String, status: String, failed: Bool) {
+        guard let idx = messages.firstIndex(where: { $0.string("client_id") == clientId }) else { return }
+        var dict = messages[idx].object ?? [:]
+        dict["status"] = status
+        dict["failed"] = failed
+        if status == "sending" { dict["created_at_human"] = "Sending…" }
+        messages[idx] = LipslayJSON(dict)
+    }
+
+    private func dispatchOutgoingText(clientId: String, rawBody: String, reply: ChatReplyTarget?) async {
+        var payload: [String: Any] = [
+            "message": rawBody,
+            "body": rawBody,
+            "type": "text",
+            "client_id": clientId
+        ]
+        if let r = reply {
+            if r.id > 0 { payload["reply_to_id"] = r.id }
+            if !r.uuid.isEmpty { payload["reply_to_uuid"] = r.uuid }
+        }
+
+        if isBroadcastConversation {
+            _ = try? await api.post("/messenger/broadcasts/\(uuid)/send", payload)
+        }
+
+        var sent = false
+        if convId > 0 {
+            if (try? await api.post("/v1/chat/conversations/\(convId)/messages", payload)) != nil {
+                sent = true
             }
-            if !sent {
-                _ = try? await api.post("/messenger/conversations/\(uuid)/messages", payload)
+        }
+        if !sent {
+            if (try? await api.post("/messenger/conversations/\(uuid)/messages", payload)) != nil {
+                sent = true
             }
+        }
+        if sent {
             await load(deltaOnly: false)
+        } else {
+            updateLocalBubble(clientId: clientId, status: "failed", failed: true)
         }
     }
 
@@ -1728,6 +1912,47 @@ struct ChatThreadView: View {
             _ = try? await api.post("/messenger/conversations/\(uuid)/messages", payload)
         }
         await load(deltaOnly: false)
+        // Start resilient HTTP Live Location heartbeat (never cancelled by WebSocket disconnects)
+        if label.localizedCaseInsensitiveContains("live") {
+            startLiveLocationHeartbeat(latitude: latitude, longitude: longitude, durationMinutes: 30)
+        }
+    }
+
+    private func startLiveLocationHeartbeat(latitude: Double, longitude: Double, durationMinutes: Int) {
+        liveLocationTask?.cancel()
+        isSharingLiveLocation = true
+        let expiry = Date().addingTimeInterval(TimeInterval(durationMinutes * 60))
+        liveLocationExpiresAt = expiry
+        let targetUuid = uuid
+        liveLocationTask = Task {
+            while !Task.isCancelled && Date() < expiry {
+                _ = try? await api.post("/messenger/conversations/\(targetUuid)/live-location", [
+                    "latitude": latitude,
+                    "longitude": longitude,
+                    "active": true
+                ])
+                try? await Task.sleep(nanoseconds: 15_000_000_000)
+            }
+            await MainActor.run {
+                if self.liveLocationExpiresAt == expiry {
+                    self.isSharingLiveLocation = false
+                    self.liveLocationExpiresAt = nil
+                }
+            }
+        }
+    }
+
+    private func stopLiveLocationSharing() {
+        liveLocationTask?.cancel()
+        liveLocationTask = nil
+        isSharingLiveLocation = false
+        liveLocationExpiresAt = nil
+        let targetUuid = uuid
+        Task {
+            _ = try? await api.post("/messenger/conversations/\(targetUuid)/live-location", [
+                "active": false
+            ])
+        }
     }
 
     private func react(to msg: LipslayJSON, emoji: String) {
@@ -1815,6 +2040,10 @@ struct MessageRow: View {
     var onDeleteForMe: (() -> Void)? = nil
     var onDelete: (() -> Void)? = nil
     var onPollVoted: (() -> Void)? = nil
+    var showGroupSenderDM: Bool = false
+    var isOpeningDirectChat: Bool = false
+    var onTapSenderToDM: ((Int, String, String) -> Void)? = nil
+    var onRetryFailed: ((LipslayJSON) -> Void)? = nil
 
     private let internalMetaTypes: Set<String> = ["sync_meta", "booking_card", "call_log", "meta", "system"]
 
@@ -1878,6 +2107,30 @@ struct MessageRow: View {
         HStack {
             if isMine { Spacer(minLength: 52) }
             VStack(alignment: isMine ? .trailing : .leading, spacing: 4) {
+                if !isMine && showGroupSenderDM {
+                    let sId = item.int("sender_id", default: item.json("sender").int("id"))
+                    let sPhone = item.string("sender_phone", default: item.json("sender").string("phone"))
+                    let sName = item.string("sender_name", default: item.json("sender").string("name", default: "Member"))
+                    if (sId > 0 || !sPhone.isEmpty) && sId != SessionStore.shared.userId {
+                        Button {
+                            onTapSenderToDM?(sId, sPhone, sName)
+                        } label: {
+                            HStack(spacing: 4) {
+                                Text(sName)
+                                    .font(.system(size: 12, weight: .bold))
+                                    .foregroundColor(LipslayPalette.navBlue)
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 10, weight: .bold))
+                                    .foregroundColor(LipslayPalette.navBlue)
+                            }
+                            .frame(minWidth: 44, minHeight: 44, alignment: .leading)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(isOpeningDirectChat)
+                        .accessibilityLabel("Message \(sName) directly")
+                    }
+                }
                 if isViewOnce {
                     viewOnceBubble(
                         msgId: msgId,
@@ -2047,9 +2300,20 @@ struct MessageRow: View {
                     }
                     if isMine {
                         if isFailed {
-                            Text("⚠️ FAILED")
-                                .font(.system(size: 10, weight: .bold))
-                                .foregroundColor(LipslayPalette.danger)
+                            Button {
+                                onRetryFailed?(item)
+                            } label: {
+                                Text("⚠️ FAILED • Retry")
+                                    .font(.system(size: 10, weight: .bold))
+                                    .foregroundColor(LipslayPalette.danger)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Message failed to send. Tap to retry.")
+                        } else if statusLower == "sending" {
+                            Text("⏳")
+                                .font(.system(size: 10))
+                                .foregroundColor(LipslayPalette.subtle)
+                                .accessibilityLabel("Sending message")
                         } else {
                             // 3-Stage Ticks: ✓ (sent) | grey ✓✓ (delivered) | sky-blue ✓✓ (read)
                             Text(isDelivered ? "✓✓" : "✓")
@@ -3117,7 +3381,14 @@ struct CustomerGroupAdminSettingsSheet: View {
     @State private var joinRequests: [LipslayJSON] = []
     @State private var inviteLinkPreview: String = ""
     @State private var isSaving = false
+    @State private var isOpeningMemberDm = false
+    @State private var memberDmItem: MemberDmTarget? = nil
     @State private var statusBanner: String?
+
+    private struct MemberDmTarget: Identifiable {
+        let id: String
+        let conversation: LipslayJSON
+    }
 
     private let api = AppEnvironment.shared.api
 
@@ -3172,6 +3443,21 @@ struct CustomerGroupAdminSettingsSheet: View {
                                 }
                             }
                             Spacer()
+                            if !hideMemberContacts && (mid > 0 || !memberPhone.isEmpty) && mid != SessionStore.shared.userId {
+                                Button {
+                                    let mName = m.string("name", default: "Member")
+                                    Task { await openMemberDirectMessage(memberId: mid, memberPhone: memberPhone, memberName: mName) }
+                                } label: {
+                                    Image(systemName: "chevron.right")
+                                        .font(.system(size: 13, weight: .bold))
+                                        .foregroundColor(LipslayPalette.navBlue)
+                                        .frame(width: 44, height: 44)
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(isOpeningMemberDm)
+                                .accessibilityLabel("Message \(m.string("name", default: "Member")) directly")
+                            }
                             if mid > 0 && mid != SessionStore.shared.userId {
                                 Menu {
                                     Button(isAdmin ? "Dismiss as Admin" : "Make Group Admin") {
@@ -3285,6 +3571,40 @@ struct CustomerGroupAdminSettingsSheet: View {
                 members = conversation.jsonArray("members")
                 await loadGroupDetails()
             }
+            .sheet(item: $memberDmItem) { item in
+                NavigationStack {
+                    ChatThreadView(conversation: item.conversation)
+                }
+            }
+        }
+    }
+
+    private func openMemberDirectMessage(memberId: Int, memberPhone: String, memberName: String) async {
+        guard !isOpeningMemberDm, !hideMemberContacts else { return }
+        isOpeningMemberDm = true
+        defer { isOpeningMemberDm = false }
+        var resolvedPeerId = memberId
+        if resolvedPeerId <= 0 && !memberPhone.isEmpty {
+            if let lookup = try? await api.post("/v1/messenger/contacts/check-single", [
+                "phone": memberPhone,
+                "identifier": memberPhone
+            ]) {
+                let root = lookup.json("data").object != nil ? lookup.json("data") : lookup
+                resolvedPeerId = root.json("user").int("id", default: root.json("contact").int("user_id"))
+            }
+        }
+        guard resolvedPeerId > 0 else { return }
+        let cid = conversationId > 0 ? conversationId : conversation.int("id", default: conversation.int("conversation_id"))
+        var payload: [String: Any] = ["peer_id": resolvedPeerId, "type": "direct"]
+        if cid > 0 { payload["source_group_id"] = cid }
+        if let res = try? await api.post("/v1/chat/conversations", payload) {
+            let root = res.json("data").object != nil ? res.json("data") : res
+            let convObj = root.json("conversation").object != nil ? root.json("conversation") : root
+            var dict = convObj.object ?? [:]
+            if ((dict["name"] as? String) ?? "").isEmpty { dict["name"] = memberName }
+            if ((dict["title"] as? String) ?? "").isEmpty { dict["title"] = memberName }
+            let dmJson = LipslayJSON(dict)
+            memberDmItem = MemberDmTarget(id: dmJson.string("uuid", default: "\(resolvedPeerId)"), conversation: dmJson)
         }
     }
 

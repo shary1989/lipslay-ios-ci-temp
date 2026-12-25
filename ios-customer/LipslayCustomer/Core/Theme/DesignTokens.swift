@@ -75,6 +75,8 @@ enum LipslayPalette {
     static let luxeGold = Color(hex: 0xD4AF37)
     static let luxeGoldChampagne = Color(hex: 0xF1D58A)
     static let luxeGoldDeep = Color(hex: 0x8F6619)
+    static let heritageGoldDark = Color(hex: 0x7A5510)
+    static var offerPriceGold: Color { .adaptive(light: heritageGoldDark, dark: luxeGoldChampagne) }
     static var atelierGoldAccent: Color { .adaptive(light: luxeGoldDeep, dark: luxeGoldChampagne) }
     static let luxeRoseGold = Color(hex: 0xE8927C)
     static let luxeObsidian = Color(hex: 0x07090F)

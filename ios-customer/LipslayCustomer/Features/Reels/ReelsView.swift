@@ -347,6 +347,10 @@ final class ReelPlayerPool: ObservableObject {
         }
 
         // Photo-Reel background `audio_url` playback
+        guard reels.indices.contains(centerIdx) else {
+            stopPhotoAudio()
+            return
+        }
         let activeReel = reels[centerIdx]
         if !activeReel.isVideo && !activeReel.audioUrl.isEmpty {
             configurePhotoAudio(rawUrl: activeReel.audioUrl, isMuted: isMuted, shouldPlay: !suspended && !isPausedManually)
@@ -588,6 +592,7 @@ final class ReelsViewModel: ObservableObject {
         guard !isLoading, !isLoadingMore, hasMorePages, let currentActiveId else { return }
         let list = displayedReels
         guard let idx = list.firstIndex(where: { $0.id == currentActiveId }),
+              list.indices.contains(idx),
               idx >= max(0, list.count - 3) else { return }
 
         isLoadingMore = true
@@ -1699,6 +1704,7 @@ private struct ReelFullScreenPageView: View {
 
     @State private var showBurstHeart = false
     @State private var showAutoCaptions = false
+    @State private var isCaptionExpanded = false
     @State private var isTwoXSpeedActive = false
     @State private var edgeHoldTask: Task<Void, Never>? = nil
 
@@ -1787,23 +1793,23 @@ private struct ReelFullScreenPageView: View {
             }
 
             LinearGradient(
-                colors: [Color.black.opacity(0.72), Color.black.opacity(0.32), .clear],
+                colors: [Color.black.opacity(0.86), Color.black.opacity(0.52), .clear],
                 startPoint: .top,
                 endPoint: .bottom
             )
-            .frame(height: 145)
+            .frame(height: 124)
             .frame(maxHeight: .infinity, alignment: .top)
             .allowsHitTesting(false)
 
             LinearGradient(
-                colors: [.clear, Color.black.opacity(0.60), Color.black.opacity(0.90), Color.black.opacity(0.96)],
+                colors: [.clear, Color.black.opacity(0.55), Color.black.opacity(0.82)],
                 startPoint: .top,
                 endPoint: .bottom
             )
-            .frame(height: bottomClearance + 275)
+            .frame(height: bottomClearance + 260)
             .allowsHitTesting(false)
 
-            VStack(spacing: 10) {
+            VStack(spacing: 0) {
                 HStack(alignment: .bottom, spacing: 12) {
                     VStack(alignment: .leading, spacing: 9) {
                         HStack(spacing: 6) {
@@ -1878,10 +1884,39 @@ private struct ReelFullScreenPageView: View {
                                 .background(Color.black.opacity(0.75))
                                 .clipShape(RoundedRectangle(cornerRadius: 8))
                         } else if !reel.caption.isEmpty {
-                            Text(reel.caption)
-                                .font(.caption)
-                                .foregroundColor(.white.opacity(0.95))
-                                .lineLimit(3)
+                            let needsTruncate = reel.caption.count > 95
+                            if !isCaptionExpanded && needsTruncate {
+                                let trimmed = String(reel.caption.prefix(95))
+                                    .trimmingCharacters(in: CharacterSet(charactersIn: " .…"))
+                                Button {
+                                    withAnimation(.easeInOut(duration: 0.2)) { isCaptionExpanded = true }
+                                } label: {
+                                    (Text(trimmed)
+                                        .font(.caption)
+                                        .foregroundColor(.white.opacity(0.95))
+                                    + Text("… more")
+                                        .font(.caption.weight(.bold))
+                                        .foregroundColor(.white))
+                                    .multilineTextAlignment(.leading)
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("\(reel.caption). Tap to expand caption")
+                            } else {
+                                Button {
+                                    if needsTruncate {
+                                        withAnimation(.easeInOut(duration: 0.2)) { isCaptionExpanded = false }
+                                    }
+                                } label: {
+                                    (Text(reel.caption)
+                                        .font(.caption)
+                                        .foregroundColor(.white.opacity(0.95))
+                                    + Text(needsTruncate ? " less" : "")
+                                        .font(.caption.weight(.bold))
+                                        .foregroundColor(.white.opacity(0.85)))
+                                    .multilineTextAlignment(.leading)
+                                }
+                                .buttonStyle(.plain)
+                            }
                         }
 
                         HStack(spacing: 6) {
@@ -1892,51 +1927,55 @@ private struct ReelFullScreenPageView: View {
                                 .font(.caption2)
                                 .foregroundColor(.white.opacity(0.85))
                                 .lineLimit(1)
-                            Button {
-                                showAutoCaptions.toggle()
-                            } label: {
-                                Text("CC")
-                                    .font(.system(size: 9.5, weight: .heavy))
-                                    .foregroundColor(showAutoCaptions ? .black : .white)
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 2)
-                                    .background(showAutoCaptions ? LipslayPalette.luxeGoldChampagne : Color.white.opacity(0.22))
-                                    .clipShape(Capsule())
-                            }
-                            .buttonStyle(.plain)
                         }
 
-                        // Action CTA Chips (`⚡ Book Now` routes directly to linked service or creator!)
-                        HStack(spacing: 8) {
-                            if reel.isExpertCreator || reel.serviceId > 0 {
-                                Button(action: onBookNow) {
-                                    Text("⚡ Book Now")
-                                        .font(.system(size: 11.5, weight: .heavy))
+                        // Horizontally scrolling CTA pill row with 74pt trailing clearance for right action rail
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                if reel.isExpertCreator || reel.serviceId > 0 {
+                                    Button(action: onBookNow) {
+                                        Text("Book Service")
+                                            .font(.system(size: 11.5, weight: .heavy))
+                                            .foregroundColor(.white)
+                                            .padding(.horizontal, 12)
+                                            .padding(.vertical, 8)
+                                            .background(LipslayPalette.coral)
+                                            .clipShape(Capsule())
+                                    }
+                                }
+                                Button(action: onChat) {
+                                    Text("Chat")
+                                        .font(.system(size: 11.5, weight: .bold))
                                         .foregroundColor(.white)
                                         .padding(.horizontal, 12)
                                         .padding(.vertical, 8)
-                                        .background(LipslayPalette.coral)
+                                        .background(Color.white.opacity(0.20))
+                                        .clipShape(Capsule())
+                                }
+                                Button {
+                                    showAutoCaptions.toggle()
+                                } label: {
+                                    Text("CC")
+                                        .font(.system(size: 11.5, weight: .heavy))
+                                        .foregroundColor(showAutoCaptions ? LipslayPalette.atelierOnGold : .white)
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 8)
+                                        .background(showAutoCaptions ? LipslayPalette.luxeGoldChampagne : Color.white.opacity(0.20))
+                                        .clipShape(Capsule())
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel(showAutoCaptions ? "Hide captions" : "Show captions")
+                                Button(action: onGift) {
+                                    Text(AppConfig.APPLE_SDK_ENABLED ? "Gift" : "Appreciate")
+                                        .font(.system(size: 11.5, weight: .bold))
+                                        .foregroundColor(.white)
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 8)
+                                        .background(Color.white.opacity(0.20))
                                         .clipShape(Capsule())
                                 }
                             }
-                            Button(action: onChat) {
-                                Text("💬 Chat")
-                                    .font(.system(size: 11.5, weight: .bold))
-                                    .foregroundColor(.white)
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 8)
-                                    .background(Color.white.opacity(0.18))
-                                    .clipShape(Capsule())
-                            }
-                            Button(action: onGift) {
-                                Text(AppConfig.APPLE_SDK_ENABLED ? "🎁 Gift" : "👏 Appreciate")
-                                    .font(.system(size: 11.5, weight: .bold))
-                                    .foregroundColor(.white)
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 8)
-                                    .background(Color.white.opacity(0.18))
-                                    .clipShape(Capsule())
-                            }
+                            .padding(.trailing, 74)
                         }
                     }
                     .shadow(color: .black.opacity(0.75), radius: 3, y: 1)
@@ -1983,21 +2022,19 @@ private struct ReelFullScreenPageView: View {
                     }
                 }
                 .padding(.horizontal, 16)
-                .padding(.bottom, (reel.isVideo && isActive) ? 6 : bottomClearance)
+                .padding(.bottom, (reel.isVideo && isActive) ? 0 : bottomClearance)
 
                 if reel.isVideo && isActive {
-                    GeometryReader { geo in
-                        ZStack(alignment: .leading) {
-                            Rectangle()
-                                .fill(Color.white.opacity(0.25))
-                                .frame(height: 2.5)
-                            Rectangle()
-                                .fill(LipslayPalette.coral)
-                                .frame(width: geo.size.width * CGFloat(pool.activeProgress), height: 2.5)
-                        }
+                    ZStack(alignment: .leading) {
+                        Rectangle()
+                            .fill(Color.white.opacity(0.25))
+                            .frame(width: pageGeo.size.width, height: 2.5)
+                        Rectangle()
+                            .fill(LipslayPalette.coral)
+                            .frame(width: pageGeo.size.width * CGFloat(min(1.0, max(0.0, pool.activeProgress))), height: 2.5)
                     }
-                    .frame(height: 2.5)
-                    .padding(.bottom, max(4, bottomClearance - 10))
+                    .frame(width: pageGeo.size.width, height: 2.5)
+                    .padding(.bottom, bottomClearance)
                 }
             }
             .frame(width: pageGeo.size.width)

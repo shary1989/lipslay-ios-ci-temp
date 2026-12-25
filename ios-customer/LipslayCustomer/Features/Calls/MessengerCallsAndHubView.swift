@@ -180,21 +180,6 @@ struct MessengerCallsAndHubView: View {
 
             Spacer()
 
-            if !session.isLoggedIn {
-                Button {
-                    showLoginSheet = true
-                } label: {
-                    Text("Sign In")
-                        .font(.system(size: 12, weight: .bold))
-                        .foregroundColor(.white)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 8)
-                        .background(LipslayPalette.coral)
-                        .clipShape(Capsule())
-                }
-                .buttonStyle(.plain)
-            }
-
             Button {
                 theme.toggle()
             } label: {
@@ -521,11 +506,27 @@ struct MessengerCallsAndHubView: View {
             }
 
             if !session.isLoggedIn {
-                LipslayEmptyState(
-                    icon: "phone.badge.checkmark",
-                    title: "Sign in to view HD Call History",
-                    subtitle: "Make crystal-clear encrypted voice & video calls with verified UAE specialists."
-                )
+                VStack(spacing: 12) {
+                    Image(systemName: "phone.badge.checkmark")
+                        .font(.system(size: 38))
+                        .foregroundColor(LipslayPalette.subtle)
+                    Text("Your calls appear here")
+                        .font(.headlineSmall)
+                        .foregroundColor(LipslayPalette.ink)
+                        .multilineTextAlignment(.center)
+                    Text("Sign in to view call history and make encrypted voice & video calls with verified specialists.")
+                        .font(.bodySmall)
+                        .foregroundColor(LipslayPalette.mute)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 16)
+                    LipslayPrimaryButton(title: "Sign In", icon: "person.badge.key.fill") {
+                        showLoginSheet = true
+                    }
+                    .frame(maxWidth: 200)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 24)
+                .padding(.horizontal, 16)
                 .background(LipslayPalette.surface2)
                 .clipShape(RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
             } else if filteredCalls.isEmpty && !isLoadingCalls {

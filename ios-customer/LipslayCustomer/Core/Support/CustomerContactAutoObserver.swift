@@ -2,6 +2,63 @@ import SwiftUI
 import Contacts
 import Combine
 import UIKit
+import Security
+import CryptoKit
+
+/// In-memory actor cache for device contacts so opening the Contacts sheet renders
+/// local entries in <50ms without blocking `@MainActor` on `CNContactStore` enumeration.
+actor DeviceContactsMemoryCache {
+    static let shared = DeviceContactsMemoryCache()
+
+    private var contacts: [[String: String]] = []
+    private var lastFingerprint: String = ""
+    private var isWarmed: Bool = false
+
+    func cachedContacts() -> [[String: String]] {
+        contacts
+    }
+
+    func cachedLipslayJSON() -> [LipslayJSON] {
+        contacts.map { entry in
+            LipslayJSON([
+                "name": entry["name"] ?? "",
+                "phone": entry["phone"] ?? "",
+                "is_registered": false
+            ])
+        }
+    }
+
+    func fingerprint() -> String {
+        lastFingerprint
+    }
+
+    func warmIfNeeded(force: Bool = false) async -> [[String: String]] {
+        if isWarmed && !force && !contacts.isEmpty {
+            return contacts
+        }
+        let fresh = await CustomerContactAutoObserver.readContactsOffMainThread()
+        contacts = fresh
+        lastFingerprint = Self.computeFingerprint(for: fresh)
+        isWarmed = true
+        return fresh
+    }
+
+    func clear() {
+        contacts = []
+        lastFingerprint = ""
+        isWarmed = false
+    }
+
+    private static func computeFingerprint(for items: [[String: String]]) -> String {
+        guard !items.isEmpty else { return "" }
+        let normalized = items
+            .map { "\($0["phone"] ?? "")|\($0["name"] ?? "")" }
+            .sorted()
+            .joined(separator: "\n")
+        let digest = SHA256.hash(data: Data(normalized.utf8))
+        return digest.map { String(format: "%02x", $0) }.joined()
+    }
+}
 
 /// Automatic background-safe Contacts observer and privacy controller (`LOCK-173` compliant).
 /// Reads device contacts off the main thread in batches of <= 200 when OS Contacts permission
@@ -13,10 +70,18 @@ final class CustomerContactAutoObserver: ObservableObject {
     nonisolated static let MAX_AUTO_SOFT_PROMPTS = 3
 
     private static let installIdKey = "customer_device_install_id"
+    private static let keychainService = "com.lipslay.Customerapp.contacts"
+    private static let keychainInstallAccount = "device_install_id"
+    private static let lastUploadedHashKey = "customer_contacts_last_uploaded_hash"
     private static let privacyEnabledKey = "customer_contacts_privacy_enabled"
     private static let lastRefreshKey = "customer_contacts_last_refresh_ms"
     private nonisolated static let dismissCountKey = "contacts_soft_disclosure_dismiss_count"
     private nonisolated static let snoozedUntilKey = "allow_access_sheet_snoozed_until"
+
+    nonisolated static var hasAffirmativeConsent: Bool {
+        UserDefaults.standard.string(forKey: "contacts_consent_policy_version") == "v2_two_step_affirmative"
+            || (UserDefaults.standard.bool(forKey: privacyEnabledKey) && isContactsPermissionGranted())
+    }
 
     nonisolated static var softDisclosureDismissCount: Int {
         UserDefaults.standard.integer(forKey: dismissCountKey)
@@ -52,6 +117,8 @@ final class CustomerContactAutoObserver: ObservableObject {
                 debounceTask?.cancel()
                 cachedMatchedContacts = []
                 lastMatchedCount = 0
+                UserDefaults.standard.removeObject(forKey: Self.lastUploadedHashKey)
+                Task { await DeviceContactsMemoryCache.shared.clear() }
             }
         }
     }
@@ -65,12 +132,17 @@ final class CustomerContactAutoObserver: ObservableObject {
 
     private init() {
         let ud = UserDefaults.standard
-        if let existingId = ud.string(forKey: Self.installIdKey), !existingId.isEmpty {
+        if let keychainId = Self.readInstallIdFromKeychain(), !keychainId.isEmpty {
+            deviceInstallId = keychainId
+            ud.set(keychainId, forKey: Self.installIdKey)
+        } else if let existingId = ud.string(forKey: Self.installIdKey), !existingId.isEmpty {
             deviceInstallId = existingId
+            Self.saveInstallIdToKeychain(existingId)
         } else {
             let generated = UUID().uuidString
-            ud.set(generated, forKey: Self.installIdKey)
             deviceInstallId = generated
+            Self.saveInstallIdToKeychain(generated)
+            ud.set(generated, forKey: Self.installIdKey)
         }
 
         if ud.object(forKey: Self.privacyEnabledKey) != nil {
@@ -78,6 +150,38 @@ final class CustomerContactAutoObserver: ObservableObject {
         } else {
             contactsPrivacyEnabled = true
         }
+    }
+
+    private static func saveInstallIdToKeychain(_ value: String) {
+        let data = Data(value.utf8)
+        let deleteQuery: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: keychainService,
+            kSecAttrAccount as String: keychainInstallAccount
+        ]
+        SecItemDelete(deleteQuery as CFDictionary)
+        let addQuery: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: keychainService,
+            kSecAttrAccount as String: keychainInstallAccount,
+            kSecValueData as String: data,
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        ]
+        SecItemAdd(addQuery as CFDictionary, nil)
+    }
+
+    private static func readInstallIdFromKeychain() -> String? {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: keychainService,
+            kSecAttrAccount as String: keychainInstallAccount,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne
+        ]
+        var item: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        guard status == errSecSuccess, let data = item as? Data else { return nil }
+        return String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     deinit {
@@ -159,14 +263,22 @@ final class CustomerContactAutoObserver: ObservableObject {
             await self.reportPermissionTelemetry()
         }
 
-        if Self.isContactsPermissionGranted() && contactsPrivacyEnabled {
-            if UserDefaults.standard.object(forKey: Self.privacyEnabledKey) == nil {
-                contactsPrivacyEnabled = true
+        if Self.isContactsPermissionGranted() && contactsPrivacyEnabled && Self.hasAffirmativeConsent {
+            Task.detached(priority: .utility) {
+                _ = await DeviceContactsMemoryCache.shared.warmIfNeeded(force: true)
             }
             Task {
-                _ = await refreshContactsIfPermitted()
+                _ = await refreshContactsIfPermitted(deltaOnly: true)
             }
         }
+    }
+
+    /// Merges any previously uploaded guest device contacts (via stable Keychain `device_install_id`)
+    /// into the newly authenticated account.
+    func mergeGuestContactsOnLogin() async {
+        guard Self.isContactsPermissionGranted(), contactsPrivacyEnabled else { return }
+        _ = await refreshContactsIfPermitted(deltaOnly: false)
+        await reportPermissionTelemetry()
     }
 
     func reportPermissionTelemetry() async {
@@ -248,9 +360,10 @@ final class CustomerContactAutoObserver: ObservableObject {
     }
 
     /// Reads device contacts off the main thread in batches of `<= 200` and uploads to the
-    /// authenticated or guest matching endpoint.
+    /// authenticated or guest matching endpoint. When `deltaOnly` is true, skips upload if
+    /// the contact list fingerprint matches the last uploaded hash.
     @discardableResult
-    func refreshContactsIfPermitted() async -> [LipslayJSON] {
+    func refreshContactsIfPermitted(deltaOnly: Bool = false) async -> [LipslayJSON] {
         guard Self.isContactsPermissionGranted(), contactsPrivacyEnabled else { return [] }
         guard !isUploading else { return cachedMatchedContacts }
 
@@ -261,8 +374,14 @@ final class CustomerContactAutoObserver: ObservableObject {
             isRefreshing = false
         }
 
-        let rawContacts = await Self.readContactsOffMainThread()
+        let rawContacts = await DeviceContactsMemoryCache.shared.warmIfNeeded(force: true)
         guard !rawContacts.isEmpty else { return [] }
+
+        let fingerprint = await DeviceContactsMemoryCache.shared.fingerprint()
+        let lastHash = UserDefaults.standard.string(forKey: Self.lastUploadedHashKey) ?? ""
+        if deltaOnly && !fingerprint.isEmpty && fingerprint == lastHash {
+            return cachedMatchedContacts
+        }
 
         let api = AppEnvironment.shared.api
         let isAuthenticated = !(AppEnvironment.shared.session.token ?? "")
@@ -334,6 +453,9 @@ final class CustomerContactAutoObserver: ObservableObject {
         }
 
         UserDefaults.standard.set(Int64(Date().timeIntervalSince1970 * 1000), forKey: Self.lastRefreshKey)
+        if !fingerprint.isEmpty {
+            UserDefaults.standard.set(fingerprint, forKey: Self.lastUploadedHashKey)
+        }
         cachedMatchedContacts = matched
         lastMatchedCount = matched.count
         return matched
@@ -345,11 +467,13 @@ final class CustomerContactAutoObserver: ObservableObject {
         contactsPrivacyEnabled = false
         cachedMatchedContacts = []
         lastMatchedCount = 0
+        await DeviceContactsMemoryCache.shared.clear()
 
         let ud = UserDefaults.standard
         ud.removeObject(forKey: "contacts_consent_policy_version")
         ud.removeObject(forKey: "contacts_consent_granted_at_ms")
         ud.removeObject(forKey: Self.lastRefreshKey)
+        ud.removeObject(forKey: Self.lastUploadedHashKey)
 
         let api = AppEnvironment.shared.api
         let revokeBody: [String: Any] = [
