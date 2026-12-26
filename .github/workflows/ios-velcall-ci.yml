@@ -93,7 +93,7 @@ jobs:
           echo "Verified Info.plist: id=$SIM_BUNDLE ver=$SIM_SHORT_VER ($SIM_BUILD_VER)"
           test "$SIM_BUNDLE" = "com.velcall.app"
           test "$SIM_SHORT_VER" = "1.0.2"
-          test "$SIM_BUILD_VER" = "10"
+          test "$SIM_BUILD_VER" = "11"
 
           echo "=== RUNNING XCTEST ROUND-3 PARITY UNIT & CONTRACT SUITE ==="
           xcodebuild test \

@@ -29,7 +29,7 @@
     <key>NSMicrophoneUsageDescription</key>
     <string>VelCall uses your microphone for encrypted HD voice/video calls and voice notes.</string>
     <key>NSContactsUsageDescription</key>
-    <string>VelCall uploads your phonebook contact names and numbers over encrypted HTTPS to https://velcall.com so you can see which friends are on VelCall and keep your in-app directory up to date.</string>
+    <string>VelCall accesses your contacts so you can message and call friends who are on VelCall.</string>
     <key>NSPhotoLibraryUsageDescription</key>
     <string>VelCall accesses your photo library so you can send photos, videos, and status updates.</string>
     <key>NSFaceIDUsageDescription</key>
