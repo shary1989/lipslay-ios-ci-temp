@@ -762,6 +762,7 @@ public struct CallOverlayView: View {
 private struct GroupCallParticipantTile: View {
     let participant: VCGroupCallParticipant
     let palette: VelCallPalette
+    var fillHeight: Bool = false
 
     var body: some View {
         ZStack {
@@ -771,11 +772,14 @@ private struct GroupCallParticipantTile: View {
                 RoundedRectangle(cornerRadius: 20, style: .continuous)
                     .stroke(palette.gold, lineWidth: 2)
                     .shadow(color: palette.gold.opacity(0.5), radius: 4)
+            } else {
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .stroke(palette.gold.opacity(0.25), lineWidth: 1)
             }
             VStack(spacing: 8) {
                 LuxuryAvatarView(
                     name: participant.name,
-                    size: 64,
+                    size: fillHeight ? 76 : 64,
                     isOnline: true,
                     palette: palette,
                     userId: participant.id,
@@ -784,7 +788,7 @@ private struct GroupCallParticipantTile: View {
                     ringSeen: false
                 )
                 Text(participant.name)
-                    .font(.callout)
+                    .font(.callout.weight(.medium))
                     .lineLimit(1)
                     .foregroundColor(palette.textPrimary)
                 HStack(spacing: 6) {
@@ -800,9 +804,9 @@ private struct GroupCallParticipantTile: View {
                     }
                 }
             }
-            .padding(8)
+            .padding(10)
         }
-        .frame(height: 140)
+        .frame(maxWidth: .infinity, minHeight: 140, maxHeight: fillHeight ? .infinity : 165)
     }
 }
 
@@ -830,15 +834,15 @@ public struct GroupCallOverlayView: View {
         ZStack {
             palette.bg.ignoresSafeArea()
 
-            VStack(spacing: 16) {
+            VStack(spacing: 10) {
                 header
                 grid
-                Spacer()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 dock
             }
-            .padding(.horizontal, 16)
-            .padding(.top, 12)
-            .padding(.bottom, 24)
+            .padding(.horizontal, 14)
+            .padding(.top, 8)
+            .padding(.bottom, 10)
         }
     }
 
@@ -912,17 +916,29 @@ public struct GroupCallOverlayView: View {
         ZStack {
             if store.uitestInitialRoute == nil {
                 VelCallWebRtcStageView(controller: groupRtc, isGroup: true)
-                    .frame(maxWidth: .infinity, minHeight: 180, maxHeight: 320)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
                     .opacity(groupRtc.hasRemoteVideo ? 1 : 0.001)
             }
             if !groupRtc.hasRemoteVideo {
                 let list = dynamicParticipants.isEmpty ? room.participants : dynamicParticipants
-                LazyVGrid(
-                    columns: [GridItem(.adaptive(minimum: 140), spacing: 12)],
-                    spacing: 12
-                ) {
-                    ForEach(list) { participant in
-                        GroupCallParticipantTile(participant: participant, palette: palette)
+                if list.count == 1, let first = list.first {
+                    GroupCallParticipantTile(participant: first, palette: palette, fillHeight: true)
+                } else if list.count == 2 {
+                    VStack(spacing: 10) {
+                        GroupCallParticipantTile(participant: list[0], palette: palette, fillHeight: true)
+                        GroupCallParticipantTile(participant: list[1], palette: palette, fillHeight: true)
+                    }
+                } else {
+                    ScrollView {
+                        LazyVGrid(
+                            columns: [GridItem(.adaptive(minimum: 140), spacing: 10)],
+                            spacing: 10
+                        ) {
+                            ForEach(list) { participant in
+                                GroupCallParticipantTile(participant: participant, palette: palette, fillHeight: false)
+                            }
+                        }
                     }
                 }
             }

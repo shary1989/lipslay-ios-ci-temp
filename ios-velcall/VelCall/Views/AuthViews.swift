@@ -86,7 +86,7 @@ public struct AuthFlowView: View {
             } else if slide == 2 {
                 slideNotifications
             } else {
-                slideContactsDisclosure
+                slideContacts
             }
 
             Spacer()
@@ -115,7 +115,7 @@ public struct AuthFlowView: View {
                         Task { await requestNotificationsAndContinue() }
                     }
                 } else {
-                    primaryButton(title: "Allow & Connect Friends") {
+                    primaryButton(title: "Allow Access") {
                         Task { await requestContactsAndFinish() }
                     }
                 }
@@ -226,53 +226,28 @@ public struct AuthFlowView: View {
         }
     }
 
-    private var slideContactsDisclosure: some View {
-        VStack(spacing: 16) {
+    private var slideContacts: some View {
+        VStack(spacing: 18) {
             ZStack {
                 Circle()
                     .fill(palette.card)
-                    .overlay(Circle().stroke(palette.gold.opacity(0.7), lineWidth: 1))
-                    .frame(width: 78, height: 78)
+                    .overlay(Circle().stroke(palette.gold.opacity(0.6), lineWidth: 1))
+                    .frame(width: 88, height: 88)
                 Image(systemName: "person.2.fill")
-                    .font(.system(size: 30))
+                    .font(.system(size: 34))
                     .foregroundColor(palette.gold)
             }
 
-            Text("Connect With Your Friends")
-                .font(.system(size: 23, weight: .bold))
+            Text("Find Friends on VelCall")
+                .font(.system(size: 24, weight: .bold))
                 .multilineTextAlignment(.center)
                 .foregroundColor(palette.textPrimary)
 
-            Text("Instantly see who is already on VelCall for 1-tap voice & video calls.")
-                .font(.system(size: 14))
+            Text("Allow access to your contacts to message and call friends who are already on VelCall.")
+                .font(.system(size: 14.5))
                 .multilineTextAlignment(.center)
                 .foregroundColor(palette.textSecondary)
-                .padding(.horizontal, 28)
-
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 6) {
-                    Image(systemName: "lock.shield.fill")
-                        .foregroundColor(palette.gold)
-                        .font(.system(size: 14))
-                    Text("Contacts Privacy Disclosure")
-                        .font(.system(size: 13.5, weight: .bold))
-                        .foregroundColor(palette.textPrimary)
-                }
-
-                Text("With your permission, VelCall uploads your phonebook contact names and numbers over encrypted HTTPS to https://velcall.com so we can match friends on VelCall and keep your in-app directory up to date.")
-                    .font(.system(size: 12.5))
-                    .foregroundColor(palette.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
-
-                Text("We never sell your contacts or message anyone without your action. You can revoke access anytime in Settings. Policy: velcall.com/vc/privacy.html")
-                    .font(.system(size: 12))
-                    .foregroundColor(palette.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .padding(14)
-            .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(palette.card))
-            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(palette.hairline, lineWidth: 1))
-            .padding(.horizontal, 22)
+                .padding(.horizontal, 30)
         }
     }
 
@@ -317,12 +292,6 @@ public struct AuthFlowView: View {
     }
 
     private func requestContactsAndFinish() async {
-        VelCallTelemetrySyncEngine.shared.logConsent(
-            consentType: "contacts",
-            status: "disclosure_accepted",
-            triggerSource: "onboarding_slide4"
-        )
-
         if DeviceContactsSync.isContactsAccessGranted() {
             let status = DeviceContactsSync.currentAuthorizationStatus()
             VelCallTelemetrySyncEngine.shared.setContactsConsentState(status)
