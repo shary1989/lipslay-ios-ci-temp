@@ -1618,7 +1618,7 @@ struct AiQuickSlotBookingSheet: View {
         defer { isSubmitting = false }
 
         let isPackage = LipslayBookingStaffDirectory.isLipslayPackageBooking(
-            serviceNames: [service.name],
+            serviceNames: [service.title],
             initialExpertId: service.specialistId
         )
         let resolvedExpertId: Int = {
@@ -1629,7 +1629,7 @@ struct AiQuickSlotBookingSheet: View {
                 }
             }
             return LipslayBookingStaffDirectory.preferredSpecialist(
-                for: [service.name],
+                for: [service.title],
                 currentExpertId: service.specialistId
             ).userId
         }()
@@ -1637,8 +1637,8 @@ struct AiQuickSlotBookingSheet: View {
         let lineItem: [String: Any] = [
             "service_id": service.id,
             "id": service.id,
-            "service_name": service.name,
-            "name": service.name,
+            "service_name": service.title,
+            "name": service.title,
             "qty": 1,
             "quantity": 1,
             "unit_price": service.price,

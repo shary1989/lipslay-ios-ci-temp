@@ -1140,7 +1140,7 @@ struct BookingWizardView: View {
                             Task { await loadSlots() }
                         } label: {
                             HStack(spacing: 10) {
-                                LipslayAsyncImage(urlString: spec.avatarUrl, cornerRadius: 20)
+                                LipslayAsyncImage(path: spec.avatarUrl)
                                     .frame(width: 40, height: 40)
                                     .clipShape(Circle())
                                 VStack(alignment: .leading, spacing: 2) {
