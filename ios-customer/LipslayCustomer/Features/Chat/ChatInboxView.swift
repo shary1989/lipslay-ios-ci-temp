@@ -3890,16 +3890,9 @@ struct CustomerContactsAndNewChatSheet: View {
             contacts.append(contentsOf: matchedRows)
         }
 
-        async let chatContactsTask: LipslayJSON? = try? api.get("/v1/chat/contacts")
-        async let msgContactsTask: LipslayJSON? = try? api.get("/messenger/contacts")
-        let (chatContactsRes, msgContactsRes) = await (chatContactsTask, msgContactsTask)
-        if let res = chatContactsRes {
+        if let res = try? await api.get("/v1/chat/contacts") {
             let serverList = res.jsonArray("data").isEmpty ? res.jsonArray("contacts") : res.jsonArray("data")
             contacts.append(contentsOf: serverList)
-        }
-        if let res = msgContactsRes {
-            let msgList = res.jsonArray("contacts").isEmpty ? res.jsonArray("data") : res.jsonArray("contacts")
-            contacts.append(contentsOf: msgList)
         }
     }
 

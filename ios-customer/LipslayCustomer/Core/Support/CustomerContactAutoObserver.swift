@@ -386,6 +386,10 @@ final class CustomerContactAutoObserver: ObservableObject {
         status: String,
         triggerSource: String
     ) async {
+        // `/v1/privacy/consent` requires Sanctum auth — skip for unauthenticated guests to eliminate 401 log spam.
+        guard !(AppEnvironment.shared.session.token ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return
+        }
         let api = AppEnvironment.shared.api
         let payload: [String: Any] = [
             "device_install_id": deviceInstallId,
@@ -406,6 +410,9 @@ final class CustomerContactAutoObserver: ObservableObject {
 
     @discardableResult
     func fetchPrivacyStatus() async -> CustomerServerPrivacyStatus? {
+        guard !(AppEnvironment.shared.session.token ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return serverPrivacyStatus
+        }
         let api = AppEnvironment.shared.api
         let encodedId = deviceInstallId.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? deviceInstallId
         guard let res = try? await api.get("/v1/privacy/status?device_install_id=\(encodedId)&platform=ios&app_type=customer") else {

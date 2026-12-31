@@ -792,8 +792,8 @@ struct HamsafarView: View {
 
     private func performSwipePass(_ profile: LipslayJSON, deckCount: Int) {
         let pid = HamsafarCardHelper.profileId(profile)
-        Task {
-            if !pid.isEmpty {
+        if SessionStore.shared.isLoggedIn && !pid.isEmpty {
+            Task {
                 _ = try? await api.post("/hamsafar/interest", [
                     "target_id": pid,
                     "profile_id": pid,

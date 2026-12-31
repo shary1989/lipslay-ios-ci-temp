@@ -61,8 +61,8 @@ struct BookingWizardView: View {
     @State private var saveAddressToAccount: Bool = true
     @State private var showMapPinPicker = false
 
-    // Step 3: Promo, Live Quote (GIFT50 12.5%), Loyalty & LOCK-163 Payment
-    @State private var paymentMethod: String = "stripe" // "wallet" or "stripe" (LOCK-163)
+    // Step 3: Promo, Live Quote (GIFT50 12.5%), Loyalty & Payment (COD / Wallet / Stripe 3DS)
+    @State private var paymentMethod: String = "cod" // "cod", "wallet", or "stripe"
     @State private var promoInput: String = ""
     @State private var promoStatusMessage: String? = nil
     @State private var isGiftWalletCouponActive: Bool = false
@@ -459,6 +459,9 @@ struct BookingWizardView: View {
 
             referencePhotosSection
 
+            // LOCK-254: Official 4-Staff Specialist Chooser (Simran, Nazia, Mahak, Mr. Zain)
+            specialistChooserSection
+
             Text("Select Date (UAE Time)").font(.titleMedium).foregroundColor(LipslayPalette.ink)
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 10) {
@@ -838,16 +841,24 @@ struct BookingWizardView: View {
                     .foregroundColor((draft.promoDiscount > 0 || isGiftWalletCouponActive) ? LipslayPalette.emerald : LipslayPalette.amber)
             }
 
-            // LOCK-163 Billing Policy: Lipslay Wallet + Live Stripe Card ONLY (zero fake Apple Pay / Bank Transfer!)
+            // Payment Method: Cash on Delivery (default for instant guest/auth UAE booking) + Lipslay Wallet + Live Stripe 3DS
             Text("Payment Method").font(.titleMedium).foregroundColor(LipslayPalette.ink)
             paymentOption(
-                id: "wallet",
-                icon: "wallet.pass.fill",
-                title: "👛 Pay with Lipslay Wallet",
-                subtitle: wallet.balance >= effectivePayableTotal
-                    ? "Available: \(wallet.currency) \(String(format: "%.2f", wallet.balance)) — instant 1-tap wallet payment"
-                    : "Available: \(wallet.currency) \(String(format: "%.2f", wallet.balance)) — top up shortfall via Live Stripe 3DS"
+                id: "cod",
+                icon: "banknote.fill",
+                title: "💵 Cash / Card at Doorstep (Pay After Service)",
+                subtitle: "Zero upfront charge · Pay specialist after your home service"
             )
+            if session.isLoggedIn {
+                paymentOption(
+                    id: "wallet",
+                    icon: "wallet.pass.fill",
+                    title: "👛 Pay with Lipslay Wallet",
+                    subtitle: wallet.balance >= effectivePayableTotal
+                        ? "Available: \(wallet.currency) \(String(format: "%.2f", wallet.balance)) — instant 1-tap wallet payment"
+                        : "Available: \(wallet.currency) \(String(format: "%.2f", wallet.balance)) — top up shortfall via Live Stripe 3DS"
+                )
+            }
             paymentOption(
                 id: "stripe",
                 icon: "creditcard.fill",
@@ -955,14 +966,22 @@ struct BookingWizardView: View {
                     submitError = nil
                     step = 2
                 } else if step == 2 {
-                    guard !area.trimmingCharacters(in: .whitespaces).isEmpty else {
+                    let cleanArea = area.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let cleanFlat = flatVilla.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !cleanArea.isEmpty else {
                         submitError = "Please enter your district / neighborhood or drop a GPS pin."
                         return
                     }
-                    guard !contactPhone.trimmingCharacters(in: .whitespaces).isEmpty else {
-                        submitError = "Please enter your UAE contact mobile number."
+                    guard !LipslayBookingStaffDirectory.containsEmailLikeAddress(cleanArea),
+                          !LipslayBookingStaffDirectory.containsEmailLikeAddress(cleanFlat) else {
+                        submitError = "Please enter your actual Villa / Flat / Building & Area address (not an email address)."
                         return
                     }
+                    guard let normalizedPhone = LipslayBookingStaffDirectory.normalizedBookingPhone(contactPhone) else {
+                        submitError = "Please enter a valid mobile number (e.g. +971 50 XXX XXXX) so our specialist can reach you."
+                        return
+                    }
+                    contactPhone = normalizedPhone
                     submitError = nil
                     if session.isLoggedIn && selectedAddressId == nil && saveAddressToAccount {
                         Task { await persistNewAddress() }
@@ -1079,6 +1098,87 @@ struct BookingWizardView: View {
         }
     }
 
+    // MARK: - LOCK-254 4-Staff Official Specialist Chooser
+
+    private var specialistChooserSection: some View {
+        let isPackage = LipslayBookingStaffDirectory.isLipslayPackageBooking(
+            serviceNames: draft.items.map(\.name),
+            initialExpertId: draft.selectedExpertId ?? 0
+        )
+        let activeExpertId: Int = {
+            if let cur = draft.selectedExpertId, cur > 0 {
+                let norm = LipslayBookingStaffDirectory.normalizeToUserId(cur)
+                if !isPackage || LipslayBookingStaffDirectory.isOfficialPackageSpecialist(norm) {
+                    return norm
+                }
+            }
+            return LipslayBookingStaffDirectory.preferredSpecialist(
+                for: draft.items.map(\.name),
+                currentExpertId: draft.selectedExpertId
+            ).userId
+        }()
+
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("Choose Specialist")
+                    .font(.titleMedium)
+                    .foregroundColor(LipslayPalette.ink)
+                Spacer()
+                Text(isPackage ? "Official UAE Team" : "Verified Pros")
+                    .font(.caption.weight(.bold))
+                    .foregroundColor(LipslayPalette.coral)
+            }
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 10) {
+                    ForEach(LipslayBookingStaffDirectory.officialPackageSpecialists) { spec in
+                        let isSelected = activeExpertId == spec.userId
+                        Button {
+                            draft.selectedExpertId = spec.userId
+                            draft.selectedExpertName = spec.name
+                            draft.selectedSlot = ""
+                            Task { await loadSlots() }
+                        } label: {
+                            HStack(spacing: 10) {
+                                LipslayAsyncImage(urlString: spec.avatarUrl, cornerRadius: 20)
+                                    .frame(width: 40, height: 40)
+                                    .clipShape(Circle())
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(spec.name)
+                                        .font(.labelLarge)
+                                        .foregroundColor(isSelected ? .white : LipslayPalette.ink)
+                                    Text(spec.roleLabel)
+                                        .font(.caption2)
+                                        .foregroundColor(isSelected ? .white.opacity(0.9) : LipslayPalette.mute)
+                                        .lineLimit(1)
+                                }
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .background(isSelected ? LipslayPalette.coral : LipslayPalette.surface2)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: Radius.sm, style: .continuous)
+                                    .stroke(isSelected ? LipslayPalette.coral : LipslayPalette.border, lineWidth: 1)
+                            )
+                            .clipShape(RoundedRectangle(cornerRadius: Radius.sm, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+        }
+        .onAppear {
+            if draft.selectedExpertId == nil || (isPackage && !LipslayBookingStaffDirectory.isOfficialPackageSpecialist(draft.selectedExpertId ?? 0)) {
+                let pref = LipslayBookingStaffDirectory.preferredSpecialist(
+                    for: draft.items.map(\.name),
+                    currentExpertId: draft.selectedExpertId
+                )
+                draft.selectedExpertId = pref.userId
+                draft.selectedExpertName = pref.name
+            }
+        }
+    }
+
     // MARK: - Live Checkout Quote (`POST /checkout/live-quote`)
 
     @MainActor
@@ -1090,8 +1190,10 @@ struct BookingWizardView: View {
         let body: [String: Any] = [
             "subtotal_aed": draft.subtotal,
             "subtotal": draft.subtotal,
+            "order_total": draft.subtotal,
             "transport_fee": draft.transportFee,
             "payment_method": paymentMethod,
+            "city": city,
             "coupon_code": draft.promoCode,
             "service_ids": draft.items.map(\.serviceId)
         ]
@@ -1118,25 +1220,33 @@ struct BookingWizardView: View {
                 default: max(0, draft.subtotal + draft.transportFee - promoUsed - couponDisc)
             )
         )
-        let title = banner.string("title", default: "🎁 Gift Wallet (12.5% Per Booking)")
-        let subtitle = banner.string(
-            "subtitle",
-            default: promoUsed > 0
-                ? "AED \(Money.format(promoUsed)) (12.5%) automatically applied from your Gift Wallet!"
-                : ""
-        )
+        let autoGiftTitle = d.string("congratulation_title", default: res.string("congratulation_title"))
+        let autoGiftMsg = d.string("congratulation_message", default: res.string("congratulation_message"))
+        let title = !autoGiftTitle.isEmpty
+            ? autoGiftTitle
+            : banner.string("title", default: "🎁 Gift Wallet (12.5% Per Booking)")
+        let subtitle = !autoGiftMsg.isEmpty
+            ? autoGiftMsg
+            : banner.string(
+                "subtitle",
+                default: promoUsed > 0
+                    ? "AED \(Money.format(promoUsed)) (12.5%) automatically applied from your Gift Wallet!"
+                    : ""
+            )
         let shouldShow = banner.object != nil || promoUsed > 0 || isGiftWalletCouponActive
 
-        liveQuote = LiveCheckoutQuote(
-            subtotalAed: d.double("subtotal_aed", default: draft.subtotal),
-            promoUsedAed: promoUsed,
-            promoRemainingAfterAed: promoRem,
-            couponDiscountAed: couponDisc,
-            payableNowAed: payableNow,
-            bannerTitle: title,
-            bannerSubtitle: subtitle,
-            showBanner: shouldShow
-        )
+        if promoUsed > 0 || !isGiftWalletCouponActive {
+            liveQuote = LiveCheckoutQuote(
+                subtotalAed: d.double("subtotal_aed", default: draft.subtotal),
+                promoUsedAed: promoUsed,
+                promoRemainingAfterAed: promoRem,
+                couponDiscountAed: couponDisc,
+                payableNowAed: payableNow,
+                bannerTitle: title,
+                bannerSubtitle: subtitle,
+                showBanner: shouldShow
+            )
+        }
     }
 
     // MARK: - API Calls
@@ -1164,7 +1274,7 @@ struct BookingWizardView: View {
 
         let candidatePaths = [
             "/v1/mobile/booking/slots?\(qStr)",
-            "/booking/slots?\(qStr)"
+            "/booking/available-slots?\(qStr)"
         ]
 
         for path in candidatePaths {
@@ -1298,17 +1408,18 @@ struct BookingWizardView: View {
             "code": code,
             "coupon_code": code,
             "promo_code": code,
+            "order_total": draft.subtotal,
             "subtotal": draft.subtotal,
             "subtotal_aed": draft.subtotal,
             "amount": draft.subtotal,
+            "city": city,
             "payment_method": paymentMethod,
             "service_ids": draft.items.map(\.serviceId)
         ]
 
+        // Live S1 public optional-sanctum endpoints only (zero dead 404 `/apply-coupon` or `/coupon/check` calls)
         let endpoints = [
             "/coupons/check",
-            "/v1/mobile/booking/apply-coupon",
-            "/coupon/check",
             "/v1/universal/rewards/validate-promo"
         ]
 
@@ -1319,27 +1430,70 @@ struct BookingWizardView: View {
                 let obj = root.json("data").object != nil ? root.json("data") : root
 
                 let isGiftCoupon = obj.bool("is_gift_wallet_coupon", default: root.bool("is_gift_wallet_coupon"))
-                let giftRem = obj.double("promo_wallet_remaining_aed", default: root.double("promo_wallet_remaining_aed"))
+                let serverSlice = Money.amount(
+                    obj.value("promo_used_aed").raw
+                        ?? obj.value("discount_amount").raw
+                        ?? obj.value("discount_aed").raw
+                        ?? root.value("promo_used_aed").raw
+                        ?? root.value("discount_amount").raw
+                )
+                let giftRem = obj.double(
+                    "promo_wallet_remaining_aed",
+                    default: obj.double(
+                        "promo_remaining_after_aed",
+                        default: root.double("promo_wallet_remaining_aed", default: max(0, 50.0 - serverSlice))
+                    )
+                )
                 if isGiftCoupon {
                     isGiftWalletCouponActive = true
                     draft.promoCode = code
                     draft.promoDiscount = 0
-                    if giftRem > 0 {
-                        wallet.promoBalanceAed = giftRem
-                        wallet.bonusBalance = giftRem
-                    }
-                    await wallet.fetchBalance()
-                    await refreshLiveQuote()
-                    let appliedSlice = liveQuote?.promoUsedAed ?? (draft.subtotal * 0.125)
-                    promoStatusMessage = obj.string(
-                        "message",
-                        default: "🎁 \(code) Gift Wallet active! Saving AED \(Money.format(appliedSlice)) (12.5%) on this booking."
+                    let computed = LipslayBookingStaffDirectory.computeGiftShareSlice(
+                        subtotalAed: draft.subtotal,
+                        giftBalanceAed: max(50.0, wallet.promoBalanceAed),
+                        city: city
                     )
+                    let appliedSlice = serverSlice > 0 ? serverSlice : computed.slice
+                    let resolvedRem = giftRem > 0 ? giftRem : computed.remaining
+                    let payableNow = obj.double(
+                        "payable_now_aed",
+                        default: root.double(
+                            "payable_now_aed",
+                            default: max(0, draft.subtotal + draft.transportFee - appliedSlice)
+                        )
+                    )
+                    if resolvedRem > 0 {
+                        wallet.promoBalanceAed = resolvedRem
+                        wallet.bonusBalance = resolvedRem
+                    }
+                    let bannerMsg = obj.string(
+                        "message",
+                        default: root.string(
+                            "message",
+                            default: "🎁 \(code) applied! -AED \(Money.format(appliedSlice)) (12.5%) cut now · Remaining Gift Balance: AED \(Money.format(resolvedRem))"
+                        )
+                    )
+                    liveQuote = LiveCheckoutQuote(
+                        subtotalAed: draft.subtotal,
+                        promoUsedAed: appliedSlice,
+                        promoRemainingAfterAed: resolvedRem,
+                        couponDiscountAed: 0,
+                        payableNowAed: payableNow,
+                        bannerTitle: "🎁 Gift Wallet (12.5% Per Booking)",
+                        bannerSubtitle: bannerMsg,
+                        showBanner: true
+                    )
+                    promoStatusMessage = bannerMsg
+                    if session.isLoggedIn {
+                        await wallet.fetchBalance()
+                        await refreshLiveQuote()
+                    }
                     return
                 }
 
                 let disc = Money.amount(
                     obj.value("discount_amount").raw
+                        ?? obj.value("discount_aed").raw
                         ?? obj.value("discount").raw
                         ?? obj.value("savings").raw
                 )
@@ -1366,18 +1520,37 @@ struct BookingWizardView: View {
     }
 
     private func submitBooking() async {
-        guard session.isLoggedIn else {
-            showGuestLoginSheet = true
-            return
-        }
         submitError = nil
 
+        guard let normalizedPhone = LipslayBookingStaffDirectory.normalizedBookingPhone(contactPhone.isEmpty ? session.phone : contactPhone) else {
+            submitError = "Mobile number is mandatory for booking. Please enter a valid mobile number (e.g. +971 50 XXX XXXX)."
+            step = 2
+            return
+        }
+        contactPhone = normalizedPhone
+
+        guard !LipslayBookingStaffDirectory.containsEmailLikeAddress(area),
+              !LipslayBookingStaffDirectory.containsEmailLikeAddress(flatVilla) else {
+            submitError = "Please enter your actual Villa / Flat / Building & Area address (not an email address)."
+            step = 2
+            return
+        }
+
+        if paymentMethod == "cod" {
+            await finalizeOrderPost(resolvedMethod: "cod", paymentIntentId: nil, sessionId: nil, paymentMethodId: nil)
+            return
+        }
+
         if effectivePayableTotal <= 0 {
-            await finalizeOrderPost(resolvedMethod: "wallet", paymentIntentId: nil, sessionId: nil, paymentMethodId: nil)
+            await finalizeOrderPost(resolvedMethod: session.isLoggedIn ? "wallet" : "cod", paymentIntentId: nil, sessionId: nil, paymentMethodId: nil)
             return
         }
 
         if paymentMethod == "wallet" {
+            guard session.isLoggedIn else {
+                showGuestLoginSheet = true
+                return
+            }
             await wallet.fetchBalance()
             if wallet.balance >= effectivePayableTotal {
                 await finalizeOrderPost(resolvedMethod: "wallet", paymentIntentId: nil, sessionId: nil, paymentMethodId: nil)
@@ -1398,13 +1571,36 @@ struct BookingWizardView: View {
         submitError = nil
         defer { isSubmitting = false }
 
+        let isPackage = LipslayBookingStaffDirectory.isLipslayPackageBooking(
+            serviceNames: draft.items.map(\.name),
+            initialExpertId: draft.selectedExpertId ?? 0
+        )
+        let resolvedExpertId: Int = {
+            if let cur = draft.selectedExpertId, cur > 0 {
+                let norm = LipslayBookingStaffDirectory.normalizeToUserId(cur)
+                if !isPackage || LipslayBookingStaffDirectory.isOfficialPackageSpecialist(norm) {
+                    return norm
+                }
+            }
+            return LipslayBookingStaffDirectory.preferredSpecialist(
+                for: draft.items.map(\.name),
+                currentExpertId: draft.selectedExpertId
+            ).userId
+        }()
+
         let servicesPayload: [[String: Any]] = draft.items.map { item in
             var dict: [String: Any] = [
                 "service_id": item.serviceId,
                 "id": item.serviceId,
+                "service_name": item.name,
+                "name": item.name,
+                "qty": item.quantity,
                 "quantity": item.quantity,
+                "unit_price": item.price,
                 "price": item.price,
-                "duration_minutes": item.durationMinutes
+                "duration_minutes": item.durationMinutes,
+                "duration": item.durationMinutes,
+                "preferred_staff_id": resolvedExpertId
             ]
             if let optId = item.optionId, !optId.isEmpty {
                 dict["option_id"] = optId
@@ -1419,8 +1615,40 @@ struct BookingWizardView: View {
         }
 
         let resolvedCoord = pinnedCoordinate ?? locationService.lastLocation?.coordinate
-        let resolvedPhone = contactPhone.isEmpty ? session.phone : contactPhone
+        let resolvedPhone = LipslayBookingStaffDirectory.normalizedBookingPhone(contactPhone.isEmpty ? session.phone : contactPhone)
+            ?? (contactPhone.isEmpty ? session.phone : contactPhone)
         let refPaths = uploadedReferencePaths
+        let startsAt = LipslayBookingStaffDirectory.extractSlotStartTime(draft.selectedSlot)
+        let effectiveArea = area.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? city
+            : area.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        // Step A: Upsert draft cart and capture cart_id (works for both Auth & Guest preview)
+        var cartBody: [String: Any] = [
+            "expert_id": resolvedExpertId,
+            "staff_id": resolvedExpertId,
+            "scheduled_date": draft.selectedDate,
+            "date": draft.selectedDate,
+            "starts_at": startsAt,
+            "time_slot_value": draft.selectedSlot,
+            "time_slot": draft.selectedSlot,
+            "city": city,
+            "area": effectiveArea,
+            "currency": "AED",
+            "items": servicesPayload,
+            "timezone": "Asia/Dubai",
+            "reference_images": refPaths
+        ]
+        if let coord = resolvedCoord {
+            cartBody["lat"] = coord.latitude
+            cartBody["lng"] = coord.longitude
+        }
+
+        var resolvedCartId = -1
+        if let cartRes = try? await api.post("/v1/mobile/booking/cart", cartBody) {
+            let cid = cartRes.json("cart").int("id", default: cartRes.int("cart_id", default: -1))
+            if cid > 0 { resolvedCartId = cid }
+        }
 
         var payload: [String: Any] = [
             "services": servicesPayload,
@@ -1430,14 +1658,17 @@ struct BookingWizardView: View {
             "timezone": "Asia/Dubai",
             "date": draft.selectedDate,
             "booking_date": draft.selectedDate,
+            "scheduled_date": draft.selectedDate,
+            "starts_at": startsAt,
+            "time_slot_value": draft.selectedSlot,
             "time_slot": draft.selectedSlot,
             "slot": draft.selectedSlot,
             "phone": resolvedPhone,
             "number": resolvedPhone,
             "whatsapp": resolvedPhone,
             "city": city,
-            "area": area,
-            "district": area,
+            "area": effectiveArea,
+            "district": effectiveArea,
             "building": building,
             "buildingName": building,
             "flat_villa": flatVilla,
@@ -1447,8 +1678,22 @@ struct BookingWizardView: View {
             "payment_method": resolvedMethod,
             "transport_fee": draft.transportFee,
             "notes": draft.notes,
-            "reference_images": refPaths
+            "order_comment": draft.notes,
+            "reference_images": refPaths,
+            "expert_id": resolvedExpertId,
+            "staff_id": resolvedExpertId,
+            "service_staff_id": resolvedExpertId,
+            "source": "ios_customer_wizard"
         ]
+        if resolvedCartId > 0 {
+            payload["cart_id"] = resolvedCartId
+        }
+        if !session.name.isEmpty {
+            payload["customer_name"] = session.name
+        }
+        if !session.email.isEmpty {
+            payload["customer_email"] = session.email
+        }
         if let addrId = selectedAddressId, addrId > 0 {
             payload["address_id"] = addrId
         }
@@ -1457,11 +1702,6 @@ struct BookingWizardView: View {
             payload["longitude"] = coord.longitude
             payload["lat"] = coord.latitude
             payload["lng"] = coord.longitude
-        }
-        if let expId = draft.selectedExpertId, expId > 0 {
-            payload["service_staff_id"] = expId
-            payload["staff_id"] = expId
-            payload["expert_id"] = expId
         }
         if !draft.promoCode.isEmpty {
             payload["coupon_code"] = draft.promoCode
@@ -1473,6 +1713,7 @@ struct BookingWizardView: View {
         }
         if let pi = paymentIntentId, !pi.isEmpty {
             payload["payment_intent_id"] = pi
+            payload["stripe_payment_intent_id"] = pi
         }
         if let sid = sessionId, !sid.isEmpty {
             payload["stripe_session_id"] = sid
@@ -1481,21 +1722,35 @@ struct BookingWizardView: View {
             payload["payment_method_id"] = pm
         }
 
-        _ = try? await api.post("/v1/mobile/booking/cart", [
-            "items": servicesPayload,
-            "date": draft.selectedDate,
-            "time_slot": draft.selectedSlot,
-            "timezone": "Asia/Dubai",
-            "reference_images": refPaths
-        ])
-
         do {
             let res: LipslayJSON
-            if let checkoutRes = try? await api.postOnce("/v1/mobile/booking/checkout", payload) {
-                res = checkoutRes
-            } else {
-                res = try await api.postOnce("/order", payload)
+            do {
+                res = try await api.postOnce("/v1/mobile/booking/checkout", payload)
+            } catch let apiErr as ApiError where apiErr.code == 404 && resolvedCartId > 0 {
+                // Draft cart expired — retry inline items checkout without cart_id (matching Android BookingRepository)
+                var retryPayload = payload
+                retryPayload.removeValue(forKey: "cart_id")
+                res = try await api.postOnce("/v1/mobile/booking/checkout", retryPayload)
             }
+
+            // LOCK-254: Auto-activate guest booking session when backend issues guest_auth_token
+            let guestToken = res.string("guest_auth_token").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !guestToken.isEmpty && guestToken.lowercased() != "null" && !session.isLoggedIn {
+                let gUser = res.json("guest_user")
+                let gId = gUser.int("id")
+                let gName = gUser.string("name", default: "Lipslay Guest")
+                let gEmail = gUser.string("email")
+                let gPhone = gUser.string("phone", default: resolvedPhone)
+                session.save(
+                    token: guestToken,
+                    userId: gId,
+                    name: gName,
+                    email: gEmail,
+                    phone: gPhone,
+                    role: "Customer"
+                )
+            }
+
             createdOrderCodes = Booking.collectCodes(from: res)
             draft.clear()
             referencePhotos.removeAll()

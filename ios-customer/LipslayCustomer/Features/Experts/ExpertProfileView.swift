@@ -1052,14 +1052,7 @@ struct ExpertProfileView: View {
             }
         }
 
-        if reviews.isEmpty && expertId > 0 {
-            if let revRes = try? await api.get("/staff/\(expertId)/reviews") {
-                let arr = !revRes.jsonArray("reviews").isEmpty ? revRes.jsonArray("reviews") : revRes.jsonArray("data")
-                if !arr.isEmpty {
-                    reviews = arr
-                }
-            }
-        }
+        // Reviews are hydrated directly from the expert profile payload; `/staff/{id}/reviews` is not a customer route.
         // LOCK-152: Intentionally DO NOT query `/search?category=...` when `services` is empty!
     }
 

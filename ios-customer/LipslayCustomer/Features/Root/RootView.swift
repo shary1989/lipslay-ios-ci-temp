@@ -63,6 +63,7 @@ struct RootView: View {
 
     @State private var activeRootSheet: ActiveRootSheet?
     @State private var hasSeenOnboarding: Bool = SessionStore.shared.onboardingSeen
+    @State private var showAppAutoGuide: Bool = false
     @State private var didCheckSoftContactsPromptThisLaunch: Bool = false
     @State private var deepLinkOrderId: Int? = nil
     @State private var inAppBanner: (sender: String, preview: String, chatUuid: String)?
@@ -82,6 +83,9 @@ struct RootView: View {
                         session.saveOnboardingSeen(true)
                         withAnimation(.easeInOut(duration: 0.25)) {
                             hasSeenOnboarding = true
+                            if !AppAutoGuidePrefs.isCompleted {
+                                showAppAutoGuide = true
+                            }
                         }
                     }
                 } else if session.isLoggedIn && biometric.isBiometricEnabled && !biometric.unlockedThisSession && !biometric.isWithinOneHourKeepAlive {
@@ -91,6 +95,32 @@ struct RootView: View {
                 }
             }
             .zIndex(0)
+            .onReceive(NotificationCenter.default.publisher(for: .lipslayShowAppAutoGuide)) { _ in
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    showAppAutoGuide = true
+                }
+            }
+
+            if showAppAutoGuide && !isUiTourMode && callCenter.incomingSession == nil {
+                AppAutoGuideOverlayView(
+                    onDismiss: {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            showAppAutoGuide = false
+                        }
+                    },
+                    onSelectTab: { tab in
+                        DeepLinks.tabSelection.stash(tab.rawValue)
+                    },
+                    onOpenOrders: {
+                        activeRootSheet = .orderBookings
+                    },
+                    onOpenWallet: {
+                        activeRootSheet = .wallet
+                    }
+                )
+                .zIndex(90)
+                .transition(.opacity)
+            }
 
             // In-app foreground chat toast when a new message arrives on Soketi WS
             if let banner = inAppBanner, callCenter.incomingSession == nil {

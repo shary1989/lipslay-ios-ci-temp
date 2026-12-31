@@ -1518,8 +1518,8 @@ struct AiQuickSlotBookingSheet: View {
         let qStr = comps.percentEncodedQuery ?? "date=\(selectedDate)&service_ids=\(service.id)&timezone=Asia/Dubai"
 
         let paths = [
-            "/booking/slots?\(qStr)",
-            "/v1/mobile/booking/slots?\(qStr)"
+            "/v1/mobile/booking/slots?\(qStr)",
+            "/booking/available-slots?\(qStr)"
         ]
 
         var rawParsed: [String] = []
@@ -1567,17 +1567,18 @@ struct AiQuickSlotBookingSheet: View {
 
     @MainActor
     private func confirmQuickBooking() async {
-        guard session.isLoggedIn else {
-            showLoginSheet = true
-            return
-        }
         guard !selectedSlot.isEmpty else {
             errorMessage = "Please select an available time slot."
             return
         }
-        let cleanPhone = contactPhone.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cleanPhone.isEmpty else {
-            errorMessage = "Please enter your UAE contact mobile number."
+        guard let cleanPhone = LipslayBookingStaffDirectory.normalizedBookingPhone(contactPhone) else {
+            errorMessage = "Please enter a valid mobile number (e.g. +971 50 XXX XXXX)."
+            return
+        }
+        contactPhone = cleanPhone
+        guard !LipslayBookingStaffDirectory.containsEmailLikeAddress(areaInput),
+              !LipslayBookingStaffDirectory.containsEmailLikeAddress(buildingInput) else {
+            errorMessage = "Please enter your actual Area / Building address (not an email address)."
             return
         }
 
@@ -1586,6 +1587,10 @@ struct AiQuickSlotBookingSheet: View {
             return
         }
         if paymentMethod == "wallet" {
+            guard session.isLoggedIn else {
+                showLoginSheet = true
+                return
+            }
             await wallet.fetchBalance()
             if wallet.balance < totalAmount {
                 showUniversalCheckout = true
@@ -1612,25 +1617,64 @@ struct AiQuickSlotBookingSheet: View {
         errorMessage = nil
         defer { isSubmitting = false }
 
+        let isPackage = LipslayBookingStaffDirectory.isLipslayPackageBooking(
+            serviceNames: [service.name],
+            initialExpertId: service.specialistId
+        )
+        let resolvedExpertId: Int = {
+            if service.specialistId > 0 {
+                let norm = LipslayBookingStaffDirectory.normalizeToUserId(service.specialistId)
+                if !isPackage || LipslayBookingStaffDirectory.isOfficialPackageSpecialist(norm) {
+                    return norm
+                }
+            }
+            return LipslayBookingStaffDirectory.preferredSpecialist(
+                for: [service.name],
+                currentExpertId: service.specialistId
+            ).userId
+        }()
+
         let lineItem: [String: Any] = [
             "service_id": service.id,
             "id": service.id,
+            "service_name": service.name,
+            "name": service.name,
+            "qty": 1,
             "quantity": 1,
+            "unit_price": service.price,
             "price": service.price,
-            "duration_minutes": service.durationMinutes
+            "duration_minutes": service.durationMinutes,
+            "duration": service.durationMinutes,
+            "preferred_staff_id": resolvedExpertId
         ]
 
-        _ = try? await api.post("/v1/mobile/booking/cart", [
-            "items": [lineItem],
-            "date": selectedDate,
-            "time_slot": selectedSlot,
-            "timezone": "Asia/Dubai",
-            "source": "ai_messenger_quick_book"
-        ])
-
+        let startsAt = LipslayBookingStaffDirectory.extractSlotStartTime(selectedSlot)
         let resolvedArea = areaInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? session.selectedCityDisplayName
             : areaInput.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        var resolvedCartId = -1
+        if let cartRes = try? await api.post("/v1/mobile/booking/cart", [
+            "expert_id": resolvedExpertId,
+            "staff_id": resolvedExpertId,
+            "scheduled_date": selectedDate,
+            "date": selectedDate,
+            "starts_at": startsAt,
+            "time_slot_value": selectedSlot,
+            "time_slot": selectedSlot,
+            "city": session.selectedCityDisplayName,
+            "area": resolvedArea,
+            "currency": "AED",
+            "items": [lineItem],
+            "timezone": "Asia/Dubai",
+            "source": "ai_messenger_quick_book"
+        ]) {
+            let cid = cartRes.json("cart").int("id", default: cartRes.int("cart_id", default: -1))
+            if cid > 0 { resolvedCartId = cid }
+        }
+
+        let normalizedPhone = LipslayBookingStaffDirectory.normalizedBookingPhone(contactPhone)
+            ?? contactPhone.trimmingCharacters(in: .whitespacesAndNewlines)
 
         var checkoutBody: [String: Any] = [
             "services": [lineItem],
@@ -1640,25 +1684,32 @@ struct AiQuickSlotBookingSheet: View {
             "timezone": "Asia/Dubai",
             "date": selectedDate,
             "booking_date": selectedDate,
+            "scheduled_date": selectedDate,
+            "starts_at": startsAt,
+            "time_slot_value": selectedSlot,
             "time_slot": selectedSlot,
             "slot": selectedSlot,
-            "phone": contactPhone.trimmingCharacters(in: .whitespacesAndNewlines),
-            "number": contactPhone.trimmingCharacters(in: .whitespacesAndNewlines),
+            "phone": normalizedPhone,
+            "number": normalizedPhone,
+            "whatsapp": normalizedPhone,
             "city": session.selectedCityDisplayName,
             "area": resolvedArea,
             "district": resolvedArea,
             "building": buildingInput.trimmingCharacters(in: .whitespacesAndNewlines),
+            "buildingName": buildingInput.trimmingCharacters(in: .whitespacesAndNewlines),
             "payment_method": method,
             "transport_fee": transportFee,
+            "expert_id": resolvedExpertId,
+            "staff_id": resolvedExpertId,
+            "service_staff_id": resolvedExpertId,
             "source": "ai_messenger_quick_book"
         ]
-        if service.specialistId > 0 {
-            checkoutBody["expert_id"] = service.specialistId
-            checkoutBody["staff_id"] = service.specialistId
-            checkoutBody["service_staff_id"] = service.specialistId
+        if resolvedCartId > 0 {
+            checkoutBody["cart_id"] = resolvedCartId
         }
         if let pi = paymentIntentId, !pi.isEmpty {
             checkoutBody["payment_intent_id"] = pi
+            checkoutBody["stripe_payment_intent_id"] = pi
         }
         if let sid = sessionId, !sid.isEmpty {
             checkoutBody["stripe_session_id"] = sid
@@ -1669,11 +1720,27 @@ struct AiQuickSlotBookingSheet: View {
 
         do {
             let res: LipslayJSON
-            if let primary = try? await api.postOnce("/v1/mobile/booking/checkout", checkoutBody) {
-                res = primary
-            } else {
-                res = try await api.postOnce("/order", checkoutBody)
+            do {
+                res = try await api.postOnce("/v1/mobile/booking/checkout", checkoutBody)
+            } catch let apiErr as ApiError where apiErr.code == 404 && resolvedCartId > 0 {
+                var retryBody = checkoutBody
+                retryBody.removeValue(forKey: "cart_id")
+                res = try await api.postOnce("/v1/mobile/booking/checkout", retryBody)
             }
+
+            let guestToken = res.string("guest_auth_token").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !guestToken.isEmpty && guestToken.lowercased() != "null" && !session.isLoggedIn {
+                let gUser = res.json("guest_user")
+                session.save(
+                    token: guestToken,
+                    userId: gUser.int("id"),
+                    name: gUser.string("name", default: "Lipslay Guest"),
+                    email: gUser.string("email"),
+                    phone: gUser.string("phone", default: normalizedPhone),
+                    role: "Customer"
+                )
+            }
+
             let code = Booking.collectCodes(from: res).first ?? ""
             await wallet.fetchBalance()
             await AppEnvironment.shared.bookings.load()

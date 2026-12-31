@@ -23,7 +23,7 @@ final class BookingsViewModel: ObservableObject {
         isLoading = true
         defer { isLoading = false }
 
-        let endpoints = ["/customer-orders", "/v1/mobile/booking/orders", "/getorders"]
+        let endpoints = ["/customer-orders", "/getorders"]
         var lastError: Error?
 
         for path in endpoints {
@@ -37,11 +37,9 @@ final class BookingsViewModel: ObservableObject {
                     if !nested.jsonArray("orders").isEmpty { return nested.jsonArray("orders") }
                     return nested.jsonArray("data")
                 }()
-                if !list.isEmpty || path == endpoints.first {
-                    bookings = list.map { Booking.from($0) }
-                    error = nil
-                    if !list.isEmpty { return }
-                }
+                bookings = list.map { Booking.from($0) }
+                error = nil
+                return
             } catch {
                 lastError = error
             }

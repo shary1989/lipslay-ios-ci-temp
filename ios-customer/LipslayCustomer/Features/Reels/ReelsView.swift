@@ -565,20 +565,12 @@ final class ReelsViewModel: ObservableObject {
             }
         }()
         do {
-            let v2Root = try? await api.get("/reels/v2/feed?page=1&slim=1&compact=1\(feedParam)", ttlSeconds: forceRefresh ? 0 : 20)
-            let v2Parsed = v2Root.map { Self.parseReels(from: $0, hd: isHDQuality) } ?? []
-            if !v2Parsed.isEmpty {
-                reels = v2Parsed
-                hasMorePages = v2Parsed.count >= 12
-                prefetchInitialVideos()
-            } else {
-                let root = try await api.get("/reels?page=1&per_page=20&mine=0\(feedParam)", ttlSeconds: forceRefresh ? 0 : 20)
-                let parsed = Self.parseReels(from: root, hd: isHDQuality)
-                // STRICT INTEGRITY: Zero fake 901..903 reels!
-                reels = parsed
-                hasMorePages = parsed.count >= 12
-                prefetchInitialVideos()
-            }
+            let root = try await api.get("/reels?page=1&per_page=20&mine=0\(feedParam)", ttlSeconds: forceRefresh ? 0 : 20)
+            let parsed = Self.parseReels(from: root, hd: isHDQuality)
+            // STRICT INTEGRITY: Zero fake 901..903 reels!
+            reels = parsed
+            hasMorePages = parsed.count >= 12
+            prefetchInitialVideos()
         } catch {
             if forceRefresh { reels = [] }
         }
@@ -606,12 +598,8 @@ final class ReelsViewModel: ObservableObject {
             case .forYou: return ""
             }
         }()
-        let v2Root = try? await api.get("/reels/v2/feed?page=\(nextPage)&slim=1&compact=1\(feedParam)", ttlSeconds: 0)
-        let v2Parsed = v2Root.map { Self.parseReels(from: $0, hd: isHDQuality) } ?? []
         let parsed: [BeautyReelItem]
-        if !v2Parsed.isEmpty {
-            parsed = v2Parsed
-        } else if let root = try? await api.get("/reels?page=\(nextPage)&per_page=20&mine=0\(feedParam)", ttlSeconds: 0) {
+        if let root = try? await api.get("/reels?page=\(nextPage)&per_page=20&mine=0\(feedParam)", ttlSeconds: 0) {
             parsed = Self.parseReels(from: root, hd: isHDQuality)
         } else {
             hasMorePages = false
