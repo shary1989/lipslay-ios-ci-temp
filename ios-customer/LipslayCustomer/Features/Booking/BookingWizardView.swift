@@ -605,6 +605,8 @@ struct BookingWizardView: View {
                         let lng = addr.double("longitude", default: addr.double("lng", default: 0))
                         if abs(lat) > 1 && abs(lng) > 1 {
                             pinnedCoordinate = CLLocationCoordinate2D(latitude: lat, longitude: lng)
+                        } else {
+                            pinnedCoordinate = nil
                         }
                     } label: {
                         HStack {
@@ -1351,6 +1353,8 @@ struct BookingWizardView: View {
                 let lng = def.double("longitude", default: def.double("lng", default: 0))
                 if abs(lat) > 1 && abs(lng) > 1 {
                     pinnedCoordinate = CLLocationCoordinate2D(latitude: lat, longitude: lng)
+                } else {
+                    pinnedCoordinate = nil
                 }
             }
         }

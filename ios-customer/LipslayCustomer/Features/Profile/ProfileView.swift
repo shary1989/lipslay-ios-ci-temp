@@ -486,6 +486,31 @@ struct ProfileView: View {
                         Button { showPostTask = true } label: {
                             MenuRow(icon: "wand.and.stars", title: "Custom Tasks & Specialist Bids", trailing: "BIDS", color: LipslayPalette.rose)
                         }.buttonStyle(.plain)
+
+                        NavigationLink { GlobalSmartRfqHubView() } label: {
+                            MenuRow(icon: "doc.text.magnifyingglass", title: "Smart Quote Requests (RFQ)", trailing: "AI QUOTE", color: LipslayPalette.navBlue)
+                        }.buttonStyle(.plain)
+
+                        if session.isLoggedIn {
+                            NavigationLink { LinkedDevicesView() } label: {
+                                MenuRow(icon: "laptopcomputer.and.iphone", title: "Linked Devices (Web QR)", trailing: "WEB", color: LipslayPalette.emerald)
+                            }.buttonStyle(.plain)
+                        }
+
+                        ShareLink(
+                            item: URL(string: "https://lipslay.ae/call/ls-\(max(1, session.userId))-\(Int(Date().timeIntervalSince1970) % 100000)")!,
+                            subject: Text("Join my Lipslay Call"),
+                            message: Text("Tap to join my secure Lipslay audio/video call:")
+                        ) {
+                            MenuRow(icon: "link.badge.plus", title: "Create Shareable Call Link", trailing: "SHARE", color: LipslayPalette.coral)
+                        }.buttonStyle(.plain)
+
+                        Button {
+                            AppAutoGuidePrefs.reset()
+                            NotificationCenter.default.post(name: .lipslayShowAppAutoGuide, object: nil)
+                        } label: {
+                            MenuRow(icon: "questionmark.circle.fill", title: "App Auto-Guide (EN / اردو / العربية)", trailing: "GUIDE", color: LipslayPalette.atelierGoldAccent)
+                        }.buttonStyle(.plain)
                     }
                     .background(LipslayPalette.surface2)
                     .clipShape(RoundedRectangle(cornerRadius: Radius.md, style: .continuous))

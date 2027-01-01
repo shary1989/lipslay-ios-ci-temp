@@ -296,6 +296,7 @@ struct LipslayAiConciergeSheet: View {
     @State private var showShopSheet = false
     @State private var showHamsafarSheet = false
     @State private var showJobsHubSheet = false
+    @State private var showAylaVoiceSheet = false
 
     private let api = AppEnvironment.shared.api
 
@@ -417,9 +418,21 @@ struct LipslayAiConciergeSheet: View {
                     }
                     .disabled(isResetting || isThinking)
                 }
-                if !asEmbeddedTab {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button("Done") { dismiss() }
+                ToolbarItem(placement: .topBarTrailing) {
+                    HStack(spacing: 10) {
+                        Button {
+                            showAylaVoiceSheet = true
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "waveform.circle.fill")
+                                Text("Ayla Voice")
+                                    .font(.caption.weight(.bold))
+                            }
+                            .foregroundColor(LipslayPalette.coral)
+                        }
+                        if !asEmbeddedTab {
+                            Button("Done") { dismiss() }
+                        }
                     }
                 }
             }
@@ -457,6 +470,15 @@ struct LipslayAiConciergeSheet: View {
                 NavigationStack {
                     ExpertProfileView(expertSummary: sp.rawSummaryJson)
                 }
+            }
+            .sheet(isPresented: $showAylaVoiceSheet) {
+                AylaLiveVoiceCallSheet(
+                    city: activeCityDisplayName,
+                    area: selectedArea,
+                    onSendToChat: { prompt in
+                        sendPrompt(prompt)
+                    }
+                )
             }
             .sheet(isPresented: $showShopSheet) {
                 ShopView()
